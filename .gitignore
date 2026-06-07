@@ -1,0 +1,22 @@
+# Python
+api/.venv/
+__pycache__/
+*.pyc
+api/dev.db
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+web/node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+
+# Secrets & env
+.env
+.env.local
+*.env
+
+# OS / editor
+.DS_Store
+.vscode/

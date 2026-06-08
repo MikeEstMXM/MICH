@@ -27,6 +27,7 @@ class AccountOut(BaseModel):
     institution: str
     source_type: SourceType
     base_currency: str
+    linked: bool = False  # True when plaid_item_id is set
 
     class Config:
         from_attributes = True

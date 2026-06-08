@@ -14,13 +14,24 @@ from app.schemas import AccountCreate, AccountOut
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
 
+def _to_out(a: Account) -> AccountOut:
+    return AccountOut(
+        id=a.id,
+        name=a.name,
+        institution=a.institution,
+        source_type=a.source_type,
+        base_currency=a.base_currency,
+        linked=a.plaid_item_id is not None,
+    )
+
+
 @router.get("", response_model=list[AccountOut])
 async def list_accounts(
     _: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
     rows = (await session.execute(select(Account))).scalars().all()
-    return list(rows)
+    return [_to_out(a) for a in rows]
 
 
 @router.post("", response_model=AccountOut)
@@ -38,4 +49,4 @@ async def create_account(
     session.add(account)
     await session.commit()
     await session.refresh(account)
-    return account
+    return _to_out(account)

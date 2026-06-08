@@ -12,6 +12,29 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type Currency = "USD" | "GBP";
+export type SourceType = "plaid" | "csv";
+
+export interface AccountCreate {
+  name: string;
+  institution: string;
+  source_type: SourceType;
+  base_currency: string;
+}
+
+export interface AccountOut {
+  id: number;
+  name: string;
+  institution: string;
+  source_type: SourceType;
+  base_currency: string;
+  linked: boolean;
+}
+
+export interface SyncResult {
+  holdings: number;
+  transactions: number;
+  warnings: string[];
+}
 
 export interface ValueSeries {
   base_currency: string;
@@ -51,7 +74,18 @@ export const api = {
   login: (email: string, password: string) =>
     req("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => req<{ email: string }>("/auth/me"),
-  accounts: () => req<any[]>("/accounts"),
+  accounts: () => req<AccountOut[]>("/accounts"),
+  createAccount: (body: AccountCreate) =>
+    req<AccountOut>("/accounts", { method: "POST", body: JSON.stringify(body) }),
+  getLinkToken: () =>
+    req<{ link_token: string }>("/plaid/link-token", { method: "POST" }),
+  exchangeToken: (accountId: number, publicToken: string) =>
+    req("/plaid/exchange", {
+      method: "POST",
+      body: JSON.stringify({ account_id: accountId, public_token: publicToken }),
+    }),
+  syncPlaid: (accountId: number) =>
+    req<SyncResult>(`/imports/plaid/${accountId}/sync`, { method: "POST" }),
   valueOverTime: (base: Currency) =>
     req<ValueSeries>(`/portfolio/value-over-time?base=${base}`),
   allocation: (dimension: string, base: Currency) =>

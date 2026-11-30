@@ -140,6 +140,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions,
         } for s in found]}, headers={"Cache-Control": "public, max-age=300"})
 
+    @app.get("/api/securities")
+    def securities(request: Request):
+        """Look up what the app already knows by id (used to restore a shared link). At most 50 ids."""
+        limit(request, light_limiter)
+        q = request.query_params
+        extra = set(q) - {"ids"}
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        ids = [i for i in q.get("ids", "").split(",") if i]
+        if not ids or len(ids) > cfg.max_holdings:
+            raise bad("invalid_ids", f"ids must list 1 to {cfg.max_holdings} symbols", "ids")
+        cat = state["service"].cat
+        iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        out = []
+        for raw in ids:
+            if not svc.ID_RE.match(raw):
+                raise bad("invalid_symbol", f"'{raw[:24]}' is not a valid symbol", "ids")
+            found = [cat.securities[raw]] if raw in cat.securities else [cat.securities[i] for i in cat.by_symbol.get(raw, [])]
+            out.append({"query": raw, "matches": [{
+                "id": s.id, "symbol": s.symbol, "name": s.name, "type": s.security_type, "first_trade": iso(s.first_trade),
+                "last_trade": iso(s.last_trade), "delisted": s.delisted, "delist_date": iso(s.delist_date),
+                "successor_symbol": s.successor_symbol, "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions,
+                "bad_prices": s.bad_prices} for s in found]})
+        return JSONResponse({"results": out}, headers={"Cache-Control": "public, max-age=300"})
+
     @app.get("/api/backtest")
     def backtest(request: Request):
         limit(request, run_limiter)

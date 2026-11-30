@@ -28,7 +28,7 @@ from typing import Any, ClassVar, Mapping, Sequence
 from .model import Order, Status
 
 # Query-string names the app uses for itself; a strategy parameter may not reuse them.
-RESERVED_PARAM_NAMES = frozenset({"h", "from", "to", "p", "a", "s", "b", "fee", "slip", "fill"})
+RESERVED_PARAM_NAMES = frozenset({"h", "from", "to", "p", "a", "s", "b", "fee", "slip", "fill", "r"})
 
 
 class ParamError(ValueError):

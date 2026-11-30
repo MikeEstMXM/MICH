@@ -1,0 +1,13 @@
+/* Shadows and blurs. Prefer soft glow over hard borders/drop shadows. */
+:root {
+  --shadow-soft: 0 12px 40px rgba(10, 8, 48, 0.18);
+  --shadow-glow: 0 0 48px rgba(232, 194, 132, 0.35);
+  --blur-glass: 24px; /* backdrop-filter blur for translucent panels laid over sky imagery. */
+  --blur-bokeh: 8px; /* Soft edge on decorative discs. */
+}
+/* Motion. Fades and small moves only; no bounce. Respect prefers-reduced-motion. */
+:root {
+  --duration-fast: 150ms; /* Hover, press, toggles. */
+  --duration: 200ms; /* Disclosures, sheets, view changes. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1); /* Default easing: quick start, soft landing. */
+}

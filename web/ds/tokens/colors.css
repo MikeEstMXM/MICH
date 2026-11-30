@@ -1,0 +1,53 @@
+/* MikeEstMXM colour tokens. Day is the default theme; set data-theme="dark" on <html> for Dusk. */
+:root, [data-theme="light"] {
+  --surface: #faf5ee; /* Page background. Day: warm paper from the horizon glow; Dusk: the silhouette. */
+  --surface-raised: #ffffff; /* Cards, sheets and menus on surface. */
+  --ink: #0a0830; /* Primary text and icons on surface and surface-raised (17:1 Day, 14.5:1 Dusk). */
+  --ink-muted: #485470; /* Secondary text, captions, metadata (7:1 Day, 8:1 Dusk). */
+  --border: #e4dccf; /* Hairlines, input outlines, dividers. Decorative only; never the sole cue for a control. */
+  --accent: #a63d32; /* Links, active states, focus rings. Day: deepened horizon red (5.8:1); Dusk: amber glow (9.8:1). */
+  --accent-fill: #0a0830; /* Primary button fill. Text on it is on-accent. */
+  --on-accent: #faf5ee; /* Text and icons on accent-fill (17:1 Day, 11:1 Dusk). */
+  --positive: #2a6478; /* State: gains, success. A deep sky blue, not green: up runs cool like the top of the sky (6:1 Day, 10:1 Dusk). Always pair with a sign or icon. */
+  --negative: #a8402f; /* State: losses, errors. From the horizon red (5.6:1 Day, 8.8:1 Dusk). Always pair with a sign or icon. */
+  --caution: #8a5a12; /* State: warnings and flagged events. Day: burnt amber; Dusk: gold (5.4:1 Day, 13:1 Dusk). */
+  --data-1: #2b355e; /* Data: the primary series (the thing the user made). Day: zenith; Dusk: glow. */
+  --data-2: #858292; /* Data: the comparison series (benchmark, baseline). Quiet on purpose; 3:1 against surface for lines. */
+  --data-grid: #e4dccf; /* Data: chart gridlines and axis rules. Same as border. */
+  --zenith: #2b355e; /* Dusk palette: the top of the sky. Deep blue for large fields and dark bands. */
+  --slate: #485470; /* Dusk palette: upper sky. Mid-tone blue-grey. */
+  --mist: #808a81; /* Dusk palette: the teal-grey mid sky. Fields only; too low-contrast for text. */
+  --peach: #cca481; /* Dusk palette: the warm band above the horizon. */
+  --glow: #e8c284; /* Dusk palette: amber glow at the light source. The Dusk accent. */
+  --gold: #ead383; /* Dusk palette: brightest sky near the sun. Highlights and bokeh. */
+  --ember: #c87f53; /* Dusk palette: horizon orange. */
+  --horizon: #c04c3f; /* Dusk palette: the red horizon line. Use sparingly as a signal or highlight. */
+  --silhouette: #0a0830; /* Dusk palette: the figure. Near-black violet; the darkest value in the system. */
+  --blue: #5486ff; /* retired original logo: do not use in new work */
+  --indigo: #6672df; /* retired original logo: do not use in new work */
+  --violet: #8a6cd8; /* retired original logo: do not use in new work */
+  --pink: #ff9aa3; /* retired original logo: do not use in new work */
+  --amber: #ffc86a; /* retired original logo: do not use in new work */
+  --yellow: #ffe587; /* retired original logo: do not use in new work */
+  --logo-glow: #92d5ff; /* retired original logo: do not use in new work */
+  --navy: #181537; /* retired original logo: do not use in new work */
+  --navy-deep: #101645; /* retired original logo: do not use in new work */
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --surface: #0a0830;
+  --surface-raised: #161a45;
+  --ink: #f6efe4;
+  --ink-muted: #b9b4c4;
+  --border: #2b355e;
+  --accent: #e8c284;
+  --accent-fill: #e8c284;
+  --on-accent: #0a0830;
+  --positive: #8ec3d4;
+  --negative: #ef9a82;
+  --caution: #ead383;
+  --data-1: #e8c284;
+  --data-2: #8a87a8;
+  --data-grid: #2b355e;
+  color-scheme: dark;
+}

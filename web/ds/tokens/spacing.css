@@ -1,0 +1,15 @@
+/* Spacing (4px base) and corner radii. */
+:root {
+  --space-1: 4px; /* Icon-to-label gaps. */
+  --space-2: 8px; /* Tight stacks, chip padding. */
+  --space-3: 12px; /* Control padding (vertical). */
+  --space-4: 16px; /* Default gap; control padding (horizontal). */
+  --space-6: 24px; /* Card padding. */
+  --space-8: 32px; /* Section gaps inside a page. */
+  --space-12: 48px; /* Between major sections. */
+  --space-16: 64px; /* Hero padding over photography. */
+  --radius-sm: 4px; /* Buttons, inputs, chips, small tiles. */
+  --radius-md: 8px; /* Cards and sheets. */
+  --radius-lg: 16px; /* Hero panels and photo frames. */
+  --radius-full: 9999px; /* Avatars and decorative bokeh discs only. Never buttons or tags. */
+}

@@ -38,3 +38,16 @@ def test_bad_queries(client):
                    {"q": "a", "limit": "x"}, {"q": "a", "extra": "1"}):
         r = client.get("/api/symbols", params=params)
         assert r.status_code == 422 and "code" in r.json()["error"], params
+
+
+def test_securities_lookup_by_id_or_bare_symbol(client):
+    j = client.get("/api/securities", params={"ids": "AAA,CCC,CCC@2024-02-27,NOPE"}).json()["results"]
+    assert [r["query"] for r in j] == ["AAA", "CCC", "CCC@2024-02-27", "NOPE"]
+    assert [len(r["matches"]) for r in j] == [1, 2, 1, 0]
+    assert j[0]["matches"][0]["name"].startswith("Alpha")
+
+
+def test_securities_lookup_is_capped_and_validated(client):
+    assert client.get("/api/securities", params={"ids": ",".join(f"S{i}" for i in range(51))}).status_code == 422
+    assert client.get("/api/securities", params={"ids": ""}).status_code == 422
+    assert client.get("/api/securities", params={"ids": "a b"}).status_code == 422

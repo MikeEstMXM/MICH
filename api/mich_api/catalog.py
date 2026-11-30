@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, asdict
 from datetime import date
 from pathlib import Path
@@ -35,7 +36,7 @@ log = logging.getLogger("mich.catalog")
 BREAK_GAP_SESSIONS = 20
 BREAK_PRICE_RATIO = 2.0
 ENDED_SLACK_SESSIONS = 3  # last trade at least this many sessions before the end of data = stopped trading
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 HIDDEN_TYPES = {"test", "when_issued"}
 
 
@@ -70,6 +71,22 @@ class Catalog:
     @property
     def last_session(self) -> date:
         return self.sessions[-1]
+
+
+_SUFFIX = re.compile(r"^(?P<cls>Class [A-Z0-9]+ )?(Common Stock|Common Shares|Ordinary Shares?)$", re.I)
+
+
+def clean_name(name: str | None) -> str | None:
+    """'Apple Inc. - Common Stock' -> 'Apple Inc.'; 'Meta Platforms, Inc. - Class A Common Stock' -> '... Class A'.
+    Other suffixes (ADS, units, warrants) say something useful and stay."""
+    if not name:
+        return None
+    name = re.sub(r"\s+", " ", name).strip()
+    head, sep, tail = name.rpartition(" - ")
+    m = _SUFFIX.match(tail) if sep else None
+    if m:
+        return f"{head} {m.group('cls').strip()}" if m.group("cls") else head
+    return name
 
 
 def _d(x) -> date | None:
@@ -196,7 +213,7 @@ def build_catalog(data_dir: Path, threads: int = 4) -> Catalog:
             u = _pick_row(universe.get(sym, []), first, last)
             delisted = (end_i - idx[last]) >= ENDED_SLACK_SESSIONS
             securities[sid] = Security(
-                id=sid, symbol=sym, name=(u or {}).get("name"), security_type=(u or {}).get("security_type"),
+                id=sid, symbol=sym, name=clean_name((u or {}).get("name")), security_type=(u or {}).get("security_type"),
                 first_trade=first, last_trade=last, delisted=delisted,
                 delist_date=u["delist_date"] if u and u.get("terminal_delisting") and _official_ok(u, last) else None,
                 delist_reason=u.get("delist_reason") if u and u.get("terminal_delisting") and _official_ok(u, last) else None,

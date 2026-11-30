@@ -102,7 +102,7 @@ def test_error_shape_names_the_field(client):
 def test_only_read_endpoints_exist(client):
     routes = {(m, r.path) for r in client.app.routes if hasattr(r, "methods") for m in r.methods if r.path.startswith(("/api", "/healthz"))}
     assert {m for m, _ in routes} <= {"GET"}, routes
-    assert {p for _, p in routes} == {"/healthz", "/api/meta", "/api/range", "/api/symbols", "/api/backtest"}
+    assert {p for _, p in routes} == {"/healthz", "/api/meta", "/api/range", "/api/symbols", "/api/securities", "/api/backtest"}
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])

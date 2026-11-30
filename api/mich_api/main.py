@@ -1,0 +1,157 @@
+"""The public, read-only HTTP surface. GET only; no endpoint writes anything or returns bulk bar data."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import service as svc
+from .catalog import load_catalog
+from .config import Settings
+from .errors import ApiError, bad
+from .ratelimit import RateLimiter, client_ip
+from .search import SearchIndex
+from .store import BarStore
+
+log = logging.getLogger("mich.api")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or Settings()
+    state: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        t = time.monotonic()
+        cat, version = load_catalog(cfg.data_dir, cfg.cache_dir)
+        state["service"] = svc.SimService(cfg, cat, BarStore(cfg), version)
+        state["search"] = SearchIndex(cat)
+        state["slots"] = threading.BoundedSemaphore(cfg.max_concurrent_runs)
+        log.info("catalogue ready: %d securities, %s..%s, %.1fs", len(cat.securities), cat.first_session,
+                 cat.last_session, time.monotonic() - t)
+        yield
+        state["service"].store.close()
+
+    app = FastAPI(title="MICH Sim API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.runtime = state
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    run_limiter = RateLimiter(cfg.run_rate_burst, cfg.run_rate_per_min)
+    light_limiter = RateLimiter(cfg.light_rate_burst, cfg.light_rate_per_min)
+
+    def limit(request: Request, limiter: RateLimiter) -> None:
+        wait = limiter.check(client_ip(request.headers, request.client.host if request.client else None))
+        if wait:
+            raise ApiError(429, "rate_limited", "Too many requests. Wait a moment and try again.",
+                           headers={"Retry-After": str(wait)}, extra={"retry_after": wait})
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if len(request.url.query) > svc.MAX_QUERY_LEN:
+            resp = JSONResponse(ApiError(414, "too_long", "query string too long").body(), status_code=414)
+        elif request.method not in ("GET", "HEAD"):
+            resp = JSONResponse(ApiError(405, "method_not_allowed", "read-only API").body(), status_code=405,
+                                headers={"Allow": "GET, HEAD"})
+        else:
+            resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        return resp
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, e: ApiError):
+        return JSONResponse(e.body(), status_code=e.status, headers={**e.headers, "Cache-Control": "no-store"})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_: Request, e: StarletteHTTPException):
+        code = {404: "not_found", 405: "method_not_allowed"}.get(e.status_code, "error")
+        return JSONResponse(ApiError(e.status_code, code, "not found" if e.status_code == 404 else str(e.detail)).body(),
+                            status_code=e.status_code, headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, e: RequestValidationError):
+        return JSONResponse(bad("invalid_request", "invalid request").body(), status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, e: Exception):
+        log.exception("unhandled error")
+        return JSONResponse(ApiError(500, "internal_error", "Something went wrong on our side.").body(), status_code=500)
+
+    # -- routes ----------------------------------------------------------------------------------------------------
+    @app.get("/healthz")
+    def healthz():
+        cat = state["service"].cat
+        return {"status": "ok", "securities": len(cat.securities), "last_session": cat.last_session.isoformat()}
+
+    @app.get("/api/meta")
+    def meta(request: Request):
+        limit(request, light_limiter)
+        s: svc.SimService = state["service"]
+        c = s.cat
+        return JSONResponse({
+            "first_session": c.first_session.isoformat(), "last_session": c.last_session.isoformat(),
+            "sessions": len(c.sessions), "securities": len(c.securities), "data_version": s.version,
+            "periods": list(svc.PERIODS),
+            "limits": {"max_holdings": cfg.max_holdings, "min_amount": svc.MIN_AMOUNT, "max_amount": svc.MAX_AMOUNT,
+                       "max_bps": svc.MAX_BPS, "compute_timeout_s": cfg.compute_timeout_s},
+            "defaults": {"amount": 10000, "strategy": "hold", "benchmark": "QQQ", "fee_bps": 0, "slippage_bps": 5,
+                         "fill": "open", "period": "5Y"},
+            "strategies": svc.strategies_list(),
+        }, headers={"Cache-Control": "public, max-age=300"})
+
+    @app.get("/api/range")
+    def range_(request: Request):
+        limit(request, light_limiter)
+        q = request.query_params
+        extra = set(q) - {"from", "to", "p"}
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        d0, d1, i0, i1 = svc.resolve_range(state["service"].cat, q.get("from"), q.get("to"), q.get("p"))
+        return JSONResponse({"from": d0.isoformat(), "to": d1.isoformat(), "sessions": i1 - i0 + 1},
+                            headers={"Cache-Control": "public, max-age=300"})
+
+    @app.get("/api/symbols")
+    def symbols(request: Request):
+        limit(request, light_limiter)
+        q = request.query_params
+        extra = set(q) - {"q", "limit"}
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        if "q" not in q:
+            raise bad("missing_query", "q is required", "q")
+        try:
+            n = int(q.get("limit", "12"))
+        except ValueError:
+            raise bad("invalid_number", "limit must be a whole number", "limit") from None
+        if not 1 <= n <= 25:
+            raise bad("out_of_range", "limit must be between 1 and 25", "limit")
+        total, found = state["search"].search(q["q"], n)
+        iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        return JSONResponse({"total": total, "results": [{
+            "id": s.id, "symbol": s.symbol, "name": s.name, "type": s.security_type,
+            "first_trade": iso(s.first_trade), "last_trade": iso(s.last_trade), "delisted": s.delisted,
+            "delist_date": iso(s.delist_date), "successor_symbol": s.successor_symbol,
+            "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions,
+        } for s in found]}, headers={"Cache-Control": "public, max-age=300"})
+
+    @app.get("/api/backtest")
+    def backtest(request: Request):
+        limit(request, run_limiter)
+        req = svc.parse_run(request.query_params.multi_items(), cfg)
+        slots: threading.BoundedSemaphore = state["slots"]
+        if not slots.acquire(timeout=cfg.busy_wait_s):
+            raise ApiError(503, "busy", "The simulator is busy. Try again in a few seconds.", headers={"Retry-After": "5"})
+        try:
+            body = state["service"].run(req)
+        finally:
+            slots.release()
+        return JSONResponse(body, headers={"Cache-Control": "public, max-age=300"})
+
+    return app
+

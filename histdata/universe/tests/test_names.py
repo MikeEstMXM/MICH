@@ -71,3 +71,7 @@ def test_spac_numerals_and_word_order_matter():
 def test_spacing_variants_match():
     assert names.similarity("PC TEL INC", "PCTEL, Inc. - Common Stock") >= 0.9
     assert names.compact_key("PC TEL INC") == names.compact_key("PCTEL, Inc. - Common Stock")
+
+
+def test_depository_spelling_is_adr():
+    assert names.security_type("Kaspi.kz JSC - American Depository Shares") == "adr"

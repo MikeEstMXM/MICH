@@ -175,3 +175,25 @@ def test_issuer_form25_and_exchange_25nse_fold_into_one_event():
     b = {**base, "accession": "a2", "form_type": "25-NSE", "filed_date": "2020-09-04", "security_class": "Common Stock", "rule_provision": "17 CFR 240.12d2-2(a)(3)", "filer_cik": "1354457"}
     ev = fe.build_events([a, b])
     assert len(ev) == 1 and ev[0]["rule"].endswith("(a)(3)") and ev[0]["reason"] == "merger" and ev[0]["effective_date"] == "2020-09-04"
+
+
+def test_rename_before_events_keeps_late_form25_off_the_old_row():
+    sn = [snap("2010-01-01", ("HANS", "Hansen Natural Corporation - Common Stock")), snap("2012-01-01", ("MNST", "Monster Beverage Corp - Common Stock")),
+          snap("2015-01-01", ("MNST", "Monster Beverage Corp - Common Stock"))]
+    ss = B.merge_adjacent_same_symbol(B.secs_from_eras(E.build_eras(sn)))
+    B.assign_name_ciks(ss, {"865752": ["Hansen Natural Corp", "Monster Beverage Corp"]})
+    B.link_renames(ss)
+    ev = event("865752", "Monster Beverage Corp", "2015-06-12")
+    B.attach_events(ss, [ev], {})
+    assert next(s for s in ss if s.symbol == "HANS").event is None and next(s for s in ss if s.symbol == "HANS").successor == "MNST"
+
+
+def test_unmatched_form25_for_cik_that_keeps_trading_is_a_continuation():
+    sn = [snap("2012-01-01", ("MNST", "Monster Beverage Corp - Common Stock")), snap("2015-01-01", ("MNST", "Monster Beverage Corp - Common Stock"))]
+    ss = B.merge_adjacent_same_symbol(B.secs_from_eras(E.build_eras(sn)))
+    B.assign_name_ciks(ss, {"865752": ["Monster Beverage Corp"]})
+    u = B.unresolved_from_events([event("865752", "Hansen Natural Corp", "2015-06-12")], {})
+    assert B.attach_continuations(u, ss) == 1
+    assert u[0].symbol == "MNST" and "symbol_continued_after_delisting" in u[0].detail
+    df = B.finalize(ss + u, "2015-01-01")
+    assert not df[df.symbol_basis == "same_cik_listing_continues"].iloc[0].terminal_delisting

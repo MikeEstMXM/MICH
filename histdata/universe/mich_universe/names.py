@@ -28,7 +28,7 @@ SEC_TYPES = {
     "right": r"\brights?\b",
     "preferred": r"\bpreferred\b|\bpfd\b",
     "note": r"\bnotes?\b|\bdebentures?\b|\bsenior\b|\bsubordinated\b",
-    "adr": r"\bamerican depositary\b|\bads\b|\badr\b|\bdepositary shares\b",
+    "adr": r"\bamerican depos[ia]t[oa]ry\b|\bads\b|\badr\b|\bdepos[ia]t[oa]ry (?:shares|receipts)\b",
     "when_issued": r"when[ -]issued|ex-distribution|\bwi\b",
 }
 

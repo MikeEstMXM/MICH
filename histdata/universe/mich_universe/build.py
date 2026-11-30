@@ -24,6 +24,7 @@ NAME_MATCH_MIN = 0.85          # name similarity to accept a Form 25 issuer == s
 EVENT_BEFORE_SLACK_DAYS = 20   # a snapshot may be this far *after* the Form 25 date and still be the same listing
 EVENT_LOOKBACK_DAYS = 1500     # snapshots are sparse (gaps up to ~2 years in 2009-2014)
 RENAME_MAX_GAP_DAYS = 400
+RENAMED_EVENT_MAX_LAG_DAYS = 60
 TRANSFER_MAX_GAP_DAYS = 400   # other-exchange sighting must follow the Nasdaq listing closely (else it is ticker reuse)
 STATUS_MAX_LAG_DAYS = 700     # symbol can vanish from the directory (halt) long before Nasdaq's formal deletion
 
@@ -200,6 +201,8 @@ def attach_events(secs: list[Sec], events: list[dict], subs: dict[str, dict]) ->
                     continue
                 if not types_compatible(typ, s.sec_type):
                     continue
+                if s.successor and s.successor != s.symbol and s.last_seen and (eff - D(s.last_seen)).days > RENAMED_EVENT_MAX_LAG_DAYS:
+                    continue  # renamed-away row: a Form 25 years later belongs to the successor symbol
                 sim = best_sim(cn, s)
                 if sim < NAME_MATCH_MIN:
                     continue
@@ -461,6 +464,32 @@ def unresolved_from_events(events: list[dict], subs: dict[str, dict]) -> list[Se
     return out
 
 
+def attach_continuations(unresolved: list[Sec], secs: list[Sec]) -> int:
+    """A Form 25 that joined no listing, for a CIK that still has a listing of the same type at (or after) the filing date, is the
+    old registrant of a reorganisation (Hansen Natural -> Monster Beverage Corp): the symbol kept trading. Give the row that symbol,
+    flag it, and make it non-terminal instead of presenting it as a delisting of an unknown ticker."""
+    by_cik: dict[str, list[Sec]] = defaultdict(list)
+    for s in secs:
+        if s.cik and s.symbol:
+            by_cik[s.cik].append(s)
+    n = 0
+    for u in unresolved:
+        if u.symbol or not u.event:
+            continue
+        eff = D(u.event["effective_date"])
+        live = [
+            s for s in by_cik.get(u.cik or "", [])
+            if types_compatible(u.sec_type, s.sec_type) and (s.active or (s.last_seen and D(s.last_seen) > eff - timedelta(days=EVENT_BEFORE_SLACK_DAYS)))
+        ]
+        if not live:
+            continue
+        pick = max(live, key=lambda s: names.similarity(s.name, u.name))
+        u.symbol, u.symbol_basis, u.successor = pick.symbol, "same_cik_listing_continues", pick.symbol
+        u.detail.append("symbol_continued_after_delisting")
+        n += 1
+    return n
+
+
 # ---------------------------------------------------------------- FTD fallback for ticker resolution
 FTD_WINDOW_BEFORE_DAYS = 240   # symbol must have shown up in fails data this long before the delisting...
 FTD_WINDOW_AFTER_DAYS = 30     # ...up to this long after (settlement lag)
@@ -476,7 +505,8 @@ def build_ftd_index(summary: dict[tuple[str, str], dict]) -> dict[str, list[dict
     return idx
 
 
-_TRUSTLIKE = re.compile(r"\b(trust|fund|etf|etn|series|index|shares)\b", re.I)
+_TRUSTLIKE = re.compile(r"\b(trust|funds?|etf|etn|series|index|shares)\b", re.I)
+_TICKER_SHAPE = re.compile(r"^[A-Z]{1,5}$")
 
 
 def resolve_via_ftd(unresolved: list[Sec], idx: dict[str, list[dict]], subs: dict[str, dict], existing: list[Sec] | None = None) -> int:
@@ -507,8 +537,8 @@ def resolve_via_ftd(unresolved: list[Sec], idx: dict[str, list[dict]], subs: dic
             for ent in idx.get(toks[0], []):
                 if ent["toks"][: len(need)] != need:
                     continue
-                if len(toks) == 1 and len(ent["toks"]) > 2:
-                    continue  # single-token issuer name must not swallow longer names ("Apple" vs "Apple Hospitality")
+                if len(toks) == 1 and len(ent["toks"]) > 1:
+                    continue  # single-token issuer name must not swallow longer names ("Capstone" vs "Capstone Bank")
                 t = names.security_type(ent["desc"])
                 if not types_compatible(t, ev["sec_type"]):
                     continue
@@ -524,6 +554,8 @@ def resolve_via_ftd(unresolved: list[Sec], idx: dict[str, list[dict]], subs: dic
         cl = class_letter(ev["security_class"])
         pick = next((e for _, e in cands if cl and re.search(rf"\bCL(?:ASS)?\s*{cl.upper()}\b", e["desc"].upper())), cands[0][1])
         sym = pick["symbol"]
+        if not _TICKER_SHAPE.match(sym):
+            continue  # FTD carries CUSIP prefixes and retired-ticker placeholders (AZPNXXXX, 37950E)
         others = by_sym.get(sym, [])
         if any(o.active for o in others):
             continue

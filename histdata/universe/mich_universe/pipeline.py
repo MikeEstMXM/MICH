@@ -111,12 +111,14 @@ def run(write: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
         cik_names[cik] += [sub["name"]] + [f["name"] for f in sub["former_names"]]
     B.assign_name_ciks(secs, cik_names)
     secs = B.merge_adjacent_same_cik(secs)          # before events, so a late Form 25 lands on the merged (renamed) security
+    B.link_renames(secs)                            # before events: a renamed-away row cannot be the one a later Form 25 delists
     unmatched = B.attach_events(secs, events, subs)
     B.assign_name_ciks(secs, cik_names)
-    B.link_renames(secs)
+    B.link_renames(secs)                            # again: rows whose CIK was only found via events
     B.flag_symbol_continues(secs)
     B.link_transfers(secs, other_index)
     unresolved = B.unresolved_from_events(unmatched, subs)
+    B.attach_continuations(unresolved, secs)
     ftd_resolved = B.resolve_via_ftd(unresolved, B.build_ftd_index(load_ftd_summary()), subs, existing=secs)
     secs += [u for u in unresolved if not u.absorbed]
     for s in secs:

@@ -32,6 +32,8 @@ touches `api/` or `web/`. Plan + decisions: `~/boss/projects/mich-nasdaq-data/pl
   symbol directory + Wayback snapshots, Nasdaq status updates, SEC EDGAR Form 25 / submissions, SEC fails-to-deliver). Own
   `pyproject.toml` (uv, Python >=3.12), tests in `histdata/universe/tests/`, rules in `histdata/universe/README.md`,
   measurements and dead ends in `histdata/universe/docs/decisions.md`. Run: `cd histdata/universe && uv sync && uv run pytest`.
+- `histdata/crosscheck/` — **built**: independent check of Alpaca daily bars against Tiingo on 20 delistings + 10 large caps
+  (own `pyproject.toml`; findings in `histdata/crosscheck/RESULT.md`). Run: `cd histdata/crosscheck && uv run pytest && uv run python -m mich_crosscheck analyse`.
 - `histdata/bars/`, `histdata/report/` — later steps (Alpaca daily bars, completeness report).
 - **Data never goes in git**: `~/data/mich/nasdaq/` (override `MICH_DATA_DIR`): `universe/*.parquet`, `raw_api/` (gzip-JSON cache of
   every API response), `reports/`. `.gitignore` has `data/` and `*.parquet`. Secrets (later steps) live in `~/data/mich/secrets/*.env`, never in the repo.

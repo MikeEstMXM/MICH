@@ -26,3 +26,4 @@ data/
 *.parquet
 histdata/universe/.venv/
 histdata/bars/.venv/
+histdata/report/.venv/

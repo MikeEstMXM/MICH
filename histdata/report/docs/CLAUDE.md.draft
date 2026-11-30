@@ -1,0 +1,7 @@
+Paragraph to add to the `## histdata` section of the root CLAUDE.md (the write was blocked: protected file, approval prompt timed out):
+
+`histdata/crosscheck` (`mich_crosscheck`) compares Alpaca with Tiingo on 30 symbols (`RESULT.md`). `histdata/report` (`mich_report`,
+`uv run python -m mich_report --date YYYY-MM-DD`) recomputes every number of the completeness report from the Parquet (offline, no keys) and writes it to
+`~/bot-work/default/` with CSVs next to it (copies in `~/data/mich/nasdaq/reports/completeness/`). Report findings to keep in mind: never join bars on symbol
+alone (reused tickers; 811 of 1,869 renamed pairs return the same history under both tickers); end each series at its last bar with volume > 0, not at the
+delist date; there are no bars before 2016-01-04.

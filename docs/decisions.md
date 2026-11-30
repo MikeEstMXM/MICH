@@ -1,0 +1,110 @@
+# MICH Sim: decisions, dead ends, known limits
+
+What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is for choices.
+
+## Repo restructure
+
+- `main` had none of the `histdata/` work (it sat on four unmerged branches that build on each other). The archive move
+  assumes `histdata/` is in the tree, so `main` was fast-forwarded to `histdata/report` (it contains universe, bars,
+  crosscheck and report; `main`'s old head is its ancestor, so nothing was rewritten) and **then** the archive commit was
+  made on its own: `git mv` of everything except `histdata/`, `.git`, `.gitignore` into `archive/dashboard/`.
+- The old dashboard's `.gitignore` entries were anchored at the repo root, so a second set was added for
+  `archive/dashboard/`.
+- The design folder from @fancy was copied to `docs/design/` after the archive commit (docs/ is new, so the directory
+  rename could not drag it into the archive).
+
+## Engine
+
+- **Pure Python, stdlib only.** Worst case (50 holdings, 2,742 sessions, monthly rebalance, benchmark included) takes
+  about 0.7 s end to end, so numpy/pandas would add weight and no needed speed. Keeping it free of imports also keeps
+  it testable without data and lets another front end reuse it.
+- **Strategy = class with declared parameters + `on_day(ctx) -> orders`.** A `Param` spec (choice/int/float with bounds)
+  is the single source for validation, the `/api/meta` listing and the web form, so a new strategy touches one file.
+  The context exposes only today and the past (`history(id, n)`), so look-ahead needs deliberate effort.
+- **Order kinds**: target weight, signed shares, signed value. Target weight is what allocation and most signal
+  strategies need; the other two are there so nothing needs a new order type later.
+- **Fractional shares.** Whole shares would make a $100 portfolio of 50 stocks meaningless and adds nothing to the maths.
+- **Initial allocation fills at the first session's open** (`on_start`). Otherwise "next open" would mean the run
+  silently starts a day after the date the user picked.
+- **Costs apply to delisting sales too.** A liquidation is a sale; pretending otherwise flatters bankrupt names.
+- **After a delisting the security is `ended` for the rest of that session**, not just from the next one. Found by the
+  property tests: a same-close rebalance bought a just-liquidated stock back.
+- **IPO after the start date: the share waits in cash** and is bought on the first bar. Redistributing it would change
+  the weights the user chose; blocking the run would make most real tests impossible. Shown as an event and a note on the row.
+- **Delisted before the start or only starting after the end: the API refuses** (422 `holding_out_of_range`) and the UI
+  blocks Run with the reason, as the design asks.
+- **Gaps**: carry the last price forward, no trading, flagged. Pending orders wait for the next bar.
+- **Benchmark runs through the same engine** with the same fill rule and costs, so the comparison is like for like
+  (one entry cost, same slippage). It must have a bar at the first session of the period (422 `benchmark_starts_late`).
+- **Sharpe uses a 0% risk-free rate** and 252 sessions a year; printed under every result.
+
+## Data handling
+
+- **Returns use `adjustment=all`** (total return: dividends verified, see CLAUDE.md); real prices are read from `raw` for
+  display only.
+- **Securities, not symbols** (see CLAUDE.md "Ticker reuse"). Rejected alternatives: clip by the universe's `list_date` and
+  `delist_date` (the first is "first snapshot that saw the symbol", wrong for ~31% of single-row symbols per the
+  completeness report) and the `bars_asof/` era re-pull (covers only 886 rows and is a weak test per its own notes). Bars
+  are what gets simulated, so the bars decide where a life starts and ends; the universe only supplies names and official dates.
+- **Catalogue built at startup, cached by data signature** (file sizes and mtimes): about 16 s and 0.5 GB peak cold, under a
+  second warm. A write to the data folder cannot happen (mounted read-only); a refresh shows up at the next restart.
+- **DuckDB over the Parquet, no database.** A 20-stock 5-year read takes about 0.1 s because only the letter files of the
+  requested symbols are opened and pushdown does the rest. Nothing needs indexing or loading.
+- **Adjusted series with non-positive prices (3 symbols) are refused**, not repaired. Rebuilding them from raw plus
+  corporate actions is possible but out of scope.
+
+## API
+
+- **GET for the run, not POST.** Same parameter names as the shareable web URL, cacheable by the browser and the edge, and
+  "no write endpoints" holds literally (the route list is asserted in a test). A 50-holding run is under 1 KB of query string.
+- **Compute cap inside the engine loop** (a deadline checked every 32 sessions) rather than a thread timeout: Python threads
+  cannot be killed, so a timed-out thread would keep burning CPU. DuckDB reads are bounded by the 50-symbol cap and measured
+  at ~0.1-0.2 s, so they are not interruptible by design.
+- **Rate limit**: in-memory token buckets per IP, keyed on `CF-Connecting-IP` (validated as an IP; anything else falls back
+  to the socket address so a made-up header cannot pick its own bucket). Runs: burst 10, 20/min. Search/range/meta: burst
+  60, 240/min. Over the limit: 429 with `Retry-After`, which the UI shows as a countdown. Three runs may compute at once; a
+  fourth waits 2 s, then gets 503. One worker, so the numbers are exact. **The limit is only as good as the header**: the API
+  must not be reachable except through the web container / tunnel (compose publishes only the web port, on loopback).
+- **Result cache** (64 entries, in process) plus `Cache-Control: public, max-age=300` so repeats are free.
+- **No `/docs`, `/openapi.json`.** Less surface; the API is documented in the README.
+
+## Web
+
+- **Hand-rolled SVG charts** ported from the mock instead of uPlot (the design's recommendation, with SVG as the named
+  fallback). The mock's drawing code already matches the design exactly, 2 x 2,750 points draw instantly, and it saves a
+  dependency; scrubbing, log scale, shared cursor, delisting markers and keyboard stepping (left/right/Escape) are in.
+  Revisit if charts ever need zoom or many series.
+- **Tailwind** is configured with the design tokens as colours/fonts/radii, preflight off. The components use the mock's
+  `sim.css` classes (the design's reference CSS) and Tailwind for utilities; two styling systems is the price of porting the
+  design faithfully.
+- **Same-origin proxy** (`app/api/[...path]/route.ts`) so the browser talks to one host: no CORS, one tunnel ingress rule.
+  It allows five paths, GET only, forwards `CF-Connecting-IP` and passes `Retry-After` through.
+- **URL is the state.** Names match the API's. Relative periods are resolved to `from`/`to` before a run and the URL stores
+  the dates (`p` is a label), so a shared link keeps meaning after a data refresh. `r=1` marks "this link is a run": opening
+  it lands on results and runs. Edit on a landing run replaces the history entry instead of going back out of the site.
+- **`noindex` + `Disallow: /`** until the owner decides: a share URL per portfolio would otherwise become thousands of
+  crawlable near-duplicates.
+- **The strategy list comes from `/api/meta`**, so adding a strategy needs no UI change. The design's "More strategies later"
+  placeholder was dropped for launch.
+
+## Dead ends
+
+- First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price
+  (HEWW, BVNSC), so a gap alone gave hundreds of false splits; the price-jump condition is what makes it work.
+- Matching a life to a universe row by overlap alone attached SPAC delist dates to the SPAC's successor listing (AACI) and a
+  rename's name to an unrelated later FB; the end-date rules in `_pick_row` and `_official_ok` came from those cases.
+- `pkill -f <pattern>` killed my own shell (the pattern was in its command line). Kill by port.
+
+## Known limits (stated plainly)
+
+- **Data licence not checked.** The bars come from Alpaca; its terms for showing results derived from its data publicly were
+  not read (the histdata report says the same). No raw export exists, which helps, but this is the biggest non-technical
+  risk of a public launch and needs a person to read the terms.
+- Stock-for-stock mergers are shown as a cash sale at the last price (holders actually received shares).
+- Delisted prices are last-trade prices; for bankruptcies the last bar can be far above what holders recovered or below
+  what they sold at.
+- Not all tickers have names (8.4k Alpaca-only symbols).
+- Pre-2016 history does not exist in this source; 33% of dated terminal delistings in the universe fall there.
+- A ticker that was reused with no dormant gap or similar prices is not split.
+- No app icon / apple-touch-icon yet (@fancy offered to make one).
+- Signal strategies should be forced to next-open fills; add that switch with the first one.

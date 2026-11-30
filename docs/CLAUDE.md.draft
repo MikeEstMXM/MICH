@@ -1,0 +1,124 @@
+# CLAUDE.md (draft)
+
+> This is the new root `CLAUDE.md` for the MICH repo. Writing `CLAUDE.md` itself is blocked in the builder profile, so it
+> sits here as a draft: copy it to `/CLAUDE.md` (the old dashboard's one is at `archive/dashboard/CLAUDE.md`).
+
+Working notes for Claude Code and humans in this repo. Start with `README.md`; the reasons behind choices are in
+`docs/decisions.md`.
+
+## What this repo is
+
+**MICH Sim**: a public, read-only backtester over the MICH Nasdaq dataset (daily bars 2016-01-04 to the latest session,
+about 20.5k symbols, about 8.5k of them delisted).
+
+- `api/mich_engine`: the simulator. Pure Python, standard library only, no I/O. Must never import `mich_api`, FastAPI or
+  DuckDB (a test enforces it).
+- `api/mich_api`: the HTTP layer. Catalogue of securities, DuckDB reads, validation, caps, JSON shaping.
+- `web`: Next.js + Tailwind. Design comes from `~/code/MikeEstMXM/design-system` (tokens v4) and the mock in
+  `~/boss/projects/mich-sim/design/`; `web/app/sim.css` is the mock's reference CSS, ported.
+- `histdata/`: offline tools that built the data (Python, one `uv` project each). Not deployed. Data never goes in git.
+- `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
+  mix it into the new app.
+
+## Data facts (verified, not assumed)
+
+Data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`), **read-only**: `bars/adjustment=all|raw/letter=X/part-0.parquet`,
+`bars/calendar.parquet`, `universe/universe.parquet`, `bars/symbol_summary.parquet`.
+
+- **Dividends: `adjustment=all` includes them.** Checked on KO: the adjusted/raw ratio is 0.716 on 2016-01-04, steps up
+  by 0.6-0.9% on each of ~43 quarterly ex-dates (2016-03-11, 2016-06-13 ...) and ends at 1.000. Nothing else moves it
+  (KO had no split). So adjusted prices are **total-return** prices: splits and dividends reinvested at the ex-date.
+  `tests/api/test_real_data.py::test_adjusted_series_includes_dividends` pins this.
+- `all` is a moving target (each new split or dividend rewrites history), so the same run can differ slightly after a
+  data refresh. Raw is the master and is used only to show real prices next to the maths.
+- **The calendar file runs to 2026-12-31 but bars stop at the last session (2026-11-27).** The app takes its sessions
+  from the calendar only up to the last bar. Never use the calendar's last row as "today".
+- Three symbols (JTAI, LDTC, PRSR) have negative adjusted prices; the API refuses to simulate them (`bad_data`).
+  113 symbols have adjusted prices above 1e6 from compounded reverse splits; their returns are consistent with the
+  series (checked on BINI) but they were not validated one by one.
+- ~8.4k symbols have bars but no universe row (Alpaca-only: NYSE names such as KO, ETFs such as SPY, many warrants). They
+  are searchable and simulatable but have no name. Universe names are cleaned (`- Common Stock` removed).
+- Delisting dates: Alpaca flat-fills untraded sessions after a delisting with volume 0. The app treats the last session
+  with volume > 0 as the last trade. The universe's official `delist_date` can be weeks later (SIVB: last trade
+  2023-03-09, delisted 2023-05-12); the API returns both.
+
+## Ticker reuse: how holdings are keyed
+
+A ticker is not a company. A holding is a **security** = one continuous trading life of one ticker, found from the bars
+(`api/mich_api/catalog.py`):
+
+- A *life* breaks between two traded sessions (volume > 0) that are at least 20 sessions apart **and** whose adjusted
+  closes differ by more than 2x. A long silence alone does not split (thin warrants and units go quiet and return at the
+  same price). 20,953 securities from 20,511 symbols; 419 symbols have 2 to 4 lives.
+- Ids: `AAPL` for a symbol with one life; `GPOR@2021-05-18` (first trade date) for each life of a reused ticker. A bare
+  ticker in a request resolves to the one life that overlaps the period, and is a 422 `ambiguous_symbol` (with the options)
+  when several do.
+- Name, type and official delist date come from `universe.parquet` by date overlap; a universe row is only used if it
+  ended no earlier than 60 days before the life began, and an official delist date only if it is not more than 30 days
+  before the last trade (a SPAC that re-lists under the same ticker would otherwise inherit the old date).
+- Known gaps: a reuse with no dormant gap or a similar price is not detected; a thin security that goes quiet and comes
+  back at a very different price (ECACR, PRPLW ...) is split although it is the same one. Both are rare.
+
+## Engine rules (what the tests pin down)
+
+Per session: (1) orders waiting from yesterday fill at today's open; (2) record today's close (carried forward over gaps);
+(3) a position in a security whose last trade is today is sold at that close and a `delisting` event is emitted; (4) equity
+is recorded; (5) `Strategy.on_day` sees today's close and returns orders. With `fill=close` orders fill right away at that
+close (look-ahead for signal strategies; fine for plain allocation).
+
+- `Strategy.on_start` orders (the initial allocation) fill at the **first session's open** (or its close with `fill=close`),
+  so a run "starting 4 Jan" invests on 4 Jan.
+- Costs: buy at `price*(1+slip)` plus fee on that notional; sell at `price*(1-slip)` minus fee. Long-only, no leverage,
+  fractional shares. Buys are scaled down pro rata when cash is short. Delisting liquidations pay slippage and fee too.
+- Prices are the adjusted series. Total return = final equity / starting cash - 1 (costs included).
+- Delisted holding: sold at its last bar. Buy and hold leaves the cash idle; rebalance spreads it at the next rebalance
+  (target weights of the names still alive are rescaled to 100%). This is wrong for stock-for-stock mergers (holders got
+  shares, not cash): the event text says "sold at its last price" and does not claim more.
+- Holding that starts trading after the run start: its share stays cash until its first bar, then it is bought (`late_start`).
+- Session with no bar inside a security's life: price carried forward, no trading, flagged as `data_gap`. Orders for it
+  wait for the next bar.
+- Benchmark: the same engine, buy and hold of one security with the same costs and fill rule.
+- Metrics: daily close-to-close returns, 252 sessions a year, Sharpe with a 0% risk-free rate, CAGR over calendar years
+  (365.25 days), drawdown against the highest value so far counting the starting cash as the first peak.
+- Contribution per holding = (sells + end value - buys, fees included) / starting cash; they add up to the total return.
+
+## Adding a strategy
+
+One file in `api/mich_engine/strategies/`, imported in its `__init__.py`:
+
+```python
+@register
+class MovingAverageCross(Strategy):
+    key = "ma"                                   # URL: ?s=ma&fast=20&slow=100
+    label = "Moving-average cross"
+    description = "Hold a stock while its fast average is above its slow one."
+    params = (Param.int("fast", "Fast days", 20, 2, 250), Param.int("slow", "Slow days", 100, 5, 500))
+
+    def on_day(self, ctx):                       # ctx: today and the past only
+        h = ctx.history(sid, self.slow)          # closes, oldest first
+        return [Order.target_weight(sid, 1.0)]   # or Order.shares / Order.value / Order.close
+```
+
+Parameters are validated by the registry and listed by `/api/meta`, and the web app renders them from that list, so no API or
+UI change is needed. Param names may not reuse `h from to p a s b fee slip fill r`. Signal strategies should be forced to
+`fill=open` (same-day close would be look-ahead): not done yet, add it when the first one lands.
+
+## Conventions and traps
+
+- Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference
+  (`node:22-alpine`, `python:3.12-slim`).
+- Public API rules: GET only, no write endpoint, no bulk price export, no docs/openapi routes, every input validated with a
+  422 that names the field, rate limit keyed on `CF-Connecting-IP`, compute cap enforced inside the engine loop (a deadline,
+  so a slow run stops instead of piling up threads). Add a test for any new endpoint in `tests/api/test_validation.py`
+  (the route list test will fail until you do).
+- One uvicorn worker on purpose: rate limiter and result cache are in-process.
+- Do not run `pkill -f` with a pattern that also matches your own command line; kill by port.
+- Relative periods are resolved to dates before a run, and the URL stores the dates (`p` is only a label).
+- Robots: the site is `noindex` and `Disallow: /` until the owner decides otherwise.
+
+## Deploying (done by @system-manager, not from here)
+
+`deploy/compose.example.yaml` has the whole shape: API (non-root uid 10001, read-only root fs, data mounted read-only,
+tmpfs `/cache`), web (loopback port, proxies `/api/*`), health checks on `/healthz`, memory 1.5 GB / 384 MB. Roll back
+by pointing the compose at the previous commit and `docker compose up -d --build`, or by removing the tunnel ingress
+rule and DNS record. There are no secrets and no state to restore.

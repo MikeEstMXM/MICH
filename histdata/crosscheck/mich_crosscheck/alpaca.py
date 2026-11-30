@@ -62,9 +62,8 @@ def fetch_bars(symbol: str, start: str, end: str, adjustment: str, *, asof: str 
             raise RuntimeError(f"Alpaca kept failing for {symbol} ({r.status_code})")
         url = r.url.split("&page_token=")[0]
         status = r.status_code
-        if status != 200:
-            body = {"_text": r.text[:500]}
-            break
+        if status != 200:  # 400/401/403/422: never cache a failure as "no bars"
+            raise RuntimeError(f"Alpaca {status} for {symbol} {adjustment}: {r.text[:300]}")
         j = r.json()
         pages += 1
         bars += (j.get("bars") or {}).get(symbol, [])
@@ -109,10 +108,10 @@ def fetch_calendar(start: str, end: str, *, session: requests.Session | None = N
     r = (session or requests.Session()).get(f"{base}/v2/calendar", params={"start": start, "end": end},
                                             headers=headers, timeout=60)
     _last_call = time.monotonic()
-    body = r.json() if r.status_code == 200 else {"_text": r.text[:500]}
-    entry = {"url": r.url, "fetched_at": datetime.now(timezone.utc).isoformat(), "status": r.status_code, "body": body}
-    if r.status_code == 200:
-        cache.write(SOURCE, key, entry)
+    if r.status_code != 200:
+        raise RuntimeError(f"Alpaca calendar {r.status_code}: {r.text[:300]}")
+    entry = {"url": r.url, "fetched_at": datetime.now(timezone.utc).isoformat(), "status": 200, "body": r.json()}
+    cache.write(SOURCE, key, entry)
     return entry
 
 

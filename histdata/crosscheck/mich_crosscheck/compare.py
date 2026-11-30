@@ -91,7 +91,6 @@ def flag_causes(d: pd.DataFrame) -> pd.DataFrame:
     d["t_flat_fill"] = _flat_on(d, "t_")
     a_dates, t_dates = d.loc[d.in_alpaca, "date"], d.loc[d.in_tiingo, "date"]
     split_days = set(d.loc[(d.t_split_factor.fillna(1.0) != 1.0), "date"])
-    div_days = set(d.loc[(d.t_div_cash.fillna(0.0) != 0.0), "date"])
     near = lambda dt, days, k=3: any(abs((dt - x).days) <= k for x in days)  # noqa: E731
 
     def only_one(r, have, other_dates, other, flat) -> str:
@@ -118,19 +117,19 @@ def flag_causes(d: pd.DataFrame) -> pd.DataFrame:
             c = only_one(r, "Tiingo", a_dates, "Alpaca", r.t_flat_fill)
         elif abs(r.close_rel_diff) > CLOSE_TOL:
             if r.a_flat_fill or r.t_flat_fill:
-                c = "flat-filled bar in " + ("Alpaca" if r.a_flat_fill else "Tiingo") + " (other source saw trades)"
+                src, other_vol = ("Alpaca", r.t_volume) if r.a_flat_fill else ("Tiingo", r.a_volume)
+                c = (f"flat-filled bar in {src} (other source saw trades)" if other_vol > 0
+                     else f"flat-filled bar in {src}, other source has zero volume too (different price)")
             elif near(r.date, split_days):
                 c = "split handling (raw close around a split date)"
             elif abs(r.a_close - r.t_close) <= 0.0051 and r.t_close < 5:
-                c = "sub-$5 price rounded to cents in one source"
+                c = "sub-$5 price differs by under half a cent (one source rounds to cents)"
             elif ohl_agree(r):
                 c = "closing print differs (open/high/low agree)"
             else:
                 c = "unexplained raw close difference"
         elif pd.notna(r.adj_ratio) and abs(r.adj_ratio - 1) > CLOSE_TOL:
-            later = any(x > r.date for x in div_days | split_days)
-            c = ("adjusted close differs, raw agrees (dividend/split adjustment method)" if later
-                 else "adjusted close differs, raw agrees, no later dividend/split")
+            c = "adjusted close differs, raw agrees (adjustment factor; cause not determined)"
         causes.append(c)
     d["cause"] = causes
     return d

@@ -70,13 +70,13 @@ def test_unexplained_when_ohl_also_differ():
 def test_sub_five_dollar_rounding():
     a = [("2020-01-02", 0.10, 0.12, 0.09, 0.1060, 100)]
     t = [("2020-01-02", 0.11, 0.13, 0.08, 0.1100, 100)]
-    assert run(a, t).cause.iloc[0] == "sub-$5 price rounded to cents in one source"
+    assert run(a, t).cause.iloc[0] == "sub-$5 price differs by under half a cent (one source rounds to cents)"
 
 
 def test_cent_rounding_wins_over_closing_print_when_ohl_also_agree():
     a = [("2020-01-02", 0.80, 0.82, 0.79, 0.8151, 100)]
     t = [("2020-01-02", 0.80, 0.82, 0.79, 0.8200, 100)]
-    assert run(a, t).cause.iloc[0] == "sub-$5 price rounded to cents in one source"
+    assert run(a, t).cause.iloc[0] == "sub-$5 price differs by under half a cent (one source rounds to cents)"
 
 
 def test_split_day_difference_labelled_split():
@@ -124,14 +124,14 @@ def test_adjusted_ratio_of_ratios_normalises_base_date():
     assert abs(d.adj_ratio.iloc[0] - 0.5) < 1e-9 and d.adj_ratio.iloc[-1] == 1.0
 
 
-def test_adjusted_difference_labelled_with_later_dividend():
+def test_adjusted_difference_is_labelled_but_cause_not_claimed():
     a_raw = [("2020-01-02", 10, 10, 10, 10, 1), ("2020-01-03", 10, 10, 10, 10, 1)]
     a_all = [("2020-01-02", 9, 9, 9, 9, 1), ("2020-01-03", 10, 10, 10, 10, 1)]
     t_df = frame(a_raw, tiingo=True)
     t_df["adj_close"] = [9.5, 10.0]
     t_df["div_cash"] = [0.0, 0.5]
     d = compare.flag_causes(compare.add_metrics(compare.merge_days(frame(a_raw), frame(a_all), t_df)))
-    assert d.cause.iloc[0].startswith("adjusted close differs, raw agrees (dividend/split")
+    assert d.cause.iloc[0] == "adjusted close differs, raw agrees (adjustment factor; cause not determined)"
     assert d.cause.iloc[1] == ""
 
 
@@ -179,3 +179,36 @@ def test_no_overlap_is_flagged():
     row.update(alpaca_traded_after_delist=0, tiingo_traded_after_delist=0)
     assert row["days_compared"] == 0 and np.isnan(row["close_within_0p5pct"])
     assert any("NO OVERLAP" in f for f in compare.symbol_flags(row, {"kind": "bankruptcy"}))
+
+
+def test_flat_fill_label_requires_the_other_source_to_have_trades():
+    # Alpaca flat bar (vol 0, carried price) vs Tiingo bar with a few shares: the other source saw trades
+    a = [("2020-01-02", 1.5, 1.6, 1.4, 1.5, 100), ("2020-01-03", 1.5, 1.5, 1.5, 1.5, 0)]
+    t = [("2020-01-02", 1.5, 1.6, 1.4, 1.5, 100), ("2020-01-03", 1.4, 1.4, 1.2, 1.3, 12)]
+    assert run(a, t).cause.iloc[1] == "flat-filled bar in Alpaca (other source saw trades)"
+    # both zero volume (e.g. different securities under one ticker): do not claim the other saw trades
+    t = [("2020-01-02", 1.5, 1.6, 1.4, 1.5, 100), ("2020-01-03", 2.0, 2.0, 2.0, 2.0, 0)]
+    assert run(a, t).cause.iloc[1] == "flat-filled bar in Alpaca, other source has zero volume too (different price)"
+
+
+def _row(**kw):
+    base = dict(alpaca_first=pd.Timestamp("2020-01-02"), alpaca_last=pd.Timestamp("2020-06-01"),
+                tiingo_first=pd.Timestamp("2020-01-02"), tiingo_last=pd.Timestamp("2020-06-01"), alpaca_bars=100,
+                tiingo_bars=100, days_compared=100, alpaca_longest_flat_run=0, tiingo_longest_flat_run=0,
+                alpaca_traded_after_delist=0, tiingo_traded_after_delist=0)
+    base.update(kw)
+    return base
+
+
+def test_symbol_flags_each_kind():
+    assert compare.symbol_flags(_row(), {"kind": "merger"}) == []
+    assert compare.symbol_flags(_row(alpaca_bars=0), {"kind": "merger"}) == ["no Alpaca bars"]
+    assert compare.symbol_flags(_row(tiingo_bars=0), {"kind": "merger"}) == ["no Tiingo bars"]
+    f = compare.symbol_flags(_row(tiingo_last=pd.Timestamp("2026-01-01"), alpaca_first=pd.Timestamp("2022-01-02")),
+                             {"kind": "otc_noncompliance"})
+    assert any(x.startswith("last bar Alpaca") for x in f) and any(x.startswith("first bar Alpaca") for x in f)
+    assert "Alpaca flat-fill run of 9 bars" in compare.symbol_flags(_row(alpaca_longest_flat_run=9), {"kind": "merger"})
+    assert compare.symbol_flags(_row(alpaca_longest_flat_run=4), {"kind": "merger"}) == []  # short runs are not flagged
+    assert "Tiingo trades after delist_date: 7 bars" in compare.symbol_flags(
+        _row(tiingo_traded_after_delist=7), {"kind": "otc_noncompliance"})
+    assert compare.symbol_flags(_row(tiingo_traded_after_delist=7), {"kind": "large_cap"}) == []

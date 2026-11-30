@@ -16,7 +16,7 @@ import requests
 from . import cache, config
 
 SOURCE = "tiingo"
-MIN_INTERVAL = 4.0  # seconds between live calls (a 31-symbol run is ~2 minutes, far below 50/hour)
+MIN_INTERVAL = 4.0  # seconds between live calls; the real protection is the call count (30) and the stop on 429
 _last_call = 0.0
 
 
@@ -55,10 +55,11 @@ def fetch_prices(symbol: str, start: str, end: str, *, session: requests.Session
         body = r.json()
     except ValueError:
         body = {"_text": r.text[:500]}
-    if r.status_code >= 500:
+    if r.status_code not in (200, 404):  # 400/401/403/5xx: a bad token must never be cached as "no data"
         raise RuntimeError(f"Tiingo {r.status_code} for {symbol}: {str(body)[:300]}")
     entry = {"url": r.url, "fetched_at": datetime.now(timezone.utc).isoformat(), "status": r.status_code, "body": body}
-    assert token not in entry["url"]
+    if token in entry["url"]:
+        raise RuntimeError("token found in request URL; refusing to cache")
     cache.write(SOURCE, key, entry)
     return entry
 

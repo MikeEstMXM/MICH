@@ -75,7 +75,8 @@ def adjusted_table(days: pd.DataFrame) -> str:
         f"| {s} | {r.days} | {_d(r['first'])} | {_d(r['last'])} | {r.lo:.4f}–{r.hi:.4f} |" for s, r in g.iterrows()))
 
 
-def update_result_md(symbols: pd.DataFrame, days: pd.DataFrame, path: Path = RESULT_MD) -> str:
+def update_result_md(symbols: pd.DataFrame, days: pd.DataFrame, path: Path | None = None) -> str:
+    path = path or RESULT_MD  # resolved at call time so tests can redirect it
     block = "\n\n".join([START, "### Headline numbers (generated)\n\n" + headline(symbols, days),
                          "### Per-symbol table (generated)\n\n" + results_table(symbols),
                          "### Every labelled day, by cause (generated)\n\n" + cause_table(days),

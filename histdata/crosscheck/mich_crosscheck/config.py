@@ -6,7 +6,7 @@ from pathlib import Path
 
 ALPACA_DEFAULT_DATA_URL = "https://data.alpaca.markets"
 TIINGO_BASE = "https://api.tiingo.com"
-USER_AGENT = "harmlab-mich research gossip-bot.system920@passfwd.com"
+USER_AGENT = "harmlab-mich-crosscheck/0.1"
 
 
 def data_dir() -> Path:

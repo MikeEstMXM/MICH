@@ -27,9 +27,11 @@ ever not cached, `sessions_from_cache` falls back to the union of large-cap bar 
 **Adjusted comparison.** Compared as a ratio of normalised factors, not as absolute prices, so that Alpaca and Tiingo may adjust
 to different base dates. This only checks the adjustment *factor*, not whether either source's dividend data is right.
 
-**Cause labels are rules, not investigations.** Order: flat-fill, split near date, cent rounding (sub-$5, ≤0.51¢), "closing
-print" (open/high/low agree within 0.5%, close does not), else unexplained. Cent rounding is tested before the closing-print rule
-because for sub-$1 prices a 0.5% tolerance on open/high/low is looser than the rounding itself (first version mislabelled 37 TEUM days).
+**Cause labels are rules, not investigations.** Order: flat-fill (says "other source saw trades" only if its volume > 0), split near
+date, sub-$5 difference under half a cent, "closing print" (open/high/low agree within 0.5%, close does not), else unexplained.
+Cent rounding is tested before the closing-print rule because for sub-$1 prices a 0.5% tolerance on open/high/low is looser than
+the rounding itself (first version mislabelled 37 TEUM days). The adjusted-close label deliberately does not name a cause: a first
+version said "dividend adjustment" whenever any later dividend existed, which is true for nearly every stock.
 
 **Dead ends / surprises.**
 - First version of the day labels called every Tiingo-only/Alpaca-only session a "gap" (10,000+ rows, mostly the OTC period or a
@@ -37,6 +39,13 @@ because for sub-$1 prices a 0.5% tolerance on open/high/low is looser than the r
 - `last bar vs delist_date` alone was misleading for reused tickers (SHLD last bar 2026). Replaced by `last_traded` = last bar with
   volume > 0 on or before `delist_date`, plus counts of bars with volume after it.
 - `analyse` leaves the hand-written text of RESULT.md alone and only replaces the block between its markers.
+
+**Failures are never cached.** Tiingo caches only 200 and 404 (404 = unknown ticker), Alpaca only 200; any other status raises. A
+review caught that an expired token would otherwise have been cached as "no bars" and reported as "Tiingo has no data".
+
+**Missing sessions are counted inside a source's own first..last range only.** Alpaca has none anywhere (it emits zero-volume bars
+on no-trade days, which is why flat fill is the real test). Tiingo has 28 (AABA 21, PHII 5, HMNY 2, PTRA 2) but on days Alpaca has
+no bar either, so they never show as a cross-source gap.
 
 **Not done.** No per-day check against an exchange/official source (e.g. the TSLA 2020-12-18 and MSFT 2020-03-18 closes); the
 claim that Tiingo has the official close in those cases is unverified. No look-up of which security Tiingo/Alpaca return for a

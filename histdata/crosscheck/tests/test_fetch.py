@@ -106,3 +106,34 @@ def test_alpaca_empty_and_error_give_empty_frame():
 def test_calendar_dates():
     e = {"status": 200, "body": [{"date": "2020-01-03"}, {"date": "2020-01-02"}]}
     assert list(alpaca.calendar_dates(e).strftime("%Y-%m-%d")) == ["2020-01-02", "2020-01-03"]
+
+
+def test_tiingo_auth_failure_raises_and_is_not_cached(sandbox):
+    s = FakeSession([FakeResp(401, {"detail": "Invalid token."})])
+    with pytest.raises(RuntimeError, match="401"):
+        tiingo.fetch_prices("WFM", "2016-01-01", "2017-12-31", session=s)
+    assert cache.read("tiingo", tiingo._key("WFM", "2016-01-01", "2017-12-31")) is None
+
+
+def test_alpaca_client_error_raises_and_is_not_cached(sandbox):
+    s = FakeSession([FakeResp(403, {"message": "forbidden"})])
+    with pytest.raises(RuntimeError, match="403"):
+        alpaca.fetch_bars("A", "2020-01-01", "2020-02-01", "raw", session=s)
+    assert cache.read(alpaca.SOURCE, alpaca._key("A", "2020-01-01", "2020-02-01", "raw", None)) is None
+
+
+def test_alpaca_gives_up_after_repeated_429(sandbox, monkeypatch):
+    monkeypatch.setattr(alpaca.time, "sleep", lambda x: None)
+    s = FakeSession([FakeResp(429, {}, headers={"Retry-After": "1"}) for _ in range(alpaca.MAX_RETRIES)])
+    with pytest.raises(RuntimeError, match="kept failing"):
+        alpaca.fetch_bars("A", "2020-01-01", "2020-02-01", "raw", session=s)
+
+
+def test_calendar_fetch_is_cached_and_errors_are_not(sandbox):
+    s = FakeSession([FakeResp(200, [{"date": "2020-01-02"}, {"date": "2020-01-03"}])])
+    e = alpaca.fetch_calendar("2020-01-01", "2020-01-31", session=s)
+    assert s.calls[0]["url"].endswith("/v2/calendar") and s.calls[0]["url"].startswith("https://paper.example.test")
+    assert len(alpaca.calendar_dates(e)) == 2
+    alpaca.fetch_calendar("2020-01-01", "2020-01-31", session=FakeSession([]))  # cached: no call
+    with pytest.raises(RuntimeError, match="calendar 500"):
+        alpaca.fetch_calendar("2021-01-01", "2021-01-31", session=FakeSession([FakeResp(500, {})]))

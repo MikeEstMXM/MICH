@@ -9,7 +9,7 @@ caps. Results and what they mean: **[RESULT.md](RESULT.md)** (read that first). 
 ```bash
 cd histdata/crosscheck
 uv sync
-uv run pytest -q                          # 35 tests, no network, no real keys
+uv run pytest -q                          # 45 tests, no network, no real keys
 uv run python -m mich_crosscheck sample   # the 30 symbols with their universe facts
 uv run python -m mich_crosscheck fetch    # live calls, cached; stops at the first Tiingo 429 (exit code 2)
 uv run python -m mich_crosscheck analyse  # cache only: writes the reports below and refreshes the tables in RESULT.md

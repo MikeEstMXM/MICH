@@ -125,12 +125,14 @@ def clustering(gap_runs: pd.DataFrame, ps: pd.DataFrame, session_days: np.ndarra
                                                           median_volume=("median_traded_volume", "median")).reset_index()
     q["share_with_short_hole"] = q["with_short_hole"] / q["symbols"]
     out["by_liquidity"] = q
-    # --- what kind of security are the short-gap symbols
+    # --- what kind of security are the short-gap symbols, and the rate per type (symbols with bars)
     if len(facts_rows):
         t = facts_rows[facts_rows["has_symbol"]].drop_duplicates("symbol").set_index("symbol")["security_type"]
-        st = short["symbol"].drop_duplicates()
-        typ = st.map(t).fillna("not in universe").value_counts().rename_axis("security_type").reset_index(name="symbols_with_short_hole")
-        out["short_hole_symbols_by_type"] = typ
+        typ_all = ps["symbol"].map(t).fillna("not in universe").value_counts().rename("symbols_with_bars")
+        typ_hole = short["symbol"].drop_duplicates().map(t).fillna("not in universe").value_counts().rename("symbols_with_short_hole")
+        tt = pd.concat([typ_hole, typ_all], axis=1).fillna(0).astype(int)
+        tt["rate"] = tt["symbols_with_short_hole"] / tt["symbols_with_bars"]
+        out["short_hole_symbols_by_type"] = tt[tt["symbols_with_short_hole"] > 0].sort_values("symbols_with_short_hole", ascending=False).rename_axis("security_type").reset_index()
     return out
 
 
@@ -142,15 +144,14 @@ def dormant_breakdown(gap_runs: pd.DataFrame, rows: pd.DataFrame, manifest: pd.D
     in_uni = syms.isin(m.index[m["in_universe"]])
     sym_rows = rows[rows["has_symbol"]].groupby("symbol").agg(n_rows=("security_id", "size"), n_ciks=("cik", "nunique"))
     nr = syms.map(sym_rows["n_rows"]).fillna(0)
-    nc = syms.map(sym_rows["n_ciks"]).fillna(0)
     reused = syms.isin(m.index[m["reused_ticker"]])
-    ratio = (d["next_close"] / d["prev_close"])
+    ratio = d["next_close"] / d["prev_close"]
     jump = np.fmax(ratio, 1 / ratio)
     return {
         "dormant_symbols": int(len(syms)),
         "in_nasdaq_universe": int(in_uni.sum()), "not_in_nasdaq_universe": int((~in_uni).sum()),
         "flagged_reused_ticker_by_cik": int(reused.sum()),
-        "universe_symbol_with_2plus_rows": int(((nr >= 2)).sum()),
+        "universe_symbol_with_2plus_rows": int((nr >= 2).sum()),
         "universe_symbol_single_row_not_flagged": int(((nr == 1) & ~reused).sum()),
         "dormant_runs_price_changes_over_2x": int((jump > 2).sum()), "dormant_runs": int(len(d)),
         "dormant_runs_median_price_ratio": float(np.median(jump)),

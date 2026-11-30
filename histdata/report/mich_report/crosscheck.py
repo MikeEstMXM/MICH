@@ -21,7 +21,13 @@ def summarise(sym: pd.DataFrame, days: pd.DataFrame) -> tuple[dict, pd.DataFrame
     ald = large["close_rel_diff"].abs()
     vr = both.loc[(both["a_volume"] > 0) & (both["t_volume"] > 0), ["date", "volume_ratio"]].dropna()
     early, late = vr[vr["date"] < "2023-06-01"], vr[vr["date"] >= "2023-06-01"]
+    large_syms = set(sym.loc[sym["kind"] == "large_cap", "symbol"])
+    per = both.assign(ok=both["close_rel_diff"].abs() <= 0.005).groupby("symbol")["ok"].agg(["mean", "size"])
+    worst = per["mean"].idxmin() if len(per) else ""
     out = {
+        "large_cap_share_of_sessions": float(len(large) / len(both)) if len(both) else float("nan"),
+        "non_large_cap_within_0p5pct": float((both.loc[~both["symbol"].isin(large_syms), "close_rel_diff"].abs() <= 0.005).mean()),
+        "worst_symbol_within_0p5pct": {str(worst): float(per.loc[worst, "mean"])} if worst else {},
         "symbols": int(len(sym)), "kinds": sym["kind"].value_counts().to_dict(),
         "symbols_with_overlap": int(sym["days_compared"].gt(0).sum()),
         "sessions_both_sources": int(len(both)),

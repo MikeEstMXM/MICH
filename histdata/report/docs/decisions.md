@@ -21,6 +21,14 @@ Built 2026-11-30 on branch `histdata/report` (off `histdata/bars`, with `histdat
 * The `asof` re-pull fully cleans 159 of 720 contaminated reuse rows and introduces foreign bars in 22: a hint, not a fix.
 * Massive Stocks Starter ($29/month) has 5 years of history, i.e. less than the free Alpaca data already held; only Advanced ($199/month, 20+ years) reaches before 2016. Not tested (no keys spent).
 
+## Review (fresh subagent, 2026-11-30)
+
+A reviewer with no context re-derived about 35 numbers with its own pandas code (all matched) and read the report and code critically. It found 22 problems, none in the arithmetic; all fixed:
+`list_date` is a late bound (31% of single-row symbols have bars more than 60 days before it), so the report no longer recommends cutting at it and now separates bars *after* a row's end (reliable)
+from bars *before* its start (ambiguous), with a sensitivity line (721 / 671 / 402 reuse rows depending on the lower slack); the `asof` table splits "still outside" into unchanged / fewer / more;
+the cause guess for bars after delisting is split traded vs flat first; rename pairs with partly identical closes get their own class and are counted as distinct companies by CIK;
+the cross-check agreement is shown for the 18 non-large-cap symbols as well; several causal sentences were softened ("probably", "not tested"); typed-in quotes are marked *quoted*; rounding of .5 medians fixed.
+
 ## Dead ends / bugs found by the tests
 
 * `pd.qcut(..., labels=5 names, duplicates="drop")` fails when ties collapse bins; ranks are used first.

@@ -179,7 +179,7 @@ def test_rename_pair_with_different_prices_is_not_called_identical(world):
     s, e = f.start[code], f.end[code]
     b2.c[s:e] = b2.c[s:e] * 1.5
     _, t = reuse.rename_pairs(rows, b2, f)
-    assert t.iloc[0].pair_class == "both return bars on the same dates, different prices"
+    assert t.iloc[0].pair_class == "both return bars on the same dates, different prices (under 1% identical)"
 
 
 def test_reuse_counts_and_asof_effect(world):
@@ -214,3 +214,52 @@ def test_limits_counts(world):
     assert rec["alpaca_nasdaq_symbols"] == 11 and rec["not_in_universe"] == 0 and rec["alpaca_only_symbols_with_bars"] == 1
     adj = limits.adjusted_checks()
     assert adj["nonpositive_price_rows"] == 0 and adj["letters_with_key_mismatch"] == 0 and adj["rows_all"] == len(load_bars("all"))
+
+
+# ---------------------------------------------------------------- review follow-ups
+def test_outside_window_counts_add_up_and_an_inverted_window_counts_nothing(world):
+    b, f, rows, _ = build(world)
+    r = rows[rows["has_bars"]]
+    total = r["traded_bars_before_window"] + r["traded_bars_in_window"] + r["traded_bars_after_window"]
+    assert (total == r["symbol_traded_bars"]).all()
+    old = rows.set_index("security_id").loc["EEE:5:2005"]
+    assert old["traded_bars_after_window"] == old["symbol_traded_bars"] > 0 and old["traded_bars_in_window"] == 0
+    df = _frame("A", _sess("2016-01-04", "2016-01-15"))
+    out = coverage.count_in_window(Bars.from_frame(df), np.array([0]), np.array([day("2016-01-12")], dtype=float), np.array([day("2016-01-06")], dtype=float))
+    assert list(out) == [0]
+
+
+def test_rename_pair_with_partly_identical_closes_gets_its_own_class(world):
+    b, f, rows, _ = build(world)
+    b2 = Bars(names=b.names, sym=b.sym, day=b.day, o=b.o, h=b.h, l=b.l, c=b.c.copy(), v=b.v)
+    code = list(b.names).index("OLDX")
+    s, e = f.start[code], f.end[code]
+    half = s + (e - s) // 2
+    b2.c[half:e] = b2.c[half:e] * 1.5
+    out, t = reuse.rename_pairs(rows, b2, f)
+    assert t.iloc[0].pair_class == "both return bars on the same dates, closes identical on 1-99% of them"
+    assert out["identical_pairs_ge_60_shared_days"] == 0
+
+
+def test_continuing_guess_splits_traded_from_flat_first(world):
+    b, f, rows, _ = build(world)
+    pop = delisting.exact_population(rows, b)
+    pop = pop[pop.symbol == "CCC"].copy()
+    pop["delist_reason"] = "voluntary"   # a flat-only row must not be called a move to another exchange
+    c = delisting.continuing(pop)
+    assert c.why_guess.iloc[0].startswith("dead ticker forward-filled")
+
+
+def test_era_contamination_separates_after_end_from_before_start(world):
+    b, f, rows, _ = build(world)
+    eras = pd.read_parquet(config.data_dir() / "bars" / "reuse_eras.parquet")
+    out, e = reuse.era_contamination(rows, eras, reuse.load_asof_traded("raw"))
+    assert out["plain_2016plus_after_end"] == 0 and out["plain_2016plus_only_before_start"] == 0
+    assert set(out["sensitivity_foreign_rows"]) == {"lower_slack_60d", "lower_slack_365d", "no_lower_bound_after_end_only"}
+    assert out["asof_rows_missing_from_asof_data"] == 0
+
+
+def test_list_date_lateness_flags_a_first_bar_far_before_the_list_date(world):
+    _, _, rows, _ = build(world)
+    ll = coverage.list_date_lateness(rows)
+    assert ll["first_bar_over_60d_before_list_date"] == 1   # NEWX: list date 2016-06-30, first bar 2016-01-04

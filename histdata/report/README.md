@@ -11,7 +11,7 @@ next to it. Machine-readable copies of every table and `results.json` go to `~/d
 ```bash
 cd histdata/report
 uv sync
-uv run pytest -q                                 # 18 tests on a tiny synthetic data folder (no real data needed)
+uv run pytest -q                                 # 23 tests on a tiny synthetic data folder (no real data needed)
 uv run python -m mich_report --date 2026-11-30   # ~30 s, 2-3 GB RAM; writes the markdown + CSVs + results.json
 ```
 

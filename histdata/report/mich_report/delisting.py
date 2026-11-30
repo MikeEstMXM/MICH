@@ -112,12 +112,15 @@ def by_reason(pop: pd.DataFrame, clean_only: bool = True) -> pd.DataFrame:
 def continuing(pop: pd.DataFrame, min_days: int = 30) -> pd.DataFrame:
     """Names whose bars run on more than `min_days` after the delisting date, split into 'still trading' and 'flat tail only'."""
     c = pop[pop["delta_last_bar"] > min_days].copy()
-    c["kind"] = np.where(c["delta_last_traded"] > min_days, "traded after delist date",
-                         "flat or zero-volume bars only after delist date")
-    c["why_guess"] = np.where(c["symbol_rows_in_universe"] > 1, "ticker reused (other universe row on the same symbol)",
-                             np.where(c["delist_reason"] == "voluntary", "voluntary Form 25: possibly a move to another exchange",
-                                      np.where(c["kind"] == "traded after delist date", "single row: wrong date, undetected rename or relisting (unchecked)",
-                                               "dead ticker kept alive by Alpaca")))
+    traded = c["delta_last_traded"] > min_days
+    c["kind"] = np.where(traded, "traded after delist date", "flat or zero-volume bars only after delist date")
+    reused = c["symbol_rows_in_universe"] > 1
+    # split traded / flat first, then guess the reason (a flat-only row is never a "move to another exchange": nothing traded)
+    c["why_guess"] = np.select(
+        [~traded, traded & reused, traded & (c["delist_reason"] == "voluntary")],
+        ["dead ticker forward-filled by Alpaca (flat bars only)", "still trading: ticker reused (another universe row on the same symbol)",
+         "still trading, voluntary Form 25: possibly a move to another exchange"],
+        "still trading, single row: wrong date, undetected rename or relisting (unchecked)")
     c["last_bar"] = to_dates(c["last_bar_day"]).dt.date.values
     c["last_traded"] = to_dates(c["last_traded_day"]).dt.date.values
     c["delist_date_s"] = c["delist_date"].dt.date

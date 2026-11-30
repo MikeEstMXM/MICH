@@ -77,6 +77,8 @@ def compute(with_adjusted: bool = True) -> tuple[dict, dict]:
         "pre2016_rows_single_row_symbol_with_bars": int((pre["has_bars"] & (pre["symbol_rows_in_universe"] == 1)).sum()),
         "pre2016_rows_with_bars_and_traded_in_window": int(pre["has_traded_bars_in_window"].sum()),
     }
+    N["list_date_lateness"] = coverage.list_date_lateness(rows)
+    N["terminal_buckets"]["dated_2016_on_plus_undated"] = coverage.summarise(pd.concat([n16, nod]))
     T["terminal_by_security_type_group"] = pd.concat([
         coverage.by_security_type(rows, "delisted_terminal", extra_mask=live_terminal).assign(period="2016 on"),
         coverage.by_security_type(rows, "active").assign(period="active")])
@@ -135,6 +137,11 @@ def compute(with_adjusted: bool = True) -> tuple[dict, dict]:
     N["reuse_eras"]["asof_changes_era_true"] = int(eras["asof_changes_era"].fillna(False).sum())
     ren, pairs = reuse.rename_pairs(rows, b, facts)
     N["rename"] = ren
+    same_old = pairs.loc[pairs["pair_class"].str.startswith("both tickers return the same"), "old_symbol"]
+    cik_of = rows[rows["has_symbol"]].drop_duplicates("symbol").set_index("symbol")["cik"]
+    ciks = same_old.map(cik_of)
+    N["rename"]["identical_pairs_distinct_companies_by_cik"] = int(ciks.nunique())
+    N["rename"]["identical_pairs_without_cik"] = int(ciks.isna().sum())
     T["reuse_rows"] = e.drop(columns=["window_lo", "window_hi"], errors="ignore")
     T["rename_pairs"] = pairs
     _say("crosscheck", t0)

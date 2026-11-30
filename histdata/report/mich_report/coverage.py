@@ -41,7 +41,7 @@ def count_in_window(b: Bars, code: np.ndarray, lo: np.ndarray, hi: np.ndarray, m
     lo_k = c * big + np.where(np.isnan(lo), 0, lo + off).astype("int64")
     hi_k = c * big + np.where(np.isnan(hi), big - 1, hi + off).astype("int64")
     n = np.searchsorted(key, hi_k, side="right") - np.searchsorted(key, lo_k, side="left")
-    return np.where(code < 0, 0, n)
+    return np.where(code < 0, 0, np.maximum(n, 0))  # an inverted window (hi < lo) counts nothing
 
 
 def attach_bars(u: pd.DataFrame, b: Bars, facts: BarFacts, manifest: pd.DataFrame) -> pd.DataFrame:
@@ -68,8 +68,17 @@ def attach_bars(u: pd.DataFrame, b: Bars, facts: BarFacts, manifest: pd.DataFram
     r["symbol_rows_in_universe"] = r.groupby("symbol")["security_id"].transform("size").where(r["has_symbol"])
     lo, hi = window_bounds(r)
     r["window_lo"], r["window_hi"] = lo, hi
-    r["bars_in_window"] = count_in_window(b, code, lo.to_numpy(), hi.to_numpy())
-    r["traded_bars_in_window"] = count_in_window(b, code, lo.to_numpy(), hi.to_numpy(), mask=b.v > 0)
+    lo_a, hi_a = lo.to_numpy(), hi.to_numpy()
+    traded = b.v > 0
+    nan = np.full(len(r), np.nan)
+    r["bars_in_window"] = count_in_window(b, code, lo_a, hi_a)
+    r["traded_bars_in_window"] = count_in_window(b, code, lo_a, hi_a, mask=traded)
+    # traded bars outside the window: after the row's end (a later company, flat fill or a wrong date) and before its start (ambiguous: list_date is a late bound)
+    r["traded_bars_after_window"] = np.where(np.isnan(hi_a), 0, count_in_window(b, code, hi_a + 1, nan, mask=traded))
+    r["traded_bars_before_window"] = np.where(np.isnan(lo_a), 0, count_in_window(b, code, nan, lo_a - 1, mask=traded))
+    list_ep = ((r["list_date"] - pd.Timestamp("1970-01-01")).dt.days).astype("float64").to_numpy()
+    r["traded_bars_before_list_minus_365"] = np.where(np.isnan(list_ep), 0, count_in_window(b, code, nan, list_ep - 365 - 1, mask=traded))
+    r["traded_bars_before_list_date"] = np.where(np.isnan(list_ep), 0, count_in_window(b, code, nan, list_ep - 1, mask=traded))
     r["has_traded_bars_in_window"] = r["traded_bars_in_window"] > 0
     r["outcome"] = np.select([~r["has_symbol"], ~r["pulled"], ~r["has_bars"]], ["no_symbol", "not_pulled", "pulled_no_bars"], "has_bars")
     r["delist_year"] = r["delist_date"].dt.year
@@ -156,3 +165,16 @@ def by_window(rows: pd.DataFrame, window_start: str = config.WINDOW_START) -> pd
             kind = "all" if term is None else ("terminal" if term else "not terminal (symbol change / transfer)")
             out.append({"window": w, "kind": kind, **summarise(g)})
     return pd.DataFrame(out)
+
+
+def list_date_lateness(rows: pd.DataFrame) -> dict:
+    """How late is list_date? Single-row symbols whose bars start well before it (list_date = first snapshot that saw the symbol)."""
+    r = rows[rows["has_bars"] & rows["list_date"].notna() & (rows["symbol_rows_in_universe"] == 1)]
+    first = pd.to_datetime(r["first_bar_day"], unit="D")
+    early = (first < r["list_date"] - pd.Timedelta(days=config.LO_SLACK_DAYS)) & (r["first_bar_day"] > 0)
+    # a first bar on the first day of the window cannot be "early" evidence of anything but a pre-2016 listing: keep them, they are the typical case
+    return {"single_row_symbols_with_list_date_and_bars": int(len(r)), "first_bar_over_60d_before_list_date": int(early.sum()),
+            "share": float(early.mean()) if len(r) else float("nan"),
+            "traded_bars_before_window_total": int(r["traded_bars_before_window"].sum()),
+            "traded_bars_total": int(r["symbol_traded_bars"].sum()),
+            "median_list_date": str(r["list_date"].median().date()) if len(r) else ""}

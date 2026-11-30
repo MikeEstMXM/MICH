@@ -73,7 +73,7 @@ def _era_stats(bars: pd.DataFrame, lo: date, hi: date) -> dict:
     """Bars of one symbol inside [lo, hi + slack]: counts, first/last, last traded, flat-bridge jump present."""
     s = bars[(bars["date"] >= lo) & (bars["date"] <= hi + timedelta(days=ERA_SLACK_DAYS))].sort_values("date")
     if s.empty:
-        return {"rows": 0, "first": None, "last": None, "last_traded": None, "bridge_jump": False}
+        return {"rows": 0, "first": None, "last": None, "last_traded": None, "bridge_jump": False, "sig": None}
     prev = s["close"].shift(1)
     flat = (s.open == s.high) & (s.high == s.low) & (s.low == s.close) & (s.close == prev) & (s.volume == 0)
     run = flat.groupby((~flat).cumsum()).cumsum().where(flat, 0).shift(1).fillna(0)
@@ -81,7 +81,8 @@ def _era_stats(bars: pd.DataFrame, lo: date, hi: date) -> dict:
     jump = ((run >= 5) & (pd.concat([ratio, 1 / ratio], axis=1).max(axis=1) > 10)).any()
     traded = s[s.volume > 0]
     return {"rows": int(len(s)), "first": s["date"].min(), "last": s["date"].max(),
-            "last_traded": traded["date"].max() if len(traded) else None, "bridge_jump": bool(jump)}
+            "last_traded": traded["date"].max() if len(traded) else None, "bridge_jump": bool(jump),
+            "sig": hashlib.sha1(s[["date", "close", "volume"]].to_csv(index=False).encode()).hexdigest()}  # same rows AND same values?
 
 
 def enrich(eras: pd.DataFrame) -> pd.DataFrame:
@@ -102,13 +103,15 @@ def enrich(eras: pd.DataFrame) -> pd.DataFrame:
                 out.update(asof_rows=int(len(a)), asof_first=a["date"].min(), asof_last=a["date"].max())
                 st = _era_stats(a, lo, hi)
                 out.update(era_rows=st["rows"], era_first=st["first"], era_last=st["last"], era_last_traded=st["last_traded"], era_bridge_jump=st["bridge_jump"])
+                out["_sig"] = st["sig"]
             pl = plain_by.get(r.symbol)
-            pst = _era_stats(pl, lo, hi) if pl is not None else {"rows": 0}
+            pst = _era_stats(pl, lo, hi) if pl is not None else {"rows": 0, "sig": None}
             out["plain_era_rows"] = pst["rows"]
-            out["asof_changes_era"] = bool(out["era_rows"] != pst["rows"]) if (out["era_rows"] or pst["rows"]) else False
+            # changed = other rows in the era OR the same rows with other close/volume (asof can re-base prices without changing the count)
+            out["asof_changes_era"] = bool(out["era_rows"] != pst["rows"] or out.get("_sig") != pst["sig"]) if (out["era_rows"] or pst["rows"]) else False
             out["era_ok"] = bool(out["era_rows"] > 0 and not out["era_bridge_jump"])
         recs.append(out)
-    return pd.concat([eras.reset_index(drop=True), pd.DataFrame(recs)], axis=1)
+    return pd.concat([eras.reset_index(drop=True), pd.DataFrame(recs).drop(columns=["_sig"], errors="ignore")], axis=1)
 
 
 def run_eras(workers: int = 3, limit: int = 0) -> dict:

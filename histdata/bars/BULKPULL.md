@@ -20,7 +20,7 @@ below come from `reports/bars_validation.json` and the manifests in `~/data/mich
 | group | attempted | with bars | zero bars |
 |---|---|---|---|
 | Nasdaq universe, active | 5,598 | 5,595 | 3 (CRACU, POWB, PTAC) |
-| Nasdaq universe, delisted (any row) | 8,978 | 6,905 | 2,073 |
+| Nasdaq universe, no active row (delisted/renamed) | 8,978 | 6,905 | 2,073 |
 | Other (Alpaca assets, not in universe) | 24,840 | 8,011 | 16,829 |
 | **all** | **39,416** | **20,511** | **18,905** |
 
@@ -29,7 +29,7 @@ Universe rows with a **terminal** delisting and a symbol (7,959 rows) by delist 
 | delist date | rows | symbol has bars |
 |---|---|---|
 | 2016-01-04 or later | 5,164 | 5,135 (99.4%) |
-| before 2016 | 1,953 | 396 (20%): 255 of these symbols have other universe rows too (195 are reused tickers, so the bars may belong to a later company); 141 are single-row symbols whose bars run on (e.g. CODI to 2026), i.e. probable undetected renames or wrong delist dates in the universe: not checked one by one |
+| before 2016 | 1,953 | 396 (20%): 255 of these rows share their symbol with another universe row (195 rows are reused tickers, so the bars may belong to a later company); 141 are single-row symbols whose bars run on (e.g. CODI to 2026), i.e. probable undetected renames or wrong delist dates in the universe: not checked one by one |
 | no delist date | 842 | 537 |
 
 So the survivorship-bias fix works from 2016 on; for earlier delistings this source has nothing (PROBE.md §1). "Has bars" for a pre-2016 row does **not**
@@ -50,12 +50,21 @@ mean it is that company's data: check `reuse_eras.parquet` and the first/last ba
 
 ## Ticker reuse (asof)
 
-510 universe symbols / 1,097 rows belong to ≥2 companies. `bars_asof/` holds a re-pull with `asof` set inside each era: 734 units (2.04M rows) covering 886 era rows; 210 rows end before 2016 and 1 has an empty window, so they are skipped (`skip_reason`).
-Per pulled row in `reuse_eras.parquet`: `asof_changes_era` True for 254 (asof really changed what falls in the era vs the plain pull), `era_ok` True for 870 and False for 16
+510 universe symbols / 1,097 rows belong to ≥2 companies. `bars_asof/` holds a re-pull with `asof` set inside each era: 734 units (367 raw + 367 all; 1,017,771 rows per adjustment) covering 886 era rows; 210 rows end before 2016 and 1 has an empty window, so they are skipped (`skip_reason`).
+Per pulled row in `reuse_eras.parquet`: `asof_changes_era` True for 267 (other rows in the era, or the same rows with other close/volume, vs the plain pull), `era_ok` True for 870 and False for 16
 (11 have a bridge jump inside the era, 5 have no bars in it); `era_ok` is False/None on skipped rows. Use the era's `[era_lo, era_hi]` plus `era_ok` when choosing what to trust; unclean eras need a manual look or the other sources (Tiingo/Massive cross-check).
 
 ## Known limits
 
+* **`era_ok` is a weak test** (era has bars, no bridge jump): it does not say the era is complete. Eras of one symbol overlap in places and a few have identical asof dates
+  (GOOG, EAGL, HCAC, HCACW: re-CIK'd reorganisations, not true reuse), so asof cannot separate them. Check `era_first`/`era_last` against `era_lo`/`era_hi` before relying on a row.
+* **Reuse detection is by distinct CIK**, so a same-CIK reorganisation or a row with no CIK (2,046 universe rows) is not flagged. Example GPOR: one universe row, delisted 2021-02-12, but raw bars are flat from 2020-11-27
+  and jump 527× on 2021-05-18 (the later company). For any symbol use `symbol_summary.bridge_jumps` too. The 99.4% "has bars" for 2016+ delistings therefore means *the symbol has bars*, not *the delisted company's data is clean*.
+  Among 2016+ terminal single-row common-stock symbols, 99 have bars more than 30 days after the universe delist date (e.g. CIFC, GSOL, ATHX, BBBY): wrong universe dates, renames or reuse, not checked one by one.
+* **`adjustment=all` has absurd magnitudes beyond the 3 negative-price symbols**: 72,574 bars in 113 symbols have close > 1e6 (max 2.3e18; BINI, WHLR first bar ratio all/raw 1.7e13: repeated reverse splits compounded backwards). Use raw plus corporate actions for returns on those names.
+* The 33% of dated terminal delistings before 2016 (PROBE.md) counts rows without a symbol; among rows that have a symbol it is 27.4% (1,953 of 7,117 dated).
+* Four main-pull units (t4-9592f50219, t4-ffd9c20e23, raw and all) were re-run at 18:23 after the pull ended (a restart test); their manifest `fetched_at`/`cached_pages` describe the cache replay, rows are unchanged.
+* `_parts/` is not disposable: `eras` and `compact` read it. If deleted, rerun `pull` (all from the raw_api cache, no network) to rebuild it.
 * Nothing before 2016-01-04; delistings before that date are unserved. About 33% of dated terminal delistings in the universe fall there.
 * `adjustment=all` is a moving target (it changes when new splits/dividends arrive); raw is the master. Pull ends at the last completed session; there is no daily updater yet.
 * Alpaca's data license/terms were not checked.

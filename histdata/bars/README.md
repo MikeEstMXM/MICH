@@ -46,7 +46,7 @@ uv run python -m mich_bars validate             # report: reports/bars_validatio
 ```
 
 Run `pull` in the background; progress goes to `~/data/mich/nasdaq/logs/bars_pull.log` every 30 s (no keys). To refresh to a later date,
-delete `bars/_state/run.json` and `journal*.jsonl` (new window = new cache keys) and run again; raw is the master, `all` moves when new
+delete `bars/_state/run.json`, `journal*.jsonl` and `bars/_parts/` (new window = new cache keys) and run again (compaction now ignores parts the journal does not call ok); raw is the master, `all` moves when new
 splits/dividends appear, so re-pull both together.
 
 Reading the data: `pandas.read_parquet("~/data/mich/nasdaq/bars/adjustment=raw")` or DuckDB `read_parquet('.../adjustment=raw/**/*.parquet')`.

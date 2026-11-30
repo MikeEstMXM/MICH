@@ -258,3 +258,27 @@ def test_covered_follows_splits_recursively(data_dir):
     cl.fail = True
     p.run_unit("v", ["AAA"], "raw")  # failed unit is not covered
     assert not p.journal.covered("v", "raw")
+
+
+def test_journal_add_after_half_written_line_survives_reload(tmp_path):
+    p = tmp_path / "j.jsonl"
+    p.write_text('{"unit_id": "a|raw", "status": "ok"}\n{"unit_id": "b|raw", "sta')  # killed mid-write
+    j = pull.Journal(p)
+    j.add({"unit_id": "c|raw", "status": "ok"})
+    assert set(pull.Journal(p).latest) == {"a|raw", "c|raw"}
+
+
+def test_compact_leaves_out_parts_the_journal_does_not_call_ok(data_dir):
+    p = pull.Puller(StubClient({"AAA": [bar("2016-01-04")], "OLD": [bar("2016-01-04")]}), RUN)
+    p.run_unit("good", ["AAA"], "raw")
+    p.run_unit("stale", ["OLD"], "raw")
+    p.journal.add({"unit_id": "stale|raw", "status": "failed"})  # journal says it did not finish, the part is still on disk
+    assert compact.compact("main")["raw"]["rows"] == 1
+
+
+def test_era_stats_signature_sees_same_rows_with_other_prices():
+    d = date
+    a = frame([("X", d(2020, 1, 2), 1, 1, 1, 1, 5, 1, 1)])
+    b = frame([("X", d(2020, 1, 2), 2, 2, 2, 2, 5, 1, 2)])
+    sa, sb = eras._era_stats(a, d(2020, 1, 1), d(2020, 2, 1)), eras._era_stats(b, d(2020, 1, 1), d(2020, 2, 1))
+    assert sa["rows"] == sb["rows"] == 1 and sa["sig"] != sb["sig"]

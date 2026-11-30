@@ -77,8 +77,13 @@ class Journal:
 
     def add(self, rec: dict) -> None:
         with self._lock:
+            lead = ""
+            if self.path.exists() and self.path.stat().st_size:
+                with self.path.open("rb") as f:  # a kill can leave a last line without newline: start a fresh line so this record survives a reload
+                    f.seek(-1, 2)
+                    lead = "" if f.read(1) == b"\n" else "\n"
             with self.path.open("a") as f:
-                f.write(json.dumps(rec) + "\n")
+                f.write(lead + json.dumps(rec) + "\n")
             self.latest[rec["unit_id"]] = rec
 
     def final(self, unit_id: str) -> bool:

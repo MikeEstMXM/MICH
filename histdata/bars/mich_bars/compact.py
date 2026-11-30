@@ -32,17 +32,16 @@ def read_parts(dataset: str, adjustment: str):
     files = sorted(d.glob("*.parquet")) if d.exists() else []
     schema = SCHEMA_ASOF if dataset == "asof" else SCHEMA
     tables = []
-    if dataset == "asof":
-        jr = Journal(state_dir() / "journal_asof.jsonl").latest
+    jr = Journal(state_dir() / ("journal_asof.jsonl" if dataset == "asof" else "journal.jsonl")).latest
     for f in files:
         t = pq.read_table(f).select([c for c in SCHEMA.names])
         if t.num_rows == 0:  # parts written before write_part() fixed the schema have untyped empty columns
             continue
         t = t.cast(SCHEMA)
+        rec = jr.get(f"{f.stem}|{adjustment}")
+        if not rec or rec["status"] != "ok":  # a stray part from a unit the journal does not call ok (old window, half-run): leave it out
+            continue
         if dataset == "asof":
-            rec = jr.get(f"{f.stem}|{adjustment}")
-            if not rec or rec["status"] != "ok":  # a stray part from a unit the journal does not call ok: leave it out
-                continue
             t = t.append_column("asof", pa.array([rec["asof"]] * t.num_rows, pa.string()))
         tables.append(t)
     return pa.concat_tables(tables) if tables else schema.empty_table()

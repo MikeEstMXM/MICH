@@ -24,3 +24,33 @@ def test_security_type():
     assert names.security_type("Foo Inc Units") == "unit"
     assert names.security_type("Foo Inc Common Stock") == "common"
     assert names.security_type("Foo ADS each representing two ordinary shares") == "adr"
+
+
+def test_security_types_multi_class():
+    assert set(names.security_types("Class A Common Stock & Warrants")) == {"common", "warrant"}
+    assert set(names.security_types("Common Stock, Warrant")) == {"common", "warrant"}
+    assert names.security_types("Unit") == ["unit"]
+    assert names.security_types("Warrants to purchase Class A Common Stock") == ["warrant"]
+    assert names.security_types("Common Stock, par value $0.01 per share") == ["common"]
+
+
+def test_security_type_uses_class_suffix_and_earliest_keyword():
+    assert names.security_type("Foo Acquisition Corp - Units, each consisting of one share and one warrant") == "unit"
+    assert names.security_type("Foo Acquisition Corp - Class A Common Stock") == "common"
+    assert names.security_type("Unit Corp - Common Stock") == "common"  # company name contains "unit"
+
+
+def test_strict_similarity_keeps_group_words():
+    assert names.strict_similarity("Internet Capital Group", "Internet Brands") < 0.5
+    assert names.similarity("Internet Capital Group", "Internet Inc") == 1.0  # the loose score alone over-matches
+
+
+def test_edgar_state_tags_and_parentheticals_ignored():
+    assert names.strict_key("JDS UNIPHASE CORP /CA/") == names.strict_key("JDS Uniphase Corporation - Common Stock")
+    assert names.core_tokens("Bay National Corporation (Maryland) - Common Stock") == ["bay", "national"]
+
+
+def test_depositary_shares_of_preferred_are_preferred():
+    t = "Depositary Shares representing 1/1000th Series B Preferred Stock"
+    assert names.security_types(t) == ["preferred"]
+    assert names.security_type("AGNC Investment Corp. - Depositary Shares, each representing a 1/1,000th Interest in a Share of 6.875% Series D Fixed-to-Floating Cumulative Redeemable Preferred Stock") == "preferred"

@@ -24,6 +24,7 @@ NAME_MATCH_MIN = 0.85          # name similarity to accept a Form 25 issuer == s
 EVENT_BEFORE_SLACK_DAYS = 20   # a snapshot may be this far *after* the Form 25 date and still be the same listing
 EVENT_LOOKBACK_DAYS = 1500     # snapshots are sparse (gaps up to ~2 years in 2009-2014)
 RENAME_MAX_GAP_DAYS = 400
+STATUS_MAX_LAG_DAYS = 700     # symbol can vanish from the directory (halt) long before Nasdaq's formal deletion
 
 
 def D(s: str | None) -> date | None:
@@ -41,6 +42,7 @@ class Sec:
     names_seen: list[str] = field(default_factory=list)
     sec_type: str = "common"
     etf: bool = False
+    test_issue: bool = False
     first_seen: str | None = None      # first snapshot where listed
     last_seen: str | None = None       # last snapshot where listed
     prev_snap: str | None = None
@@ -61,6 +63,7 @@ class Sec:
     ipo_year: str | None = None
     symbol_hint: str | None = None
     symbol_basis: str | None = None
+    match_strict: float | None = None
     reason: str = "unknown"
     reason_source: str = "none"
     id: str | None = None
@@ -71,7 +74,7 @@ def secs_from_eras(eras: list[eramod.Era]) -> list[Sec]:
     secs = []
     for e in eras:
         s = Sec(
-            symbol=e.symbol, name=e.last_name, names_seen=list(e.names_seen), sec_type=e.sec_type, etf=e.etf,
+            symbol=e.symbol, name=e.last_name, names_seen=list(e.names_seen), sec_type=e.sec_type, etf=e.etf, test_issue=e.test_issue,
             first_seen=e.first_snap, last_seen=e.last_snap, prev_snap=e.prev_snap, next_snap=e.next_snap,
             censored_left=e.censored_left, active=e.active,
         )
@@ -178,64 +181,74 @@ def cik_names_for_event(ev: dict, subs: dict[str, dict]) -> list[str]:
 
 
 def attach_events(secs: list[Sec], events: list[dict], subs: dict[str, dict]) -> list[dict]:
-    """Attach each Form 25 event to the best Sec; returns events left unmatched."""
+    """Attach each Form 25 event to the best Sec *per security type it covers*; returns events (or leftover common-stock
+    parts) that matched nothing."""
     index = NameIndex([s for s in secs if s.symbol])
     unmatched = []
     for ev in sorted(events, key=lambda e: e["effective_date"] or ""):
         eff = D(ev["effective_date"])
         cn = cik_names_for_event(ev, subs)
-        best, best_score = None, 0.0
-        for s in {id(c): c for n in cn for c in index.candidates(n)}.values():
-            if s.event is not None or (s.cik and s.cik != ev["cik"]) or s.active:
-                continue
-            if not types_compatible(ev["sec_type"], s.sec_type):
-                continue
-            sim = best_sim(cn, s)
-            if sim < NAME_MATCH_MIN:
-                continue
-            if s.last_seen:
-                lag = (eff - D(s.last_seen)).days
-                if lag < -EVENT_BEFORE_SLACK_DAYS or lag > EVENT_LOOKBACK_DAYS:
+        cands = list({id(c): c for n in cn for c in index.candidates(n)}.values())
+        types = ev.get("sec_types") or [ev["sec_type"]]
+        matched = []
+        for typ in types:
+            best, best_score = None, 0.0
+            for s in cands:
+                if s.event is not None or (s.cik and s.cik != ev["cik"]) or s.active:
                     continue
-            elif s.status_delete:
-                lag = (eff - D(s.status_delete)).days
-                if abs(lag) > 15:
+                if not types_compatible(typ, s.sec_type):
                     continue
-            else:
-                continue
-            score = sim + (0.3 if class_letter(ev["security_class"]) and class_letter(ev["security_class"]) == class_letter(s.name) else 0)
-            score += 0.2 * (1 - min(abs(lag), EVENT_LOOKBACK_DAYS) / EVENT_LOOKBACK_DAYS)
-            if score > best_score:
-                best, best_score = s, score
-        if best is None:
-            unmatched.append(ev)
-            continue
-        best.event, best.cik, best.cik_basis = ev, ev["cik"], "form25_name_match"
-        best.sources.add("edgar_form25")
+                sim = best_sim(cn, s)
+                if sim < NAME_MATCH_MIN:
+                    continue
+                if s.last_seen:
+                    lag = (eff - D(s.last_seen)).days
+                    if lag < -EVENT_BEFORE_SLACK_DAYS or lag > EVENT_LOOKBACK_DAYS:
+                        continue
+                elif s.status_delete:
+                    lag = (eff - D(s.status_delete)).days
+                    if abs(lag) > 15:
+                        continue
+                else:
+                    continue
+                strict = max((names.strict_similarity(a, b) for a in cn for b in s.names_seen), default=0.0)
+                score = sim + 0.5 * strict
+                score += 0.3 if class_letter(ev["security_class"]) and class_letter(ev["security_class"]) == class_letter(s.name) else 0
+                score += 0.2 * (1 - min(abs(lag), EVENT_LOOKBACK_DAYS) / EVENT_LOOKBACK_DAYS)
+                if score > best_score:
+                    best, best_score, best_strict = s, score, strict
+            if best is not None:
+                best.event, best.cik, best.cik_basis, best.match_strict = ev, ev["cik"], "form25_name_match", best_strict
+                best.sources.add("edgar_form25")
+                matched.append(typ)
+        if not matched:
+            if not ev.get("exchange_unknown"):  # exchange never named: only trust it when it joined to a Nasdaq listing
+                unmatched.append(ev)
+        elif "common" in types and "common" not in matched:
+            unmatched.append({**ev, "sec_types": ["common"], "sec_type": "common"})
     return unmatched
 
 
 def attach_status_deletions(secs: list[Sec], status_rows: list[dict]) -> None:
-    """Nasdaq 'Issue Deletions' (2024+): exact deletion date. Unmatched rows become status-only Secs."""
+    """Nasdaq 'Issue Deletions' (2024+): exact deletion date. Attaches to the latest ended era of that symbol (same issuer name)
+    that was last seen before the deletion; unmatched rows become status-only Secs (no snapshot ever saw them)."""
     by_sym: dict[str, list[Sec]] = defaultdict(list)
     for s in secs:
         if s.symbol:
             by_sym[s.symbol].append(s)
     new: list[Sec] = []
-    for r in status_rows:
+    for r in sorted(status_rows, key=lambda r: r["effective"]):
         if r["event"] != "Issue Deletions":
             continue
         eff = D(r["effective"])
-        hit = None
-        for s in by_sym.get(r["symbol"], []):
-            if s.active or s.status_delete or names.similarity(s.name, r["name"]) < 0.5:
-                continue
-            if D(s.last_seen) <= eff <= (D(s.next_snap) + timedelta(days=10)):
-                hit = s
-                break
+        cands = [
+            s for s in by_sym.get(r["symbol"], [])
+            if not s.active and not s.status_delete and s.last_seen and D(s.last_seen) <= eff
+            and (eff - D(s.last_seen)).days <= STATUS_MAX_LAG_DAYS and names.similarity(s.name, r["name"]) >= 0.5
+        ]
+        hit = max(cands, key=lambda s: s.last_seen) if cands else None
         if hit is None:
             hit = Sec(symbol=r["symbol"], name=r["name"], names_seen=[r["name"]], sec_type=names.security_type(r["name"]), active=False)
-            hit.sources.add("nasdaq_symdir") if False else None
             new.append(hit)
             by_sym[r["symbol"]].append(hit)
         hit.status_delete = r["effective"]
@@ -266,13 +279,30 @@ def assign_name_ciks(secs: list[Sec], cik_name_index: dict[str, list[str]]) -> N
     key_to_ciks: dict[str, set[str]] = defaultdict(set)
     for cik, nms in cik_name_index.items():
         for n in nms:
-            key_to_ciks[names.name_key(n)].add(cik)
+            key_to_ciks[names.strict_key(n)].add(cik)
     for s in secs:
         if s.cik or not s.symbol:
             continue
-        ciks = {c for n in s.names_seen for c in key_to_ciks.get(names.name_key(n), ())}
+        ciks = {c for n in s.names_seen for c in key_to_ciks.get(names.strict_key(n), ())}
         if len(ciks) == 1:
             s.cik, s.cik_basis = next(iter(ciks)), "unique_name_match"
+
+
+def flag_symbol_continues(secs: list[Sec]) -> None:
+    """A Form 25 for an old registrant while the same symbol keeps trading under a successor (e.g. ENDP: Endo Pharmaceuticals
+    Holdings -> Endo International plc after an inversion). The row stays, but is flagged so bars are not cut at the Form 25 date."""
+    by_sym: dict[str, list[Sec]] = defaultdict(list)
+    for s in secs:
+        if s.symbol and s.first_seen:
+            by_sym[s.symbol].append(s)
+    for s in secs:
+        if s.event is None or not s.symbol or s.successor:
+            continue
+        eff = D(s.event["effective_date"])
+        if any(o is not s and D(o.first_seen) <= eff + timedelta(days=EVENT_BEFORE_SLACK_DAYS) and D(o.first_seen) > D(s.first_seen or "1900-01-01")
+               and (o.active or (o.last_seen and D(o.last_seen) > eff)) for o in by_sym[s.symbol]):
+            s.detail.append("symbol_continued_after_delisting")
+            s.successor = s.symbol
 
 
 # ---------------------------------------------------------------- renames, transfers, reasons
@@ -284,13 +314,13 @@ def link_renames(secs: list[Sec]) -> None:
         if s.cik:
             by_cik[s.cik].append(s)
         for n in s.names_seen[:1] + s.names_seen[-1:]:
-            by_key[names.name_key(n)].append(s)
+            by_key[names.strict_key(n)].append(s)
     for old in secs:
         if old.active or old.event is not None or not old.last_seen or old.successor:
             continue
         cands = by_cik.get(old.cik, []) if old.cik else []
         if not cands:
-            cands = list(by_key.get(names.name_key(old.name), []))
+            cands = list(by_key.get(names.strict_key(old.name), []))
         best = None
         for new in cands:
             if new is old or new.symbol == old.symbol or not new.first_seen or not types_compatible(new.sec_type, old.sec_type):
@@ -298,7 +328,8 @@ def link_renames(secs: list[Sec]) -> None:
             if old.cik and new.cik and old.cik != new.cik:
                 continue
             gap = (D(new.first_seen) - D(old.last_seen)).days
-            if gap <= 0 or gap > RENAME_MAX_GAP_DAYS or new.event is not None and False:
+            adjacent = old.next_snap is not None and new.first_seen == old.next_snap   # no snapshot in between saw neither
+            if gap <= 0 or (gap > RENAME_MAX_GAP_DAYS and not (adjacent and old.cik and new.cik)):
                 continue
             if old.cik is None and names.similarity(old.name, new.names_seen[0]) < 0.9:
                 continue
@@ -387,7 +418,7 @@ def finalize(secs: list[Sec], latest_snap: str) -> pd.DataFrame:
             conf = 0.9 if s.cik else 0.8
         else:
             if ev and s.last_seen:
-                conf = 0.85
+                conf = 0.85 if (s.match_strict is None or s.match_strict >= 0.85) else 0.7
             if s.status_delete:
                 conf += 0.1
             if not ev and not s.status_delete:
@@ -402,13 +433,13 @@ def finalize(secs: list[Sec], latest_snap: str) -> pd.DataFrame:
                 "delist_reason": None if s.active else s.reason, "successor_symbol": s.successor,
                 "prior_symbols": s.prior, "sources": sources, "confidence": round(min(conf, 1.0), 2),
                 # extras (not in the plan schema)
-                "security_type": "etf" if s.etf else s.sec_type, "list_date_basis": basis, "delist_date_basis": dbasis,
+                "security_type": "test" if s.test_issue else ("etf" if s.etf else s.sec_type), "list_date_basis": basis, "delist_date_basis": dbasis,
                 "delist_detail": ";".join(s.detail) or None, "delist_reason_source": None if s.active else s.reason_source,
                 "first_seen_date": s.first_seen, "last_seen_date": s.last_seen, "first_absent_date": s.next_snap,
                 "form25_filed_date": ev["filed_date"] if ev else None, "form25_effective_date": ev["effective_date"] if ev else None,
                 "form25_rule": ev["rule"] if ev else None, "form25_class": ev["security_class"] if ev else None,
                 "form25_accessions": ev["accessions"] if ev else [], "cik_basis": s.cik_basis, "ipo_year": s.ipo_year,
-                "symbol_hint": s.symbol_hint, "symbol_basis": s.symbol_basis or (("nasdaq_symdir" if s.first_seen else "nasdaq_status_updates") if s.symbol else None), "all_names": s.names_seen,
+                "symbol_hint": s.symbol_hint, "symbol_basis": s.symbol_basis or (("nasdaq_symdir" if s.first_seen else "nasdaq_status_updates") if s.symbol else None), "name_match_strict": s.match_strict, "all_names": s.names_seen,
             }
         )
     return pd.DataFrame(rows)

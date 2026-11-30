@@ -23,9 +23,11 @@ def load_filings() -> list[dict]:
 
 
 def is_nasdaq(r: dict) -> bool:
+    """Nasdaq-filed 25-NSE, or an issuer-filed Form 25 naming Nasdaq. Issuer-filed forms that name no exchange at all
+    (about a tenth) are kept as *maybe* (see exchange_unknown) and only used if they join to a Nasdaq symbol-directory listing."""
     if r["form_type"].startswith("25-NSE"):
         return (r["filer_cik"] in config.NASDAQ_EXCHANGE_CIKS) or r["exchange"] == "nasdaq"
-    return r["exchange"] == "nasdaq" and not r["is_paper"]
+    return (r["exchange"] in ("nasdaq", None)) and not r["is_paper"]
 
 
 def build_events(filings: list[dict]) -> list[dict]:
@@ -34,7 +36,8 @@ def build_events(filings: list[dict]) -> list[dict]:
     nas.sort(key=lambda r: (r["filed_date"], r["accession"]))
     events: list[dict] = []
     for r in nas:
-        sec_type = names.security_type(r["security_class"])
+        types = names.security_types(r["security_class"])
+        sec_type = "common" if "common" in types else types[0]
         rule = r["rule_provision"]
         ev = None
         for e in reversed(events):
@@ -52,8 +55,8 @@ def build_events(filings: list[dict]) -> list[dict]:
         events.append(
             {
                 "cik": r["cik"], "issuer_name": r["issuer_name"] or r["company_name"], "company_name": r["company_name"],
-                "former_names": r["former_names"], "security_class": r["security_class"], "sec_type": sec_type,
-                "form_types": [r["form_type"]], "accessions": [r["accession"]], "filed_date": r["filed_date"],
+                "former_names": r["former_names"], "security_class": r["security_class"], "sec_type": sec_type, "sec_types": types,
+                "exchange_unknown": r["exchange"] is None and not r["form_type"].startswith("25-NSE"), "form_types": [r["form_type"]], "accessions": [r["accession"]], "filed_date": r["filed_date"],
                 "rule": rule, "effective_date": f25.effective_date(r["filed_date"], rule),
                 "reason": f25.rule_to_reason(rule, r["form_type"]), "sic": r["sic"], "urls": [r["url"]],
             }

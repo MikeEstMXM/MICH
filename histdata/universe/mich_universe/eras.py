@@ -1,6 +1,6 @@
 """Turn Nasdaq Trader symbol-directory snapshots into "eras": one continuous listing of one symbol by one issuer.
 
-A symbol that disappears and later returns under a clearly different name (ticker reuse) starts a new era.
+A symbol that disappears from a snapshot and later returns (re-listing, or ticker reuse by another issuer) starts a new era.
 Snapshots are sparse (see README), so era edges are only known to within the gap between snapshots.
 """
 from __future__ import annotations
@@ -54,7 +54,8 @@ def build_eras(snapshots: list[tuple[str, list[dict]]]) -> list[Era]:
         cur: Era | None = None
         cur_last_idx = -1
         for idx, row in sightings:
-            if cur is not None and names.similarity(cur.last_name, row["name"]) >= NAME_CONT_THRESHOLD:
+            # a symbol missing from a (complete) snapshot between two sightings was not listed then: that ends the era
+            if cur is not None and idx == cur_last_idx + 1 and names.similarity(cur.last_name, row["name"]) >= NAME_CONT_THRESHOLD:
                 cur.last_snap, cur.last_name, cur.n_snaps = dates[idx], row["name"], cur.n_snaps + 1
                 cur_last_idx = idx
                 if row["name"] not in cur.names_seen:

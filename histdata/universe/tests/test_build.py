@@ -108,3 +108,36 @@ def test_in_place_rename_with_unrelated_names_merges_via_cik():
     assert len(fb) == 1 and fb[0].names_seen[0].startswith("Facebook") and fb[0].last_seen == "2011-01-01"
     B.link_renames(ss)
     assert fb[0].successor == "META"
+
+
+def test_multi_class_form25_attaches_to_each_class():
+    sn = [snap("2020-01-01", ("XYZ", "XYZ Acquisition Corp - Class A Common Stock"), ("XYZW", "XYZ Acquisition Corp - Warrant"), ("XYZU", "XYZ Acquisition Corp - Unit")),
+          snap("2021-01-01", ("QQQ", "Other Inc - Common Stock"))]
+    ss = B.merge_adjacent_same_symbol(B.secs_from_eras(E.build_eras(sn)))
+    ev = event("77", "XYZ Acquisition Corp", "2020-06-01", cls="Class A Common Stock & Warrants")
+    ev["sec_types"] = names.security_types(ev["security_class"])
+    left = B.attach_events(ss, [ev], {})
+    assert left == []
+    hit = {s.symbol for s in ss if s.event}
+    assert hit == {"XYZ", "XYZW"}   # the unit is not named in this Form 25
+
+
+def test_status_deletion_attaches_to_ended_era_even_when_deletion_is_late():
+    sn = [snap("2024-01-01", ("OPGN", "OpGen, Inc. - Common Stock")), snap("2024-06-01", ("OPGN", "OpGen, Inc. - Common Stock")), snap("2024-11-01", ("QQQ", "Other Inc - Common Stock"))]
+    ss = B.merge_adjacent_same_symbol(B.secs_from_eras(E.build_eras(sn)))
+    rows = [{"effective": "2025-08-18", "symbol": "OPGN", "name": "OpGen, Inc. Common Stock", "event": "Issue Deletions"}]
+    B.attach_status_deletions(ss, rows)
+    assert len([s for s in ss if s.symbol == "OPGN"]) == 1       # no phantom status-only row
+    assert next(s for s in ss if s.symbol == "OPGN").status_delete == "2025-08-18"
+    left = B.attach_events(ss, [event("1293818", "OPGEN INC", "2025-08-18", rule="17 CFR 240.12d2-2(b)", reason="noncompliance")], {})
+    assert left == [] and next(s for s in ss if s.symbol == "OPGN").event is not None
+
+
+def test_symbol_continuing_after_old_registrant_delisting_is_flagged():
+    sn = [snap("2010-01-01", ("ENDP", "Endo Pharmaceuticals Holdings Inc. - Common Stock")), snap("2011-01-01", ("QQQ", "x Inc - Common Stock")),
+          snap("2012-01-01", ("ENDP", "Endo International plc - Ordinary Shares")), snap("2015-01-01", ("ENDP", "Endo International plc - Ordinary Shares"))]
+    ss = B.secs_from_eras(E.build_eras(sn))
+    B.attach_events(ss, [event("100", "Endo Pharmaceuticals Holdings Inc.", "2013-02-28")], {})
+    B.flag_symbol_continues(ss)
+    old = next(s for s in ss if s.event)
+    assert "symbol_continued_after_delisting" in old.detail and old.successor == "ENDP"

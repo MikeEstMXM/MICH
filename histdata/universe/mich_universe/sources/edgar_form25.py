@@ -64,7 +64,7 @@ def classify_exchange(text: str | None) -> str | None:
     for label, pat in EXCHANGE_PATTERNS:
         if re.search(pat, t):
             return label
-    return "other"
+    return None
 
 
 def _strip_html(s: str) -> str:
@@ -131,6 +131,8 @@ def parse_form25_text(plain: str) -> dict:
         out["exchange"] = classify_exchange(seg)
     else:
         out["exchange"] = classify_exchange(plain[:2500])
+    if out["exchange"] is None:  # exchange not named next to the issuer: look anywhere in the first part of the text
+        out["exchange"] = classify_exchange(plain[:6000])
     m = re.search(r"\(\s*Description of class of securities", plain, re.I)
     if m:
         seg = plain[max(0, m.start() - 200) : m.start()]

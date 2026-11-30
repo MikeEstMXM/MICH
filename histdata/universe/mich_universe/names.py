@@ -29,19 +29,49 @@ SEC_TYPES = {
     "preferred": r"\bpreferred\b|\bpfd\b|\bdep(?:ositary)? sh",
     "note": r"\bnotes?\b|\bdebentures?\b|\bsenior\b|\bsubordinated\b",
     "adr": r"\bamerican depositary\b|\bads\b|\badr\b|\bdepositary shares\b",
+    "when_issued": r"when[ -]issued|ex-distribution|\bwi\b",
 }
 
 
-def security_type(text: str | None) -> str:
+def _suffix(text: str) -> str:
+    """Nasdaq security names read "<Company> - <class description>"; the class part decides the type."""
     t = (text or "").lower()
+    return t.rsplit(" - ", 1)[-1] if " - " in t else t
+
+
+def security_type(text: str | None) -> str:
+    """Type of the security described by `text`; the earliest class keyword wins ("Units, each ... and one warrant" -> unit)."""
+    t = _suffix(text or "")
+    best, pos = "common", 10**9
     for k, pat in SEC_TYPES.items():
-        if re.search(pat, t):
-            return k
-    return "common"
+        m = re.search(pat, t)
+        if m and m.start() < pos:
+            best, pos = k, m.start()
+    if best == "adr" and re.search(SEC_TYPES["preferred"], t):
+        return "preferred"  # "Depositary Shares, each representing 1/1000th of a Series B Preferred Stock"
+    return best
+
+
+_PURCHASE = re.compile(r"(?:to purchase|exercisable (?:for|into)|to acquire|each (?:whole )?warrant|each unit|consisting of)[^,;&]*", re.I)
+_COMMON = re.compile(r"common|ordinary|\bshares?\b|\bstock\b|\bads\b|depositary", re.I)
+
+
+def security_types(text: str | None) -> list[str]:
+    """All classes a Form 25 covers: "Class A Common Stock & Warrants" -> ["common", "warrant"]."""
+    t = _PURCHASE.sub(" ", text or "")
+    found = [k for k, pat in SEC_TYPES.items() if re.search(pat, t.lower())]
+    if _COMMON.search(t) and not (found and not re.search(r"common|ordinary", t, re.I)):
+        found.append("common")
+    elif not found:
+        found.append("common")
+    if "adr" in found and "preferred" in found:
+        found.remove("adr")  # depositary shares of a preferred are a preferred, not an ADR
+    return list(dict.fromkeys(found))
 
 
 def _tokens(name: str, drop: set[str]) -> list[str]:
-    s = (name or "").lower().replace("&", " and ")
+    s = re.sub(r"/[a-z]{2,4}/|\([^)]*\)", " ", (name or "").lower())  # EDGAR "/DE/" state tags, "(Maryland)" qualifiers
+    s = s.replace("&", " and ")
     s = re.sub(r"[^a-z0-9 ]+", " ", s)
     return [t for t in s.split() if t not in drop]
 
@@ -74,3 +104,22 @@ def similarity(a: str, b: str) -> float:
 def distinctive(name: str) -> list[str]:
     """Like core_tokens but returns [] for generic text ("Common Stock") instead of falling back to the raw words."""
     return _tokens(name, _CORP_WORDS | _SECURITY_WORDS)
+
+
+_STRICT_DROP = {"inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc", "lp", "l", "p",
+                "the", "and", "of", "sa", "nv", "ag", "se", "ab", "oyj", "de"} | _SECURITY_WORDS
+
+
+def strict_tokens(name: str) -> list[str]:
+    """Only legal suffixes and security-description words removed: 'Internet Capital Group' keeps all three words."""
+    toks = _tokens(name, _STRICT_DROP)
+    return toks or _tokens(name, set())
+
+
+def strict_key(name: str) -> str:
+    return " ".join(strict_tokens(name))
+
+
+def strict_similarity(a: str, b: str) -> float:
+    ta, tb = set(strict_tokens(a)), set(strict_tokens(b))
+    return len(ta & tb) / len(ta | tb) if ta and tb else 0.0

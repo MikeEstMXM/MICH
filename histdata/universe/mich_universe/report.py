@@ -78,7 +78,8 @@ CASES = {
     "LK (Luckin Coffee, delisted -> OTC 2020)": {"symbols": ["LK"]},
     "FB -> META (rename 2022)": {"symbols": ["FB", "META"]},
     "XLNX (Xilinx, merger 2022)": {"symbols": ["XLNX"]},
-    "META (ticker reuse: Roundhill ETF, then Meta)": {"symbols": ["META"]},
+    "SHLD (ticker reuse: Sears Holdings, later a VictoryShares ETF)": {"symbols": ["SHLD"]},
+    "ENDP (old registrant delisted, symbol continues under successor)": {"symbols": ["ENDP"]},
 }
 SHOW = ["security_id", "symbol", "name", "cik", "status", "list_date", "delist_date", "delist_reason", "delist_detail",
         "successor_symbol", "prior_symbols", "sources", "confidence", "form25_rule", "form25_class"]
@@ -128,7 +129,7 @@ def validate_quotelinks(uni: pd.DataFrame | None = None) -> dict:
             res["has_form25"] += int(cand.form25_effective_date.notna().any())
             if ref and len(ref) >= 10:
                 d0 = date.fromisoformat(ref[:10])
-                ok = any(x and abs((date.fromisoformat(x) - d0).days) <= 20 for x in list(cand.delist_date) + list(cand.form25_filed_date))
+                ok = any(abs((date.fromisoformat(x) - d0).days) <= 20 for x in list(cand.delist_date) + list(cand.form25_filed_date) if isinstance(x, str))
                 res["date_within_20d"] += int(ok)
         else:
             res["missing"].append(f"{r['symbol']} ({r['company']}, {r['year']})")

@@ -113,6 +113,7 @@ def run(write: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     B.assign_name_ciks(secs, cik_names)
     secs = B.merge_adjacent_same_cik(secs)
     B.link_renames(secs)
+    B.flag_symbol_continues(secs)
     B.link_transfers(secs, other_index)
     unresolved = B.unresolved_from_events(unmatched, subs)
     ftd_resolved = B.resolve_via_ftd(unresolved, B.build_ftd_index(load_ftd_summary()), subs)

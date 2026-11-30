@@ -79,9 +79,9 @@ def submissions() -> dict:
 
 def ftd_stats() -> dict:
     d = config.raw_dir() / ftd.SOURCE
-    files = sorted(d.glob("*/cnsfails*.json.gz"))
+    files = sorted(d.glob("*/cnsfails*.json.gz"), key=lambda p: p.name)
     summ = pipeline.load_ftd_summary()
-    return {"files": len(files), "first": files[0].name[8:14] if files else None, "last": files[-1].name[8:14] if files else None,
+    return {"files": len(files), "first": files[0].name[8:14] if files else None, "last": files[-1].name[8:14] if files else None,  # yyyymm
             "distinct_symbol_description_pairs": len(summ), "distinct_symbols": len({k[0] for k in summ})}
 
 

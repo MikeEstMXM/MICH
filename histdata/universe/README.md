@@ -35,7 +35,9 @@ uv run python -m mich_universe fetch-current    # today's files, nasdaq.com scre
 uv run python -m mich_universe fetch-form25     # EDGAR form index 2001+ and ~9k Form 25 filings (8 req/s)
 uv run python -m mich_universe fetch-extra      # submissions API for every CIK + SEC fails-to-deliver files
 uv run python -m mich_universe build            # merge -> universe.parquet (+ source rows), ~1 min
-uv run python -m mich_universe report           # numbers for the completeness write-up
+uv run python -m mich_universe report           # numbers for the completeness write-up (+ spot checks + Quotelinks check)
+uv run python -m mich_universe sources          # per-source measurements (rows, spans, coverage)
+uv run python -m mich_universe validate         # recall vs Quotelinks $1B+ delisting list (needs raw_api/validation/quotelinks_delisted_companies.csv, CC BY 4.0)
 uv run pytest                                   # unit tests (no network)
 ```
 

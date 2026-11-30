@@ -57,7 +57,7 @@ Spot checks (details in `python -m mich_universe spotcheck`):
 - **All Nasdaq security types kept** (warrants, units, rights, ETFs, preferred, notes, test symbols, when-issued) with `security_type`; the bars step can filter. Dropping them would lose information about why a symbol vanished.
 - **Multi-class Form 25s** ("Class A Common Stock & Warrants") attach to each class's row separately (SPACs otherwise lost their common stock).
 - **Name matching**: company part only (before " - "), corporate suffixes and class words dropped, Roman numerals / number words / word order kept (an independent review found SPAC "II" joined to "I" and "First Security" to "Security First" otherwise), spacing variants ("PC TEL"/"PCTEL") equal; strict similarity is stored as `name_match_strict` and lowers confidence to 0.7 if < 0.85.
-- **Fails-to-deliver fallback is guarded** (reviewed): never for trust/fund Form 25s (one filing names many funds), never a symbol listed today, an ended same-company row without a Form 25 absorbs the event instead of a duplicate row. 51 rows still get their symbol from it; treat `symbol_basis=sec_ftd_name_date` as lower confidence.
+- **Fails-to-deliver fallback is guarded** (reviewed): never for trust/fund Form 25s (one filing names many funds), never a symbol listed today, an ended same-company row without a Form 25 absorbs the event instead of a duplicate row. 17 rows still get their symbol from it; treat `symbol_basis=sec_ftd_name_date` as lower confidence.
 - **Pandas/pyarrow/requests only**, no DB: Parquet is the contract.
 
 ## Dead ends / things that did not work

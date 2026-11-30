@@ -74,12 +74,17 @@ close (look-ahead for signal strategies; fine for plain allocation).
 - Delisted holding: sold at its last bar. Buy and hold leaves the cash idle; rebalance spreads it at the next rebalance
   (target weights of the names still alive are rescaled to 100%). This is wrong for stock-for-stock mergers (holders got
   shares, not cash): the event text says "sold at its last price" and does not claim more.
-- Holding that starts trading after the run start: its share stays cash until its first bar, then it is bought (`late_start`).
+- Holding that starts trading after the run start: its share stays cash until its first bar, then it is bought at the next
+  open for weight x current equity, limited to the cash left (`late_start`).
 - Session with no bar inside a security's life: price carried forward, no trading, flagged as `data_gap`. Orders for it
   wait for the next bar.
 - Benchmark: the same engine, buy and hold of one security with the same costs and fill rule.
-- Metrics: daily close-to-close returns, 252 sessions a year, Sharpe with a 0% risk-free rate, CAGR over calendar years
-  (365.25 days), drawdown against the highest value so far counting the starting cash as the first peak.
+- Metrics: daily returns of [starting cash, equity at each close], 252 sessions a year, Sharpe with a 0% risk-free rate, CAGR
+  over calendar years (365.25 days) and `null` under one year, drawdown against the highest value so far counting the starting
+  cash as the first peak.
+- Several orders for one security in a batch collapse into one net position change (target weight: last wins; shares and
+  value add up), and an order delayed by a gap is dropped if the strategy ordered that security again.
+- A rebalance due on a day when a held name has no bar waits (up to 5 sessions) instead of trading the rest against a stale price.
 - Contribution per holding = (sells + end value - buys, fees included) / starting cash; they add up to the total return.
 
 ## Adding a strategy
@@ -100,14 +105,15 @@ class MovingAverageCross(Strategy):
 ```
 
 Parameters are validated by the registry and listed by `/api/meta`, and the web app renders them from that list, so no API or
-UI change is needed. Param names may not reuse `h from to p a s b fee slip fill r`. Signal strategies should be forced to
-`fill=open` (same-day close would be look-ahead): not done yet, add it when the first one lands.
+UI change is needed. Param names may not reuse `h from to p a s b fee slip fill r`. Strategies are forced to `fill=open` unless they set
+`allows_close_fill = True` (only fixed-weight ones may: same-day close would be look-ahead); the API answers 422 `fill_not_allowed`
+and the web app hides the option.
 
 ## Conventions and traps
 
 - Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference
   (`node:22-alpine`, `python:3.12-slim`).
-- Public API rules: GET only, no write endpoint, no bulk price export, no docs/openapi routes, every input validated with a
+- Public API rules: GET only, no write endpoint, no raw prices in responses, no docs/openapi routes, every input validated with a
   422 that names the field, rate limit keyed on `CF-Connecting-IP`, compute cap enforced inside the engine loop (a deadline,
   so a slow run stops instead of piling up threads). Add a test for any new endpoint in `tests/api/test_validation.py`
   (the route list test will fail until you do).

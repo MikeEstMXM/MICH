@@ -8,7 +8,7 @@ export interface ParamSpec {
   name: string; label: string; kind: "choice" | "int" | "float"; default: string | number;
   choices?: { value: string; label: string }[]; min?: number; max?: number; help?: string;
 }
-export interface StrategySpec { key: string; label: string; description: string; params: ParamSpec[] }
+export interface StrategySpec { key: string; label: string; description: string; allows_close_fill: boolean; params: ParamSpec[] }
 
 export interface Meta {
   first_session: string; last_session: string; sessions: number; securities: number; data_version: string;
@@ -35,7 +35,7 @@ export interface Stats {
 export interface HoldingResult {
   id: string; symbol: string; name: string | null; weight: number; end_value: number; pnl: number; return: number | null;
   contribution_pp: number; fees: number; delisted: boolean; last_trade: string | null; delist_date: string | null;
-  first_trade: string; starts_later: boolean; raw_start_price: number | null; raw_end_price: number | null;
+  first_trade: string; starts_later: boolean;
 }
 export interface RunEvent {
   kind: "delisting" | "data_gap" | "late_start" | "order_rejected" | "orders_unfilled";

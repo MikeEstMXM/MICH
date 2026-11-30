@@ -3,6 +3,7 @@ export default {
   output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
+  images: { unoptimized: true }, // no image optimiser endpoint: the app has no images to optimise
   async headers() {
     return [{
       source: "/:path*",

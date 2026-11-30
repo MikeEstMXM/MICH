@@ -87,6 +87,31 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
 - **The strategy list comes from `/api/meta`**, so adding a strategy needs no UI change. The design's "More strategies later"
   placeholder was dropped for launch.
 
+## Independent review (two fresh subagents: engine maths, public exposure)
+
+Fixed because of it (each has a regression test): several orders for one security in a batch could sell twice or buy double
+(now one net change per security); an order retried over a data gap and ordered again could short the position; `fill=close`
+filled gap-delayed orders at an open; CAGR on short runs printed absurd numbers and overflowed to a 500 (now `null` under a
+year); volatility and Sharpe skipped the first session's move; no validation of fee/slippage bounds or non-positive/NaN prices
+in the engine; strategies could see the future calendar and edit engine state; a rebalance on a gap day traded against a stale
+price; IPv6 visitors could rotate /64 addresses to dodge the limit, and a flood of new keys reset limited visitors; no global cap
+and no per-visitor concurrency limit (a few IPs could starve the site: the process is GIL-bound); cached answers echoed the
+first requester's parameters; the 10 s clock started after queueing; gzip at level 9 ran in the event loop; raw unadjusted
+closes were returned for any 2-session window (no UI use, so removed); non-ASCII digits and trailing junk passed the
+regexes; repeated parameters were only rejected on `/api/backtest`; the trailing-slash redirect used the Host header;
+DuckDB could read any file (now locked to the data folder) and would have spilled to a read-only path; `/_next/image` was live.
+
+Left open on purpose, and said plainly:
+- **Adjusted closes can still be rebuilt from legitimate runs** (one holding at 100% plus a benchmark gives two full histories
+  per request, rate-limited to ~20 runs/min/visitor and 240/min site-wide, i.e. ~21k securities take days, not minutes).
+  Equity curves are the product, so this cannot be closed without quotas the owner has to choose; it matters mostly if the data
+  licence forbids redistribution (not checked). Cheap further steps: daily per-visitor quota, minimum window of ~20 sessions
+  (also hides open prices), allow-list for the benchmark.
+- One worker means the site tops out at roughly 3-6 worst-case runs a second of CPU; the global cap keeps it responsive, not fast.
+- No CSP/Permissions-Policy (the theme script is inline), base images are not pinned by digest, dependencies were not audited
+  against advisories newer than the lock files.
+- Delisting at the last printed price may overstate or understate what holders really got.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

@@ -68,8 +68,10 @@ All GET, JSON, errors as `{"error": {"code", "message", "field"?}}`. Through the
 | `GET /api/backtest?h=AAPL:60,MSFT:40&from=&to=&a=10000&s=rebal&freq=Q&b=QQQ&fee=0&slip=5&fill=open` | Run a simulation |
 
 Caps: at most 50 holdings; weights add up to 100 (+/-0.05); amount $100 to $100M; fee and slippage 0 to 500 bps;
-compute capped at 10 s (HTTP 504); per-visitor rate limit keyed on `CF-Connecting-IP` (HTTP 429 with `Retry-After`);
-at most 3 runs computing at once (HTTP 503). No write endpoint, no bulk price export, no API docs page.
+compute capped at 10 s counted from arrival (HTTP 504); per-visitor rate limit keyed on `CF-Connecting-IP` (an IPv6
+visitor is one /64; HTTP 429 with `Retry-After`) and one computing run per visitor; a whole-site cap on fresh
+computations (240 a minute) and at most 3 computing at once (HTTP 503 with `Retry-After`); repeat runs come from a cache
+and skip both. No write endpoint, no raw price endpoint, no API docs page. Strategies that react to prices must fill at the next open (422 `fill_not_allowed` otherwise).
 
 ## Deploy
 
@@ -86,6 +88,7 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_COMPUTE_TIMEOUT_S` | api | `10` | Per-run compute cap |
 | `MICH_MAX_CONCURRENT_RUNS` | api | `3` | Runs computing at once |
 | `MICH_RUN_RATE_BURST` / `_PER_MIN` | api | `10` / `20` | Per-visitor run limit |
+| `MICH_GLOBAL_RUN_BURST` / `_PER_MIN` | api | `30` / `240` | Whole-site cap on fresh computations |
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 

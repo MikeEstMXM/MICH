@@ -136,8 +136,8 @@ export function Builder({ form, setForm, meta, rev, dataNote, banner, why, runni
             <div className="choice-list" role="radiogroup" aria-label="Strategy">
               {meta.strategies.map((s) => (
                 <div key={s.key} className="choice" role="radio" tabIndex={0} aria-checked={form.strategy === s.key}
-                  onClick={() => setForm({ ...form, strategy: s.key })}
-                  onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); setForm({ ...form, strategy: s.key }); } }}>
+                  onClick={() => setForm({ ...form, strategy: s.key, fill: s.allows_close_fill ? form.fill : "open" })}
+                  onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); setForm({ ...form, strategy: s.key, fill: s.allows_close_fill ? form.fill : "open" }); } }}>
                   <span className="dot" /><span className="t">{s.label}</span><span className="d">{s.description}</span>
                   {form.strategy === s.key && s.params.length > 0 && (
                     <div className="params" onClick={(e) => e.stopPropagation()}>
@@ -174,13 +174,15 @@ export function Builder({ form, setForm, meta, rev, dataNote, banner, why, runni
                 onChange={(e) => { const v = Number(e.target.value); const ok = e.target.value.trim() !== "" && v >= 0 && v <= meta.limits.max_bps; setBpsError((b) => ({ ...b, slip: ok ? undefined : "0 to " + meta.limits.max_bps })); if (ok) setForm({ ...form, slip: v }); }} /><span className="affix">bps</span></label></div>
           </div>
           <p className="help" style={{ marginTop: "calc(var(--space-4) * -1)" }}>Charged on every buy and sell. 100 bps = 1%.{(bpsError.fee || bpsError.slip) && <span className="err"> Use 0 to {meta.limits.max_bps}.</span>}</p>
-          <div className="field"><span className="label">Trades fill at</span>
-            <div className="seg sans" role="radiogroup" aria-label="Trades fill at">
-              <button role="radio" aria-checked={form.fill === "open"} onClick={() => setForm({ ...form, fill: "open" })}>Next open</button>
-              <button role="radio" aria-checked={form.fill === "close"} onClick={() => setForm({ ...form, fill: "close" })}>Same-day close</button>
+          {spec.allows_close_fill ? (
+            <div className="field"><span className="label">Trades fill at</span>
+              <div className="seg sans" role="radiogroup" aria-label="Trades fill at">
+                <button role="radio" aria-checked={form.fill === "open"} onClick={() => setForm({ ...form, fill: "open" })}>Next open</button>
+                <button role="radio" aria-checked={form.fill === "close"} onClick={() => setForm({ ...form, fill: "close" })}>Same-day close</button>
+              </div>
+              {form.fill === "close" && <p className="help">Fills at the close that produced the decision. Fine here, where weights are fixed; a strategy that reacts to prices always fills at the next open.</p>}
             </div>
-            {form.fill === "close" && <p className="help">Fills at the close that produced the signal. Fine for buy and hold; once strategies react to prices it flatters them.</p>}
-          </div>
+          ) : <p className="help">{spec.label} reacts to prices, so its trades fill at the next open.</p>}
         </div>
       </details>
 

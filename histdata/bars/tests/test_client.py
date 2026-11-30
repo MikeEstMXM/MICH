@@ -102,7 +102,6 @@ def test_cache_hit_skips_network_and_429_is_not_cached(tmp_path):
     cl, _ = make(tmp_path, [FakeResp(429, {}, {"Retry-After": "1"}), FakeResp(200, {"v": 1})])
     cl.get("/v2/x", {"a": 1})
     sess2 = FakeSession([])
-    cl.limiter = cl.limiter
     cl._session = sess2
     r = cl.get("/v2/x", {"a": 1})
     assert r.from_cache and r.body == {"v": 1} and sess2.calls == []
@@ -194,20 +193,109 @@ def test_429_without_retry_after_backs_off_exponentially(tmp_path):
     assert clk.slept == [1.0, 2.0] and cl.stats["429"] == 2
 
 
-def test_limiter_is_shared_across_threads(tmp_path):
+def test_limiter_never_exceeds_max_per_window_under_threads():
+    """Real clock, 4 threads: no window of `period` seconds may contain more than `max_calls` acquisitions."""
     import threading
-    clk = Clock()
-    lim = C.RateLimiter(10, 60.0, clock=clk.now, sleep=clk.sleep)
-    lock = threading.Lock()
-    stamps = []
+    import time
+    lim = C.RateLimiter(10, 0.3)
+    lock, stamps = threading.Lock(), []
 
     def work():
         for _ in range(10):
             lim.acquire()
             with lock:
-                stamps.append(clk.t)
+                stamps.append(time.monotonic())
 
     ts = [threading.Thread(target=work) for _ in range(4)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    assert len(stamps) == 40 and max(stamps) >= 60.0  # 40 calls at 10/min cannot fit in one window
+    [x.start() for x in ts]
+    [x.join() for x in ts]
+    stamps.sort()
+    assert len(stamps) == 40
+    for i, s0 in enumerate(stamps):
+        assert sum(1 for x in stamps[i:] if x < s0 + 0.3 - 0.005) <= 10  # 5 ms tolerance for clock granularity
+
+
+def test_retry_after_is_capped_and_garbage_falls_back(tmp_path):
+    cl, clk = make(tmp_path, [FakeResp(429, {}, {"Retry-After": "99999"}), FakeResp(429, {}, {"Retry-After": "nan"}), FakeResp(200, {"ok": 1})])
+    assert cl.get("/v2/x").status == 200
+    assert clk.slept[0] == C.MAX_RETRY_AFTER and clk.slept[1] == 2.0
+
+
+def test_429_and_5xx_leave_the_cache_empty(tmp_path):
+    cl, _ = make(tmp_path / "a", [FakeResp(429)] * 3, retries=3)
+    with pytest.raises(C.AlpacaError):
+        cl.get("/v2/x")
+    cl2, _ = make(tmp_path / "b", [FakeResp(503)] * 3, retries=3, cache_errors=True)
+    with pytest.raises(C.AlpacaError):
+        cl2.get("/v2/x")
+    assert list(tmp_path.rglob("*.json.gz")) == [] and list(tmp_path.rglob("*.tmp")) == []
+
+
+def test_non_json_200_is_not_cached(tmp_path):
+    class Html(FakeResp):
+        def json(self):
+            raise ValueError("not json")
+    cl, _ = make(tmp_path, [Html(200)])
+    cl.get("/v2/x")
+    assert list(tmp_path.rglob("*.json.gz")) == []
+
+
+def test_body_echoing_the_key_is_withheld_from_cache_and_response(tmp_path):
+    cl, _ = make(tmp_path, [FakeResp(400, {"message": f"bad credentials {KEY} {SECRET}"})], cache_errors=True)
+    r = cl.get("/v2/x")
+    assert KEY not in str(r.body) and SECRET not in str(r.body) and list(tmp_path.rglob("*.json.gz")) == []
+
+
+def test_concurrent_writers_to_one_cache_key_do_not_collide(tmp_path):
+    import threading
+    cache = C.ResponseCache(tmp_path)
+    errs = []
+
+    def w(i):
+        try:
+            for _ in range(50):
+                cache.write("s", "ab" + "0" * 38, {"i": i})
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+
+    ts = [threading.Thread(target=w, args=(i,)) for i in range(6)]
+    [x.start() for x in ts]
+    [x.join() for x in ts]
+    assert errs == [] and cache.read("s", "ab" + "0" * 38)["i"] in range(6)
+
+
+def test_real_http_roundtrip_never_leaks_key_into_logs_or_cache(tmp_path, caplog):
+    """End-to-end with a real `requests` session against a local server, urllib3 DEBUG logging on."""
+    import http.server
+    import threading
+    seen = {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["path"], seen["key_header"] = self.path, self.headers.get("APCA-API-KEY-ID")
+            body = json.dumps({"bars": {}, "next_page_token": None}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-RateLimit-Remaining", "199")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**ENV, "ALPACA_DATA_URL": f"http://127.0.0.1:{srv.server_port}"}
+        caplog.set_level(logging.DEBUG)
+        cl = C.AlpacaClient(env, source="t", cache=C.ResponseCache(tmp_path))
+        res = cl.get_bars(["AAPL"], "2020-01-01", "2020-02-01")
+    finally:
+        srv.shutdown()
+    assert seen["key_header"] == KEY and KEY not in seen["path"] and SECRET not in seen["path"]  # key travelled as a header only
+    assert res.pages == 1 and caplog.text  # urllib3 really logged
+    assert KEY not in caplog.text and SECRET not in caplog.text
+    for f in tmp_path.rglob("*.json.gz"):
+        raw = gzip.open(f, "rt").read()
+        assert KEY not in raw and SECRET not in raw and "x-ratelimit-remaining" in raw

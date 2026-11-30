@@ -17,3 +17,8 @@
 * **Dead ends / limits of the probe:** the `asof` rule for reused tickers could not be inferred from 5 tickers (it separates some eras and
   not others), so PROBE.md recommends clipping to universe eras instead of trusting `asof`. IEX was compared only on AAPL/MSFT/WFM/SHLD/LK/XLNX.
   No Massive/Tiingo calls were made.
+* **Lessons from the review pass:** (1) a page-structure check on a window that divides evenly (250 bars x 40 symbols = 10,000) wrongly showed
+  "whole symbols per page"; in reality pages are cut at 10,000 bars and symbols continue across pages, so the merge must be by symbol. Always
+  probe with the real window shape. (2) Re-running the probe from the cache overwrote the first live wall-time numbers, so `main` now keeps saved
+  results unless `--rerun`, and live timing has its own question (`q10b_live_timing`). (3) Cached 4xx answers never expire (only the probe enables
+  them); delete the file under `raw_api/alpaca_probe/` to re-ask.

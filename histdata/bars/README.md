@@ -22,8 +22,8 @@ ticker reuse, flat fill) and the recommended pull design.
 cd histdata/bars
 uv sync
 uv run pytest -q                              # unit tests
-uv run python -m mich_bars.probe              # re-run the probe: answers come from the cache, so it is free
-uv run python -m mich_bars.probe q5b_rate_limit q5c_sustained   # live-only rate tests (~3 min, hits the API)
+uv run python -m mich_bars.probe              # prints saved results; add --rerun to recompute from the cache (free, no network except q2_recency)
+uv run python -m mich_bars.probe q5b_rate_limit q5c_sustained q10b_live_timing   # live-only rate/timing tests (~4 min, hits the API)
 ```
 
 ## Where things live

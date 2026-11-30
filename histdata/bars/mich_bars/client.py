@@ -15,6 +15,8 @@ import gzip
 import hashlib
 import json
 import re
+import math
+import os
 import threading
 import time
 from collections import deque
@@ -30,6 +32,7 @@ from . import config
 NY = ZoneInfo("America/New_York")
 DEFAULT_CALLS_PER_MIN = 150
 CACHEABLE_ERRORS = {400, 403, 404, 422}  # deterministic client errors, kept as evidence when cache_errors=True
+MAX_RETRY_AFTER = 120.0
 KEPT_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after", "content-type", "date")
 
 
@@ -99,7 +102,7 @@ class ResponseCache:
     def write(self, source: str, key: str, entry: dict) -> None:
         p = self.path(source, key)
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # unique per writer: threads can race on one key
         with gzip.open(tmp, "wt", encoding="utf-8") as f:
             json.dump(entry, f)
         tmp.replace(p)
@@ -133,6 +136,11 @@ class AlpacaClient:
         self._session = session or requests.Session()
         self._sleep = sleep
         self.stats = {"network_calls": 0, "cache_hits": 0, "retries": 0, "429": 0}
+        self._stats_lock = threading.Lock()
+
+    def _bump(self, name: str) -> None:
+        with self._stats_lock:
+            self.stats[name] += 1
 
     def __repr__(self) -> str:  # never show credentials
         return f"AlpacaClient(source={self.source!r})"
@@ -150,7 +158,7 @@ class AlpacaClient:
         if not refresh:
             hit = self.cache.read(source, key)
             if hit is not None:
-                self.stats["cache_hits"] += 1
+                self._bump("cache_hits")
                 return Response(hit["status"], hit["body"], hit.get("headers", {}), True, hit.get("elapsed_s", 0.0), hit["request"])
         url = self.bases[api] + path
         req = {"method": "GET", "api": api, "path": path, "params": params}
@@ -162,29 +170,34 @@ class AlpacaClient:
                 r = self._session.get(url, params=params, headers=self._headers, timeout=self.timeout)
             except requests.RequestException as e:
                 last = redact(f"{type(e).__name__}: {e}", self._secrets)
-                self.stats["retries"] += 1
+                self._bump("retries")
                 self._sleep(min(60, 2 ** attempt))
                 continue
-            self.stats["network_calls"] += 1
+            self._bump("network_calls")
             elapsed = time.monotonic() - t0
             if r.status_code == 429 or r.status_code >= 500:
                 last = f"HTTP {r.status_code}"
-                self.stats["retries"] += 1
+                self._bump("retries")
                 if r.status_code == 429:
-                    self.stats["429"] += 1
+                    self._bump("429")
                 try:
                     wait = float(r.headers.get("Retry-After", ""))
+                    if math.isnan(wait) or wait < 0:
+                        raise ValueError
+                    wait = min(wait, MAX_RETRY_AFTER)
                 except ValueError:
                     wait = min(30, 2.0 ** attempt)  # Alpaca's 429 carries no Retry-After; its bucket refills ~3.3 tokens/s
                 self.limiter.pause(wait)
                 continue
             hdrs = {k.lower(): v for k, v in r.headers.items() if k.lower() in KEPT_HEADERS}
             try:
-                body = r.json()
+                body, is_json = r.json(), True
             except ValueError:
-                body = r.text
+                body, is_json = r.text, False
+            if any(sec in json.dumps(body) for sec in self._secrets if sec):  # a server echoing our key must not reach the cache
+                body, is_json = "[body withheld: contained credentials]", False
             resp = Response(r.status_code, body, hdrs, False, round(elapsed, 3), req)
-            if r.status_code == 200 or (keep_errors and r.status_code in CACHEABLE_ERRORS):
+            if is_json and (r.status_code == 200 or (keep_errors and r.status_code in CACHEABLE_ERRORS)):
                 self.cache.write(source, key, {"request": req, "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                "status": r.status_code, "headers": hdrs, "elapsed_s": resp.elapsed_s, "body": body})
             return resp
@@ -235,7 +248,8 @@ class BarsResult:
 
 
 def merge_pages(pages: list[dict]) -> dict[str, list[dict]]:
-    """Concatenate per-symbol bar lists across pages (a symbol can span pages), keeping order, dropping exact repeats."""
+    """Concatenate per-symbol bar lists across pages (a symbol DOES span pages: pages are cut at 10,000 bars, not at symbol
+    boundaries), keeping order and dropping any repeated timestamp for the same symbol (first copy wins)."""
     out: dict[str, list[dict]] = {}
     seen: dict[str, set[str]] = {}
     for p in pages:

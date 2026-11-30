@@ -2,7 +2,7 @@
 
     uv run python -m mich_bars.probe q1_earliest q2_recency ...      (no args = all questions)
 
-Results are written to <data>/reports/alpaca_probe_results.json (one key per question). Nothing here prints keys.
+Results are written to <data>/reports/alpaca_probe_results.json (one key per question); saved results are kept unless --rerun. Nothing here prints keys.
 """
 from __future__ import annotations
 
@@ -457,7 +457,8 @@ def q6b_rebuild(cl):
 
 
 def q5c_sustained(cl):
-    """150 s of continuous calls through the client's limiter (150/min) on 4 threads: any 429s? what rate is achieved?"""
+    """~150 s of continuous calls through the client's limiter (150/min) on 4 threads (threads finish their last call after the
+    deadline; the recorded run took 180 s): any 429s? what rate is achieved?"""
     from concurrent.futures import ThreadPoolExecutor
     from itertools import count
     ctr = count()
@@ -522,17 +523,52 @@ def q9_calendar(cl):
             "sessions_through_last_full_session": int((df.date <= LAST_FULL_SESSION).sum()), "saved_to": str(config.bars_dir() / "calendar.parquet")}
 
 
-# these two hammer the API for minutes and are not cached, so they only run when named explicitly
-LIVE_ONLY = {"q5b_rate_limit", "q5c_sustained"}
+def q10b_live_timing(cl):
+    """Re-fetch the q10 sample from the live API (refresh=True, not read from cache) to measure real time per page, and check
+    whether a symbol is cut across two pages (pages are cut at 10,000 bars, not at symbol boundaries)."""
+    import random
+    u = universe()
+    ok = u[u.symbol.notna() & u.symbol.str.fullmatch(r"[A-Z]{1,5}") & (u.security_type != "test")]
+    sample = random.Random(11).sample(sorted(ok.symbol.unique()), 1000)
+    pages, split_symbols, t0 = [], 0, time.time()
+    for i in range(0, 1000, 200):
+        token, prev_keys = None, set()
+        while True:
+            t1 = time.time()
+            r = cl.get_ok(BARS, {"symbols": ",".join(sample[i:i + 200]), "timeframe": "1Day", "start": "2016-01-04", "end": LAST_FULL_SESSION,
+                                 "feed": "sip", "adjustment": "raw", "limit": 10000, "page_token": token}, refresh=True)
+            b = r.body["bars"] or {}
+            split_symbols += len(prev_keys & set(b))
+            prev_keys = set(b)
+            pages.append((round(time.time() - t1, 3), sum(map(len, b.values())), len(b)))
+            token = r.body.get("next_page_token")
+            if not token:
+                break
+    el = time.time() - t0
+    full = [p for p in pages if p[1] == 10000]
+    return {"pages": len(pages), "wall_s": round(el, 1), "wall_s_per_page_mean": round(el / len(pages), 3),
+            "full_pages": len(full), "full_page_wall_s_mean": round(sum(p[0] for p in full) / len(full), 3),
+            "symbols_per_full_page_mean": round(sum(p[2] for p in full) / len(full), 2),
+            "symbols_that_continue_from_previous_page": split_symbols, "calls_per_min_single_thread_no_limiter_wait": round(len(pages) / el * 60, 1)}
 
-ALL = [q1_earliest, q2_recency, q2_iex_vs_sip, q3_assets, q4_delisted, q4b_reuse, q5_batching, q5b_rate_limit, q5c_sustained, q6_adjustments, q6b_rebuild, q7_symbols, q8_timestamps, q9_calendar, q10_sample_pull]
+
+# these two hammer the API for minutes and are not cached, so they only run when named explicitly
+LIVE_ONLY = {"q5b_rate_limit", "q5c_sustained", "q10b_live_timing"}
+
+ALL = [q1_earliest, q2_recency, q2_iex_vs_sip, q3_assets, q4_delisted, q4b_reuse, q5_batching, q5b_rate_limit, q5c_sustained, q6_adjustments, q6b_rebuild, q7_symbols, q8_timestamps, q9_calendar, q10_sample_pull, q10b_live_timing]
 
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
+    rerun = "--rerun" in argv
+    argv = [a for a in argv if a != "--rerun"]
     cl = new_client()
+    saved = load_results()
     for fn in ALL:
         if (argv and fn.__name__ not in argv) or (not argv and fn.__name__ in LIVE_ONLY):
+            continue
+        if fn.__name__ in saved and not rerun:
+            print(f"== {fn.__name__}: saved result kept (--rerun recomputes from the cache; its wall times would then be meaningless)")
             continue
         t0 = time.time()
         data = fn(cl)

@@ -1,6 +1,7 @@
 """Plain data types shared by the engine. No I/O, no third-party imports."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
@@ -128,8 +129,11 @@ class RunConfig:
             raise ValueError("fill must be 'next_open' or 'close'")
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
-        if self.fee_bps < 0 or self.slippage_bps < 0:
-            raise ValueError("fee_bps and slippage_bps must be >= 0")
+        for name, v in (("initial_cash", self.initial_cash), ("fee_bps", self.fee_bps), ("slippage_bps", self.slippage_bps)):
+            if not math.isfinite(v):
+                raise ValueError(f"{name} must be finite")
+        if not (0 <= self.fee_bps < 10_000 and 0 <= self.slippage_bps < 10_000):
+            raise ValueError("fee_bps and slippage_bps must be between 0 and 10,000")
 
 
 class BacktestAborted(Exception):

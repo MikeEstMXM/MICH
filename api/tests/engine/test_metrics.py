@@ -9,16 +9,23 @@ from .helpers import weekdays
 
 
 def test_known_series():
-    # 100 -> 110 -> 99 -> 108.9 -> 108.9: returns +10%, -10%, +10%, 0
-    d = weekdays(date(2024, 3, 4), 5)
-    eq = [100, 110, 99, 108.9, 108.9]
-    m = compute_metrics(d[:5], [100.0] * 0 + [110, 99, 108.9, 108.9, 108.9][:5], 100.0)
+    # Starting capital 100, then 110, 99, 108.9, 108.9: daily returns +10%, -10%, +10%, 0 (the first one is from the
+    # starting capital, so the first session's move counts).
+    d = weekdays(date(2024, 3, 4), 4)
+    m = compute_metrics(d, [110.0, 99.0, 108.9, 108.9], 100.0)
     assert m.total_return == pytest.approx(0.089)
-    rets = [-0.1, 0.1, 0.0, 0.0]
-    sd = statistics.stdev(rets)
+    rets = [0.1, -0.1, 0.1, 0.0]
+    sd = statistics.stdev(rets)  # sample standard deviation: 0.0957427...
+    assert sd == pytest.approx(0.0957427, abs=1e-6)
     assert m.volatility == pytest.approx(sd * math.sqrt(252))
     assert m.sharpe == pytest.approx(statistics.mean(rets) / sd * math.sqrt(252))
-    assert eq  # silence unused
+    assert m.cagr is None  # under a year: not annualised
+
+
+def test_cagr_none_under_a_year_and_never_overflows():
+    d = weekdays(date(2024, 3, 4), 2)
+    m = compute_metrics(d, [100.0, 800.0], 100.0)  # +700% in one day used to raise OverflowError when annualised
+    assert m.cagr is None and m.total_return == pytest.approx(7.0)
 
 
 def test_cagr_uses_calendar_years():

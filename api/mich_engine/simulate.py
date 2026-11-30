@@ -17,8 +17,10 @@ price x (1 - slippage) minus the fee. Long-only, no leverage, fractional shares.
 """
 from __future__ import annotations
 
+import math
 import time
 from datetime import date
+from types import MappingProxyType
 
 from .metrics import compute_metrics, drawdown_series
 from .model import BacktestAborted, Event, Fill, MarketData, Order, RunConfig, SecurityData, Status
@@ -34,6 +36,12 @@ def _status(sd: SecurityData, d: date) -> Status:
     if d > sd.last_date:
         return Status.ENDED
     return Status.LIVE if d in sd.bars else Status.GAP
+
+
+def _fresh(old: list[Order], new: list[Order]) -> list[Order]:
+    """Orders still waiting (a gap delayed them) that a newer decision has not replaced."""
+    replaced = {o.security_id for o in new}
+    return [o for o in old if o.security_id not in replaced]
 
 
 class _Sim:
@@ -105,23 +113,33 @@ class _Sim:
         marks = {sid: mid(sid) for sid, q in self.shares.items() if q and self.status[sid] is Status.LIVE}
         equity = self.equity(marks)
 
-        sells: list[tuple[str, float, str]] = []
-        buys: list[tuple[str, float, str]] = []
+        # One net position change per security, so duplicate or retried orders can never sell twice or buy twice.
+        proj: dict[str, float] = {}  # security -> shares it should hold once this batch has filled
+        notes: dict[str, str] = {}
         for o in live:
             sid, p = o.security_id, mid(o.security_id)
-            cur = self.shares[sid]
+            if not math.isfinite(o.amount):
+                self.events.append(Event("order_rejected", d, sid, {"reason": "invalid order size"}))
+                continue
+            x = proj.get(sid, self.shares[sid])
             if o.kind == "target_weight":
-                delta = o.amount * equity / p - cur
+                x = o.amount * equity / p
             elif o.kind == "shares":
-                delta = o.amount
+                x += o.amount
             elif o.kind == "value":
-                delta = o.amount / p
+                x += o.amount / p
             else:
                 raise ValueError(f"unknown order kind {o.kind!r}")
+            proj[sid] = max(0.0, x)
+            notes.setdefault(sid, o.note)
+        sells: list[tuple[str, float, str]] = []
+        buys: list[tuple[str, float, str]] = []
+        for sid, target in proj.items():
+            delta = target - self.shares[sid]
             if delta < 0:
-                sells.append((sid, min(-delta, cur), o.note))
+                sells.append((sid, -delta, notes[sid]))
             elif delta > 0:
-                buys.append((sid, delta, o.note))
+                buys.append((sid, delta, notes[sid]))
 
         for sid, qty, note in sells:
             if qty * mid(sid) < _EPS:
@@ -155,11 +173,16 @@ def run_backtest(market: MarketData, strategy: Strategy, config: RunConfig | Non
     """Simulate ``strategy`` over ``market.sessions``. ``deadline`` is a ``time.monotonic()`` value; passing it raises
     BacktestAborted instead of running on."""
     cfg = config or RunConfig()
+    for sd in market.securities.values():
+        for bar in sd.bars.values():
+            if not all(math.isfinite(v) and v > 0 for v in (bar.open, bar.high, bar.low, bar.close)):
+                raise ValueError(f"{sd.id}: prices must be finite and positive")
     sim = _Sim(market, strategy, cfg)
     sessions, secs = market.sessions, market.securities
     n = len(sessions)
     ctx = DayContext(sessions)
-    ctx._positions, ctx._last_price, ctx._status, ctx._history = sim.shares, sim.last_px, sim.status, sim.hist
+    ctx._positions, ctx._last_price = MappingProxyType(sim.shares), MappingProxyType(sim.last_px)
+    ctx._status, ctx._history = MappingProxyType(sim.status), MappingProxyType(sim.hist)
 
     dates: list[date] = []
     equity: list[float] = []
@@ -201,7 +224,7 @@ def run_backtest(market: MarketData, strategy: Strategy, config: RunConfig | Non
         if i > 0:
             refresh_status(d)
         # 1. orders from yesterday fill at today's open
-        if pending:
+        if pending and cfg.fill == "next_open":
             pending = sim.execute(pending, d, at_open=True)
         # 2. today's close
         for sid, sd in secs.items():
@@ -220,9 +243,10 @@ def run_backtest(market: MarketData, strategy: Strategy, config: RunConfig | Non
         if cfg.fill == "close":
             orders = start_orders + strategy.on_day(ctx)
             start_orders = []
-            pending = sim.execute(orders + pending, d, at_open=False) if orders or pending else []
+            pending = sim.execute(_fresh(pending, orders) + orders, d, at_open=False) if orders or pending else []
         elif not last:
-            pending = pending + strategy.on_day(ctx)
+            new = strategy.on_day(ctx)
+            pending = _fresh(pending, new) + new
         dates.append(d)
         equity.append(sim.equity())
 

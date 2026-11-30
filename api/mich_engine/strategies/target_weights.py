@@ -7,7 +7,11 @@ Rules (see CLAUDE.md, "Engine rules"):
   next rebalance.
 * A holding that has not started trading yet (IPO after the run start) keeps its share in cash until its first bar,
   then is bought with that cash. It is not redistributed in the meantime.
-* Names in a data gap (no bar today) are left alone and picked up at the next chance.
+* Names in a data gap (no bar today) are left alone. A rebalance that falls on a day when a held name is in a gap
+  waits (up to 5 sessions) so the rest of the portfolio is not traded against a stale price.
+* The decision is made at a close and filled at the next open, so "monthly" means: decided at the first close of the
+  month, traded at the next session's open. A late-listing name is bought the same way, one session after its first bar,
+  for weight x current equity, limited to the cash available.
 """
 from __future__ import annotations
 
@@ -18,9 +22,12 @@ from ..strategy import DayContext, Param, Strategy, register
 class TargetWeights(Strategy):
     """Shared logic. Subclasses say when a full rebalance is due via ``rebalance_due``."""
 
+    allows_close_fill = True  # fixed target weights: the orders do not depend on today's prices
+
     def __init__(self, holdings, **params):
         super().__init__(holdings, **params)
         self._awaiting: set[str] = set()  # names that had no bar at allocation time; bought on their first bar
+        self._waiting_days = 0  # sessions a due rebalance has been held back by a data gap
 
     def rebalance_due(self, ctx: DayContext) -> bool:
         return False
@@ -45,8 +52,15 @@ class TargetWeights(Strategy):
     def on_start(self, ctx: DayContext) -> list[Order]:
         return self._allocate(ctx)
 
+    def _gap_held(self, ctx: DayContext) -> bool:
+        return any(ctx.status(sid) is Status.GAP and ctx.shares(sid) > 0 for sid in self.holdings)
+
     def on_day(self, ctx: DayContext) -> list[Order]:
-        if self.rebalance_due(ctx):
+        if self.rebalance_due(ctx) or self._waiting_days:
+            if self._gap_held(ctx) and self._waiting_days < 5:
+                self._waiting_days += 1
+                return []
+            self._waiting_days = 0
             return self._allocate(ctx)
         orders = []
         if self._awaiting:

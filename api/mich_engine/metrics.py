@@ -4,8 +4,10 @@ Conventions (also printed under the results in the app):
 * Daily returns are close-to-close changes of the equity curve; 252 sessions per year.
 * Volatility = sample standard deviation of daily returns x sqrt(252).
 * Sharpe = mean daily return / standard deviation x sqrt(252). The risk-free rate is 0%.
-* CAGR uses calendar years between the first and last session (365.25 days). ``years`` is returned so callers can
-  decide not to show it for very short runs.
+* CAGR uses calendar years between the first and last session (365.25 days) and is None for runs under one year
+  (``years`` is returned too).
+* Volatility and Sharpe use the daily returns of [starting capital, equity of session 1, 2, ...], so they cover the same
+  span as total return.
 * Drawdown is measured against the highest value reached so far, counting the starting capital as the first peak.
 """
 from __future__ import annotations
@@ -83,9 +85,12 @@ def compute_metrics(dates: list[date], equity: list[float], initial: float) -> M
     total = equity[-1] / initial - 1.0
     years = (dates[-1] - dates[0]).days / 365.25
     cagr = None
-    if years > 0 and equity[-1] > 0:
-        cagr = (equity[-1] / initial) ** (1.0 / years) - 1.0
-    rets = daily_returns(equity)
+    if years >= 1 and equity[-1] > 0:  # annualising a shorter run only produces silly numbers
+        try:
+            cagr = (equity[-1] / initial) ** (1.0 / years) - 1.0
+        except OverflowError:
+            cagr = None
+    rets = daily_returns([initial] + equity)  # from the starting capital, so the first session's move is counted
     vol = sharpe = None
     if len(rets) >= 2:
         mean = sum(rets) / len(rets)

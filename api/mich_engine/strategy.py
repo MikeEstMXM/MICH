@@ -96,11 +96,11 @@ class DayContext:
     """What a strategy sees at the close of one session. Built by the simulator; everything is as of today."""
 
     __slots__ = (
-        "date", "index", "sessions", "cash", "equity", "_positions", "_last_price", "_status", "_history",
+        "date", "index", "_sessions", "cash", "equity", "_positions", "_last_price", "_status", "_history",
     )
 
     def __init__(self, sessions: list[date]):
-        self.sessions = sessions
+        self._sessions = sessions
         self.date: date = sessions[0]
         self.index = 0
         self.cash = 0.0
@@ -112,13 +112,14 @@ class DayContext:
 
     # -- calendar ------------------------------------------------------------------------------------------------
     @property
-    def n_sessions(self) -> int:
-        return len(self.sessions)
+    def sessions(self) -> tuple[date, ...]:
+        """Sessions up to and including today. The rest of the run is deliberately not visible."""
+        return tuple(self._sessions[: self.index + 1])
 
     @property
     def is_new_month(self) -> bool:
         """First session of a calendar month (never true on the first session of the run)."""
-        return self.index > 0 and self.date.month != self.sessions[self.index - 1].month
+        return self.index > 0 and self.date.month != self._sessions[self.index - 1].month
 
     @property
     def is_new_quarter(self) -> bool:
@@ -158,6 +159,9 @@ class Strategy:
     label: ClassVar[str]
     description: ClassVar[str] = ""
     params: ClassVar[tuple[Param, ...]] = ()
+    # Filling at the same close that produced the decision is look-ahead for anything that reacts to prices. Only a
+    # strategy whose orders do not depend on today's prices (fixed target weights) may say True.
+    allows_close_fill: ClassVar[bool] = False
 
     def __init__(self, holdings: Mapping[str, float], **params: Any):
         # holdings: security id -> weight (fractions summing to 1). Signal strategies may treat it as just the
@@ -183,7 +187,7 @@ class Strategy:
     @classmethod
     def describe(cls) -> dict:
         return {"key": cls.key, "label": cls.label, "description": cls.description,
-                "params": [p.describe() for p in cls.params]}
+                "allows_close_fill": cls.allows_close_fill, "params": [p.describe() for p in cls.params]}
 
     def on_start(self, ctx: DayContext) -> list[Order]:
         """Orders placed before the first session, filled at its open (or its close with fill='close').

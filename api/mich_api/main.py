@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         t = time.monotonic()
-        cat, version = load_catalog(cfg.data_dir, cfg.cache_dir)
+        cat, version = load_catalog(cfg.data_dir, cfg.cache_dir, cfg.duckdb_memory_limit)
         state["service"] = svc.SimService(cfg, cat, BarStore(cfg), version)
         state["search"] = SearchIndex(cat)
         state["slots"] = threading.BoundedSemaphore(cfg.max_concurrent_runs)

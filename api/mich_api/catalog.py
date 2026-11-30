@@ -188,9 +188,10 @@ def _official_ok(u: dict, last_trade: date) -> bool:
     return u["delist_date"] is not None and (u["delist_date"] - last_trade).days >= -30
 
 
-def build_catalog(data_dir: Path, threads: int = 4) -> Catalog:
+def build_catalog(data_dir: Path, threads: int = 4, memory_limit: str = "1GB") -> Catalog:
     con = duckdb.connect()
     con.execute(f"set threads={int(threads)}")
+    con.execute(f"set memory_limit='{memory_limit}'")
     sessions_all, lives = _build_lives(con, data_dir)
     universe = _universe(con, data_dir)
     con.close()
@@ -245,7 +246,7 @@ def _from_json(raw: bytes) -> Catalog:
     return Catalog([date.fromisoformat(d) for d in j["sessions"]], secs, by_symbol)
 
 
-def load_catalog(data_dir: Path, cache_dir: Path | None) -> tuple[Catalog, str]:
+def load_catalog(data_dir: Path, cache_dir: Path | None, memory_limit: str = "1GB") -> tuple[Catalog, str]:
     """Return (catalogue, data signature). Uses the cache when the data files are unchanged."""
     sig = data_signature(data_dir)
     path = cache_dir / f"catalog-{sig}.json.gz" if cache_dir else None
@@ -254,7 +255,7 @@ def load_catalog(data_dir: Path, cache_dir: Path | None) -> tuple[Catalog, str]:
             return _from_json(gzip.decompress(path.read_bytes())), sig
         except Exception:  # corrupt cache: rebuild
             log.warning("catalogue cache unreadable, rebuilding")
-    cat = build_catalog(data_dir)
+    cat = build_catalog(data_dir, memory_limit=memory_limit)
     if path:
         try:
             assert cache_dir is not None

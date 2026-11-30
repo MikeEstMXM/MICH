@@ -33,12 +33,12 @@ is a paid monthly subscription: excluded. Alpaca and Massive: not touched (no ke
   Source rows kept: 1,146,715 (symbol-directory 1,100,766; status 18,384; submissions 8,596; screener 7,372; Form 25 7,069; EDGAR tickers 4,353; symbol changes 175); 547,192 linked to a security_id.
 - Form 25 events per year (dated, authoritative; 2006 is Aug-Dec): 2006 153 · 2007 400 · 2008 329 · 2009 326 · 2010 298 · 2011 281 · 2012 289 · 2013 232 · 2014 214 · 2015 230 · 2016 291 · 2017 272 ·
   2018 262 · 2019 296 · 2020 285 · 2021 412 · 2022 444 · 2023 588 · 2024 439 · 2025 512 · 2026 (to Nov) 420.
-  Of the common/ADR Form 25 rows the share with a symbol: 0% for 2006-2007 (no snapshot, no FTD), 79-96% 2008+ (see `reports/delistings_by_year.csv`).
+  Common/ADR Form 25 rows with a symbol: 0 of 454 for 2006-2007 (no snapshot, no FTD); 4,691 of 4,883 (96%) from 2008 on (per-year table: `reports/delistings_by_year.csv`).
 - Independent check against Quotelinks (Nasdaq, 224 names delisted Oct 2021–Oct 2026): **224/224 found as delisted, 224 have a Form 25, 222 within 20 days of their stated date.**
 
 Spot checks (details in `python -m mich_universe spotcheck`):
 - **WFM** (Whole Foods): `WFM:865436:2011`, delisted 2017-08-28, merger (rule 12d2-2(a)(3)), prior symbol WFMI. ✔
-- **SHLD** (Sears Holdings): `SHLD:1310067:2008`, delist_date 2018-11-25 (= Form 25 filed 11-15 + 10 d; trading actually stopped ~2018-10-15), **bankruptcy** from 8-K Item 1.03. ✔ Also the ticker-reuse example: `SHLD:1547580:2020` is a VictoryShares ETF. ✔
+- **SHLD** (Sears Holdings): `SHLD:1310067:2008`, delist_date 2018-11-25 (= Form 25 filed 2018-11-15 + 10 d; trading was suspended earlier, mid-Oct 2018 — from memory, not verified in this data), **bankruptcy** from 8-K Item 1.03. ✔ Also the ticker-reuse example: `SHLD:1547580:2020` is a VictoryShares ETF. ✔
 - **OTC move**: **LK** (Luckin Coffee ADS): 25-NSE rule (b), delisted 2020-07-11 (filing + 10 d), reason `moved_otc` (it kept filing 20-F/6-K afterwards). ✔
 - **Rename** FB → META: row `FB:1326801:2012` (Facebook → Meta Platforms, merged by CIK) has `successor_symbol=META`, `delist_detail=symbol_change`; `META:1326801:2022` has `prior_symbols=['FB']`. ✔ (Rename date itself is not recorded: between last/first snapshot.)
 - **Merger** XLNX: delisted 2022-02-14, merger. ✔
@@ -65,10 +65,10 @@ Spot checks (details in `python -m mich_universe spotcheck`):
 
 ## Known problems (stated plainly)
 
-1. **Nothing before 2006-07 for Nasdaq delistings, and no symbols for Aug 2006 – Dec 2007 delistings (516 Form 25 events, mostly common stock: no snapshot, no fails data).** Their rows exist with `symbol` null and `symbol_hint`.
-2. **1,126 Form-25-only rows (and 1,126 total with null symbol) had no symbol found** (names did not match any snapshot/FTD entry). Banks/thrifts regulated by FDIC/OCC file no Form 25 at SEC; they appear only if a snapshot saw them (and then without CIK/date/reason).
+1. **Nothing before 2006-07 for Nasdaq delistings, and no symbols for Aug 2006 – Dec 2007 delistings (518 security rows from 553 Form 25 events, 454 of them common/ADR: no snapshot, no fails data).** Their rows exist with `symbol` null and `symbol_hint`.
+2. **1,126 rows have no symbol (all Form-25-only; 518 are the 2006-2007 block above, 608 are later: names matched no snapshot / FTD entry).** Banks/thrifts regulated by FDIC/OCC file no Form 25 at SEC; they appear only if a snapshot saw them (and then without CIK/date/reason).
 3. **Snapshot gaps**: delist dates for rows without Form 25 or status update are windows, not dates (`last_seen_date` / `first_absent_date`), up to 573 days wide in 2009-2010; one 2010 snapshot only. 3,040 delisted rows have no `delist_date`.
-4. **list_date is a late bound** (first snapshot seen); 3,xxx rows listed in the oldest capture (2008-01-05) have `on_or_before_first_snapshot` unless the screener has an IPO year.
+4. **list_date is a late bound** (first snapshot seen): 12,137 rows `first_snapshot_seen`, 3,064 `on_or_before_first_snapshot` (already listed in the oldest capture, 2008-01-05), 303 `ipo_year_start` (screener IPO year), 1,526 no list_date (Form-25-only rows).
 5. **Names are the only join** between Form 25 and the symbol directory. Overlapping same-symbol pairs (11) and the odd mismatch exist (e.g. AGNCP preferred Series A/B, COGO/ENDP where the old registrant's Form 25 is attached to the pre-rename row; ENDP/COGO flagged `symbol_continued_after_delisting` where detected).
 6. Renames are only found when the old row has no Form 25, the CIK is known (EDGAR registrants only) and gap ≤ 400 days or adjacent snapshots. Date of the rename is not known.
 7. `delist_reason` is null/unknown for 5,048 delisted rows (renames, exchange transfers, ETFs, rights, expirations, banks). The enum has no `transfer`/`symbol_change`; the information is in `delist_detail`.

@@ -1,0 +1,65 @@
+"""Load cached Form 25 filings into delisting *events* (Nasdaq only), deduped across amendments."""
+from __future__ import annotations
+
+import gzip
+import json
+from datetime import date
+
+from . import config, names
+from .sources import edgar_form25 as f25
+
+
+def load_filings() -> list[dict]:
+    out = []
+    for p in sorted((config.raw_dir() / f25.SOURCE).glob("*/*.json.gz")):
+        e = json.load(gzip.open(p, "rt", encoding="utf-8"))
+        if e["status"] != 200:
+            continue
+        r = f25.parse_filing(e["body"])
+        r["fetched_at"] = e["fetched_at"]
+        r["url"] = e["url"]
+        out.append(r)
+    return out
+
+
+def is_nasdaq(r: dict) -> bool:
+    if r["form_type"].startswith("25-NSE"):
+        return (r["filer_cik"] in config.NASDAQ_EXCHANGE_CIKS) or r["exchange"] == "nasdaq"
+    return r["exchange"] == "nasdaq" and not r["is_paper"]
+
+
+def build_events(filings: list[dict]) -> list[dict]:
+    """One event per (cik, security class, effective date window). Amendments fold into the original."""
+    nas = [r for r in filings if is_nasdaq(r) and r["cik"] and r["filed_date"]]
+    nas.sort(key=lambda r: (r["filed_date"], r["accession"]))
+    events: list[dict] = []
+    for r in nas:
+        sec_type = names.security_type(r["security_class"])
+        rule = r["rule_provision"]
+        ev = None
+        for e in reversed(events):
+            if e["cik"] != r["cik"] or e["sec_type"] != sec_type:
+                continue
+            if abs((date.fromisoformat(r["filed_date"]) - date.fromisoformat(e["filed_date"])).days) > 60:
+                continue
+            if r["form_type"].endswith("/A") or _norm(e["security_class"]) == _norm(r["security_class"]):
+                ev = e
+                break
+        if ev is not None:
+            ev["accessions"].append(r["accession"])
+            ev["form_types"].append(r["form_type"])
+            continue
+        events.append(
+            {
+                "cik": r["cik"], "issuer_name": r["issuer_name"] or r["company_name"], "company_name": r["company_name"],
+                "former_names": r["former_names"], "security_class": r["security_class"], "sec_type": sec_type,
+                "form_types": [r["form_type"]], "accessions": [r["accession"]], "filed_date": r["filed_date"],
+                "rule": rule, "effective_date": f25.effective_date(r["filed_date"], rule),
+                "reason": f25.rule_to_reason(rule, r["form_type"]), "sic": r["sic"], "urls": [r["url"]],
+            }
+        )
+    return events
+
+
+def _norm(s: str | None) -> str:
+    return " ".join((s or "").lower().split())

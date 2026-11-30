@@ -20,7 +20,7 @@ Data never lives in git. Default location `~/data/mich/nasdaq/` (override with `
 `security_id, symbol, name, cik, exchange, status {active|delisted|unknown}, list_date, delist_date,
 delist_reason {merger|bankruptcy|moved_otc|voluntary|noncompliance|unknown}, successor_symbol, prior_symbols[], sources[], confidence`
 
-Extras: `security_type` (common/adr/etf/warrant/unit/right/preferred/note), `list_date_basis`, `delist_date_basis`,
+Extras: `terminal_delisting` (False for symbol changes, exchange transfers and "symbol continues" rows: use this for "ended"), `security_type` (common/adr/etf/warrant/unit/right/preferred/note/test/when_issued), `list_date_basis`, `delist_date_basis`, `status_deletion_date`, `name_match_strict`,
 `delist_detail` (e.g. `symbol_change`, `transferred_to_NYSE`), `delist_reason_source`, `first_seen_date`, `last_seen_date`,
 `first_absent_date`, `form25_filed_date`, `form25_effective_date`, `form25_rule`, `form25_class`, `form25_accessions[]`,
 `cik_basis`, `ipo_year`, `symbol_hint`, `symbol_basis`, `all_names[]`.
@@ -70,8 +70,11 @@ order; the era continues while the security name stays similar (`names.similarit
 symbol it is the delisting year. Warning: `first_seen_year` changes if an older source is added later. A duplicate id gets `#2`.
 Alpaca is queried by symbol + date range, so the join key for bars is `(symbol, list_date..delist_date)`, not `security_id`.
 
+**Era end.** A symbol missing from a (complete) snapshot between two sightings ends the era: re-listings become new rows.
+
 **In-place rename.** Same symbol in consecutive snapshots with a changed but overlapping name (`similarity >= 0.3`, e.g.
-Aoxin Tianli → Renmin Tianli, ticker ABAC) is merged into one row.
+Aoxin Tianli → Renmin Tianli, ticker ABAC) is merged into one row; if names share nothing (Facebook → Meta Platforms) rows are merged
+once both have the same CIK (from the SEC `formerNames`).
 
 **Rename chain (symbol change).** An ended row *without* a Form 25 is linked to a later row of the same issuer under another
 symbol when: same CIK (or, if the old row has no CIK, near-identical name), same security type, the new row starts after the
@@ -84,20 +87,27 @@ Rows with a Form 25 are never chained: a delisting is a delisting.
 ETFs are kept as rows with `security_type` set; filter on it. A Form 25 names one class ("Class A Common Stock",
 "Warrants"); it is attached only to a row of compatible security type, with a "Class X" tie-break.
 
-**Exchange transfers.** An ended Nasdaq row whose symbol appears in `otherlisted.txt` afterwards under a similar name gets
-`delist_detail = transferred_to_<exchange>` and `successor_symbol = same symbol`. The plan's `delist_reason` enum has no
-"transfer" value, so `delist_reason = unknown` for these. (Plan gap; see decisions.md.)
+**Exchange transfers.** An ended Nasdaq row whose symbol appears in `otherlisted.txt` within 400 days afterwards under a similar name
+gets `delist_detail = transferred_to_<exchange>` and `successor_symbol = same symbol`. The plan's `delist_reason` enum has no
+"transfer" value: the reason stays whatever the Form 25 says (or `unknown` if there is none). `terminal_delisting` is False for these.
 
-**Form 25 → security.** Each Nasdaq Form 25 / 25-NSE (amendments folded in) is one *event* (CIK, class, date, rule). It is attached to
-the symbol-directory era whose name matches any of the issuer's names (current, at-filing, former; similarity ≥ 0.85), whose
-last sighting is ≤ 20 days after (and ≤ 1500 days before) the event date, same security type. Events that match no era become
-extra rows; their symbol is looked up in the fails-to-deliver files (issuer name + date window), else `symbol` stays null
-(`UNRESOLVED:<cik>:<year>`), with `symbol_hint` = tickers the SEC currently lists for that CIK.
+**Form 25 → security.** Each Nasdaq Form 25 / 25-NSE (amendments, and an issuer 25 + the exchange's 25-NSE for the same event, folded
+into one) is one *event* (CIK, classes, date, rule). A filing naming several classes ("Class A Common Stock & Warrants") attaches to the
+best row of each class. Matching: the symbol-directory row (era) whose name matches any of the issuer's names (current, at-filing, former
+names from the submissions API, or the fund name for ETF trusts; similarity ≥ 0.85, order-sensitive), whose last sighting is ≤ 20 days
+after and ≤ 1500 days before the event date, of compatible security type. CIKs are assigned to rows first (company_tickers for active
+symbols; unique name match against the former-name lists otherwise) and in-place renames merged, so a late Form 25 lands on the merged
+security. Events that match nothing become extra rows; their symbol is looked up in the fails-to-deliver files (issuer name + date window;
+never for trust/fund filings, never a symbol listed today; an ended same-company row without a Form 25 absorbs the event), else `symbol`
+stays null (`UNRESOLVED:<cik>:<year>`) with `symbol_hint` = tickers the SEC currently lists for that CIK. An issuer-filed Form 25 that names
+no exchange is kept only if it joins to a Nasdaq listing. A Form 25 for an old registrant while the same symbol keeps trading under a
+successor (inversions, holding-company reorganisations) is flagged `symbol_continued_after_delisting`.
 
 **Dates.**
-- `delist_date`: Nasdaq status-update deletion date if available (2024+), else the Form 25 legal effective date: filing date for
-  Rule 12d2-2(a) removals (mergers, redemptions), filing date + 10 days for (b)/(c) (Rule 12d2-2(d)(1)). Last trade is usually
-  earlier for exchange-initiated delistings (trading is suspended first).
+- `delist_date`: the Form 25 legal effective date when a Form 25 exists — filing date for Rule 12d2-2(a) removals (mergers,
+  redemptions), filing date + 10 days for (b)/(c) (Rule 12d2-2(d)(1)) and for issuer-filed forms whose ticked box could not be
+  read — else Nasdaq's status-update deletion date (2024+, also kept separately in `status_deletion_date`). An upper bound on the
+  last trade: exchange-initiated delistings stop trading earlier (suspension first).
 - Rows with no Form 25 and no status update have `delist_date` null but `last_seen_date` / `first_absent_date` bound it.
 - `list_date`: first snapshot where seen (a *late* bound: true listing could be up to one snapshot gap earlier), or IPO year start
   when the first snapshot is the oldest one (2008-01-05) and the screener gives an earlier IPO year; `list_date_basis` says which.
@@ -105,7 +115,7 @@ extra rows; their symbol is looked up in the fails-to-deliver files (issuer name
 **Reason** (`delist_reason`, coarse; `delist_reason_source` says why):
 - Form 25 rule 12d2-2(a)(3) (securities converted by operation of law / cash-out) → `merger`; (a)(1)/(a)(2) (redeemed/matured) → `unknown`
 - 12d2-2(c) (issuer-initiated) → `voluntary`; 12d2-2(b) (exchange-initiated) → `noncompliance`
-- an 8-K with Item 1.03 within 550 days before / 30 after the effective date → `bankruptcy` (overrides)
+- an 8-K with Item 1.03 within 550 days before / 30 after the effective date (120 days before for a merger rule) → `bankruptcy` (overrides)
 - `noncompliance` and the company still files 10-K/10-Q ≥ 180 days after the delisting → `moved_otc`
 - no Form 25 → `unknown`. Treat `moved_otc` as "probably", `noncompliance` also covers some bankruptcies we could not see.
 
@@ -122,3 +132,6 @@ status-update date), 0.5 ended with no delisting evidence, 0.3 delisting with no
 - Snapshots are sparse in 2009–2014; short-lived listings between snapshots exist only via Form 25 (+ FTD for the symbol).
 - Names are the only join between Form 25 (no ticker) and the symbol directory (no CIK); abbreviations and heavy renames can fail.
 - `nasdaqlisted.txt` contains ETFs, warrants, units, rights, test symbols; they are kept, flagged with `security_type`.
+- Same-symbol rows with overlapping dates (11 pairs) exist where an old registrant's Form 25 and its successor's listing overlap.
+- `status = delisted` includes symbol changes and transfers: filter with `terminal_delisting`.
+- Symbols are exactly as the sources print them (no `BRK.B` / `BRK-B` normalisation).

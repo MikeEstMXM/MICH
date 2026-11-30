@@ -8,7 +8,7 @@ Built 2026-11-30 on branch `histdata/universe`. All numbers below are from the r
 | Source | Rows | Date span | Gives | Misses | Ticker reuse |
 |---|---|---|---|---|---|
 | Nasdaq Trader `nasdaqlisted/otherlisted/nasdaqtraded.txt` (live) | 5,606 / 7,701 / 13,307 | today only | symbol, security name, market category, ETF, test flag | no dates, no CIK, no history | n/a (current) |
-| Same files via **Wayback CDX** (distinct-content captures) | 209 snapshots (108 / 76 / 25), 529,653 Nasdaq rows, 14,653 distinct Nasdaq symbols | 2008-01-05 → today; per year 3,1,1,7,2,3,3,10,10,14,32,20,19,5,6,1,6,9,17 (2008…2026) | who was listed on each capture date | gaps: 573 d (2009-02 → 2010-09), ~280 d several times; nothing before 2008 | same symbol, different name over time = new era |
+| Same files via **Wayback CDX** (distinct-content captures) | 209 snapshots (108 / 76 / 25), 529,653 Nasdaq rows, 14,653 distinct Nasdaq symbols | 2008-01-05 → today; per year 3,1,1,7,2,3,3,10,10,14,32,20,19,5,6,1,6,9,17 (2008…2026) | who was listed on each capture date | gaps: **no Nasdaq-listed capture between 2009-02-19 and 2011-01-01 (681 d; the 2010-09 capture is otherlisted only)**, ~240-280 d several times; nothing before 2008 | same symbol, different name over time = new era |
 | **Nasdaq Security Status Updates** (nasdaqtrader.com, date-range query, 50 rows/page, paginated) | 18,384 rows, 1,991 "Issue Deletions" | 2024-01-02 → today (nothing earlier exists) | symbol, name, event (additions, deletions, suspensions, name/symbol changes, FSI), exact effective date | no CIK; only ~2 years | each row is symbol+date |
 | nasdaq.com screener API | 7,372 | today | symbol, name, IPO year, sector | no delisted | n/a |
 | nasdaq.com symbol-change API | 175 | 2026-06-01 → today only | old/new symbol, date | rolling ~6-month window | gives rename pairs |
@@ -22,19 +22,22 @@ Other free lists found (not merged): **Quotelinks `us-delisted-companies`** (CC 
 `royelee/delist-detection` (code that rebuilds the same SEC data), two Apify actors that resell Form 25 lists (pay-per-result: excluded). **Nasdaq Daily List** (has everything since 1999)
 is a paid monthly subscription: excluded. Alpaca and Massive: not touched (no keys).
 
-## Result (universe.parquet, 17,030 rows)
+## Result (universe.parquet, 16,657 rows)
 
-- Status: 5,606 active, 11,424 delisted, 0 unknown. By type, delisted: common 7,179, ADR 30, ETF 356, warrant 1,521, unit 1,012, preferred 611, note 284, right 278,
-  test symbols 98, when-issued 55. Active: common 3,351, ETF 1,183, warrant 356, preferred 279, unit 251, other small.
-- Delisted rows: **10,298 have a symbol, 8,384 a delist_date, 6,376 a reason other than unknown, 8,052 a Form 25.** Common+ADR only (7,209): 6,563 symbol, 5,386 date, 4,929 reason, 5,337 Form 25.
-- Reasons (all delisted): merger 3,614, voluntary 1,013, noncompliance 729, moved_otc 565, bankruptcy 455, unknown 5,048.
-- Source overlap (securities): Form25+symbol-directory 4,912 · symbol-directory only 4,320 · EDGAR-tickers+screener+symbol-directory 4,228 (all active) ·
-  Form25+status+symbol-directory 1,635 · Form25 only (no symbol found) 1,126 · Form25+FTD (symbol from fails data) 355 · status+symbol-directory 311 · others < 100.
-  Source rows kept: 1,146,715 (symbol-directory 1,100,766; status 18,384; submissions 8,596; screener 7,372; Form 25 7,069; EDGAR tickers 4,353; symbol changes 175); 547,192 linked to a security_id.
+- Status: 5,606 active, 11,051 delisted, 0 unknown. **Only 9,149 of the delisted rows are terminal** (`terminal_delisting=True`); the other 1,902 are symbol changes
+  (1,763 + 301 merged-in-place), exchange transfers (100) or "symbol continues after the old registrant's Form 25" (15) — the symbol did not stop trading. Use `terminal_delisting` for "ended".
+- By type, delisted: common 7,058, ADR 282, ETF 356, warrant 1,471, unit 993, preferred 269, note 207, right 261, test symbols 98, when-issued 56.
+  Active: common 3,351, ADR 189, ETF 1,183, warrant 356, preferred 105, unit 251, right 103, other small.
+- Delisted rows: **9,982 have a symbol, 8,432 a delist_date, 6,468 a reason other than unknown, 8,179 a Form 25.** Common+ADR only (7,340): 6,510 symbol, 5,551 date, 5,089 reason, 5,507 Form 25.
+  Terminal common+ADR (5,850): 5,020 symbol, 5,438 date, 4,978 reason.
+- Reasons (all delisted): merger 3,659, voluntary 1,033, noncompliance 735, moved_otc 572, bankruptcy 469, unknown 4,583.
+- Source overlap (securities): Form25+symbol-directory 5,324 · symbol-directory only 3,899 · EDGAR-tickers+screener+symbol-directory 4,272 (all active) · Form25+status+symbol-directory 1,713 ·
+  Form25 only (no symbol found) 1,069 · Form25+FTD (symbol from fails data) 48 · status+symbol-directory 222 · others < 40. Rows with a symbol-directory source: 15,505.
+  Source rows kept: 1,146,715 (symbol-directory 1,100,766; status 18,384; submissions 8,596; screener 7,372; Form 25 7,069; EDGAR tickers 4,353; symbol changes 175); 547,195 linked to a security_id.
 - Form 25 events per year (dated, authoritative; 2006 is Aug-Dec): 2006 153 · 2007 400 · 2008 329 · 2009 326 · 2010 298 · 2011 281 · 2012 289 · 2013 232 · 2014 214 · 2015 230 · 2016 291 · 2017 272 ·
-  2018 262 · 2019 296 · 2020 285 · 2021 412 · 2022 444 · 2023 588 · 2024 439 · 2025 512 · 2026 (to Nov) 420.
-  Common/ADR Form 25 rows with a symbol: 0 of 454 for 2006-2007 (no snapshot, no FTD); 4,691 of 4,883 (96%) from 2008 on (per-year table: `reports/delistings_by_year.csv`).
-- Independent check against Quotelinks (Nasdaq, 224 names delisted Oct 2021–Oct 2026): **224/224 found as delisted, 224 have a Form 25, 222 within 20 days of their stated date.**
+  2018 262 · 2019 296 · 2020 285 · 2021 412 · 2022 444 · 2023 588 · 2024 439 · 2025 512 · 2026 (to Nov) 420 (6,969 after folding issuer 25 + exchange 25-NSE duplicates).
+  Common/ADR Form 25 rows with a symbol: 0 of 457 for 2006-2007 (no snapshot, no FTD); 4,677 of 5,050 (93%) from 2008 on (per-year table: `reports/delistings_by_year.csv`; it counts security rows, so multi-class filings count once per class).
+- Check against Quotelinks (Nasdaq, 224 names delisted Oct 2021–Oct 2026): **224/224 found as delisted, 224 have a Form 25, 222 within 20 days of their stated date.** Caveat: partly circular (their date is also a Form 25 date; the match is by symbol OR CIK) — it tests recall of Form 25 events, not that every symbol was attached to the right company.
 
 Spot checks (details in `python -m mich_universe spotcheck`):
 - **WFM** (Whole Foods): `WFM:865436:2011`, delisted 2017-08-28, merger (rule 12d2-2(a)(3)), prior symbol WFMI. ✔
@@ -47,11 +50,12 @@ Spot checks (details in `python -m mich_universe spotcheck`):
 ## Choices, with reasons
 
 - **Era model on Wayback snapshots, Form 25 as the dated authority, joined by name + date.** No free source gives ticker+CIK+delist date together. Form 25 (SEC) has CIK/date/class but no ticker; the symbol directory has ticker but no CIK/date.
-- **Form 25 effective date**: filing date for Rule 12d2-2(a) removals (merger/redemption), +10 days for (b)/(c). Status-update "Issue Deletions" overrides when present (2024+). Last trade is earlier than this for exchange-initiated delistings.
-- **Reason from the ticked rule + 8-Ks**, not guessed: (b) noncompliance; (c) voluntary; (a)(3) merger; Item 1.03 within 550 d before → bankruptcy; (b) + still filing 10-K/10-Q/20-F/6-K ≥180 d after → moved_otc. Coarse: treat noncompliance as "exchange-initiated, cause unknown".
+- **delist_date = Form 25 effective date** wherever a Form 25 exists (filing date for Rule 12d2-2(a) removals, +10 days for (b)/(c) and for issuer-filed forms whose ticked box could not be read), the same basis for every year. Nasdaq's own "Issue Deletions" date (2024+) is kept in `status_deletion_date`, and used for `delist_date` only when there is no Form 25 (253 rows). The review found the status date is a median 10 days after the Form 25 filing for (a) removals, so mixing them would have shifted 2024+ mergers by 10 days. The last trade is earlier than either date for exchange-initiated delistings: treat `delist_date` as an upper bound.
+- **Reason from the ticked rule + 8-Ks**, not guessed: (b) noncompliance; (c) voluntary; (a)(3) merger; (a)(1)/(2)/(4) unknown; Item 1.03 within 550 d before (120 d for a merger rule) → bankruptcy; (b) + still filing 10-K/10-Q/20-F/6-K ≥180 d after → moved_otc. Coarse: treat noncompliance as "exchange-initiated, cause unknown".
 - **All Nasdaq security types kept** (warrants, units, rights, ETFs, preferred, notes, test symbols, when-issued) with `security_type`; the bars step can filter. Dropping them would lose information about why a symbol vanished.
 - **Multi-class Form 25s** ("Class A Common Stock & Warrants") attach to each class's row separately (SPACs otherwise lost their common stock).
-- **Test/dev**: names.py tokens drop corporate suffixes ("Group", "Holdings"…) for recall; strict similarity (keeps them) is stored as `name_match_strict` and lowers confidence to 0.7 if < 0.85.
+- **Name matching**: company part only (before " - "), corporate suffixes and class words dropped, Roman numerals / number words / word order kept (an independent review found SPAC "II" joined to "I" and "First Security" to "Security First" otherwise), spacing variants ("PC TEL"/"PCTEL") equal; strict similarity is stored as `name_match_strict` and lowers confidence to 0.7 if < 0.85.
+- **Fails-to-deliver fallback is guarded** (reviewed): never for trust/fund Form 25s (one filing names many funds), never a symbol listed today, an ended same-company row without a Form 25 absorbs the event instead of a duplicate row. 51 rows still get their symbol from it; treat `symbol_basis=sec_ftd_name_date` as lower confidence.
 - **Pandas/pyarrow/requests only**, no DB: Parquet is the contract.
 
 ## Dead ends / things that did not work
@@ -65,13 +69,13 @@ Spot checks (details in `python -m mich_universe spotcheck`):
 
 ## Known problems (stated plainly)
 
-1. **Nothing before 2006-07 for Nasdaq delistings, and no symbols for Aug 2006 – Dec 2007 delistings (518 security rows from 553 Form 25 events, 454 of them common/ADR: no snapshot, no fails data).** Their rows exist with `symbol` null and `symbol_hint`.
-2. **1,126 rows have no symbol (all Form-25-only; 518 are the 2006-2007 block above, 608 are later: names matched no snapshot / FTD entry).** Banks/thrifts regulated by FDIC/OCC file no Form 25 at SEC; they appear only if a snapshot saw them (and then without CIK/date/reason).
-3. **Snapshot gaps**: delist dates for rows without Form 25 or status update are windows, not dates (`last_seen_date` / `first_absent_date`), up to 573 days wide in 2009-2010; one 2010 snapshot only. 3,040 delisted rows have no `delist_date`.
-4. **list_date is a late bound** (first snapshot seen): 12,137 rows `first_snapshot_seen`, 3,064 `on_or_before_first_snapshot` (already listed in the oldest capture, 2008-01-05), 303 `ipo_year_start` (screener IPO year), 1,526 no list_date (Form-25-only rows).
-5. **Names are the only join** between Form 25 and the symbol directory. Overlapping same-symbol pairs (11) and the odd mismatch exist (e.g. AGNCP preferred Series A/B, COGO/ENDP where the old registrant's Form 25 is attached to the pre-rename row; ENDP/COGO flagged `symbol_continued_after_delisting` where detected).
+1. **Nothing before 2006-07 for Nasdaq delistings, and no symbols for Aug 2006 – Dec 2007 delistings (517 security rows from 553 Form 25 events, 457 of them common/ADR: no snapshot, no fails data).** Their rows exist with `symbol` null and `symbol_hint`.
+2. **1,069 rows have no symbol (all Form-25-only; 517 are the 2006-2007 block above, 552 are later: names matched no snapshot / FTD entry).** Banks/thrifts regulated by FDIC/OCC file no Form 25 at SEC; they appear only if a snapshot saw them (and then without CIK/date/reason).
+3. **Snapshot gaps**: delist dates for rows without Form 25 or status update are windows, not dates (`last_seen_date` / `first_absent_date`), up to 573 days wide in 2009-2010; one 2010 snapshot only. 2,619 delisted rows have no `delist_date`.
+4. **list_date is a late bound** (first snapshot seen): 12,138 rows `first_snapshot_seen`, 3,061 `on_or_before_first_snapshot` (already listed in the oldest capture, 2008-01-05), 306 `ipo_year_start` (screener IPO year), 1,152 no list_date (Form-25-only rows).
+5. **26 rows have a delist_date > 730 days after last_seen** (legitimate late Form 25s, reorganisations, or a rename the CIK data could not show: HANS/Monster, ENDP, COGO, KONG…). **Names are the only join** between Form 25 and the symbol directory. Overlapping same-symbol pairs (11) and the odd mismatch exist (e.g. AGNCP preferred Series A/B, COGO/ENDP where the old registrant's Form 25 is attached to the pre-rename row; ENDP/COGO flagged `symbol_continued_after_delisting` where detected).
 6. Renames are only found when the old row has no Form 25, the CIK is known (EDGAR registrants only) and gap ≤ 400 days or adjacent snapshots. Date of the rename is not known.
-7. `delist_reason` is null/unknown for 5,048 delisted rows (renames, exchange transfers, ETFs, rights, expirations, banks). The enum has no `transfer`/`symbol_change`; the information is in `delist_detail`.
+7. `delist_reason` is unknown for 4,583 delisted rows (renames, exchange transfers without a Form 25, ETFs, rights, expirations, banks). The enum has no `transfer`/`symbol_change`; the information is in `delist_detail` and `terminal_delisting`. A transfer that did get a Form 25 keeps that filing's reason (merger/voluntary…).
 8. Confidence is a heuristic, not a probability.
 
 ## Plan risks (for Boss)

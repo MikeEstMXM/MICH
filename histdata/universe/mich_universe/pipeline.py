@@ -101,7 +101,6 @@ def run(write: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
 
     B.assign_active_ciks(secs, cte_rows, screener)
     B.attach_status_deletions(secs, status_rows)
-    unmatched = B.attach_events(secs, events, subs)
 
     cik_names: dict[str, list[str]] = defaultdict(list)
     for ev in events:
@@ -111,13 +110,15 @@ def run(write: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     for cik, sub in subs.items():  # formerNames: how renamed issuers (Facebook -> Meta) get their old symbol's era
         cik_names[cik] += [sub["name"]] + [f["name"] for f in sub["former_names"]]
     B.assign_name_ciks(secs, cik_names)
-    secs = B.merge_adjacent_same_cik(secs)
+    secs = B.merge_adjacent_same_cik(secs)          # before events, so a late Form 25 lands on the merged (renamed) security
+    unmatched = B.attach_events(secs, events, subs)
+    B.assign_name_ciks(secs, cik_names)
     B.link_renames(secs)
     B.flag_symbol_continues(secs)
     B.link_transfers(secs, other_index)
     unresolved = B.unresolved_from_events(unmatched, subs)
-    ftd_resolved = B.resolve_via_ftd(unresolved, B.build_ftd_index(load_ftd_summary()), subs)
-    secs += unresolved
+    ftd_resolved = B.resolve_via_ftd(unresolved, B.build_ftd_index(load_ftd_summary()), subs, existing=secs)
+    secs += [u for u in unresolved if not u.absorbed]
     for s in secs:
         B.refine_reason(s, subs)
     uni = B.finalize(secs, latest)

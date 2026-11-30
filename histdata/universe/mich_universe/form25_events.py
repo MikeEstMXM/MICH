@@ -45,19 +45,24 @@ def build_events(filings: list[dict]) -> list[dict]:
                 continue
             if abs((date.fromisoformat(r["filed_date"]) - date.fromisoformat(e["filed_date"])).days) > 60:
                 continue
-            if r["form_type"].endswith("/A") or _norm(e["security_class"]) == _norm(r["security_class"]):
+            # amendment, same class text, or one side names no class (issuer 25 + exchange 25-NSE for the same event)
+            if r["form_type"].endswith("/A") or not r["security_class"] or not e["security_class"] or _norm(e["security_class"]) == _norm(r["security_class"]):
                 ev = e
                 break
         if ev is not None:
             ev["accessions"].append(r["accession"])
             ev["form_types"].append(r["form_type"])
+            if r["form_type"].startswith("25-NSE") and not any(t.startswith("25-NSE") for t in ev["form_types"][:-1]) and rule:
+                # the exchange's filing is authoritative for the rule and date
+                ev.update(exchange_unknown=False, rule=rule, filed_date=r["filed_date"], effective_date=f25.effective_date(r["filed_date"], rule, r["form_type"]),
+                          reason=f25.rule_to_reason(rule, r["form_type"]), security_class=r["security_class"] or ev["security_class"])
             continue
         events.append(
             {
                 "cik": r["cik"], "issuer_name": r["issuer_name"] or r["company_name"], "company_name": r["company_name"],
                 "former_names": r["former_names"], "security_class": r["security_class"], "sec_type": sec_type, "sec_types": types,
                 "exchange_unknown": r["exchange"] is None and not r["form_type"].startswith("25-NSE"), "form_types": [r["form_type"]], "accessions": [r["accession"]], "filed_date": r["filed_date"],
-                "rule": rule, "effective_date": f25.effective_date(r["filed_date"], rule),
+                "rule": rule, "effective_date": f25.effective_date(r["filed_date"], rule, r["form_type"]),
                 "reason": f25.rule_to_reason(rule, r["form_type"]), "sic": r["sic"], "urls": [r["url"]],
             }
         )

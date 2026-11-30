@@ -24,6 +24,7 @@ NAME_MATCH_MIN = 0.85          # name similarity to accept a Form 25 issuer == s
 EVENT_BEFORE_SLACK_DAYS = 20   # a snapshot may be this far *after* the Form 25 date and still be the same listing
 EVENT_LOOKBACK_DAYS = 1500     # snapshots are sparse (gaps up to ~2 years in 2009-2014)
 RENAME_MAX_GAP_DAYS = 400
+TRANSFER_MAX_GAP_DAYS = 400   # other-exchange sighting must follow the Nasdaq listing closely (else it is ticker reuse)
 STATUS_MAX_LAG_DAYS = 700     # symbol can vanish from the directory (halt) long before Nasdaq's formal deletion
 
 
@@ -63,6 +64,7 @@ class Sec:
     ipo_year: str | None = None
     symbol_hint: str | None = None
     symbol_basis: str | None = None
+    absorbed: bool = False
     match_strict: float | None = None
     reason: str = "unknown"
     reason_source: str = "none"
@@ -279,11 +281,11 @@ def assign_name_ciks(secs: list[Sec], cik_name_index: dict[str, list[str]]) -> N
     key_to_ciks: dict[str, set[str]] = defaultdict(set)
     for cik, nms in cik_name_index.items():
         for n in nms:
-            key_to_ciks[names.strict_key(n)].add(cik)
+            key_to_ciks[names.compact_key(n)].add(cik)
     for s in secs:
         if s.cik or not s.symbol:
             continue
-        ciks = {c for n in s.names_seen for c in key_to_ciks.get(names.strict_key(n), ())}
+        ciks = {c for n in s.names_seen for c in key_to_ciks.get(names.compact_key(n), ())}
         if len(ciks) == 1:
             s.cik, s.cik_basis = next(iter(ciks)), "unique_name_match"
 
@@ -348,7 +350,7 @@ def link_transfers(secs: list[Sec], other_index: dict[str, list[tuple[str, str, 
         if s.active or not s.last_seen or s.successor or s.event is not None and s.event["reason"] == "merger":
             continue
         for d, nm, code in other_index.get(s.symbol or "", []):
-            if d >= s.last_seen and names.similarity(nm, s.name) >= 0.6:
+            if d >= s.last_seen and (D(d) - D(s.last_seen)).days <= TRANSFER_MAX_GAP_DAYS and names.similarity(nm, s.name) >= 0.6:
                 s.detail.append(f"transferred_to_{EXCH_CODE.get(code, code)}")
                 s.successor = s.symbol
                 break
@@ -368,7 +370,7 @@ def refine_reason(s: Sec, subs: dict[str, dict]) -> None:
         ]
         def has(item: str, lo: int, hi: int) -> bool:
             return any(item in (f["items"] or "").split(",") for f in items(eff - timedelta(days=lo), eff + timedelta(days=hi)))
-        if has("1.03", 550, 30):
+        if has("1.03", 120 if s.reason == "merger" else 550, 30):  # a merger long after a bankruptcy is still a merger
             s.reason, s.reason_source = "bankruptcy", "8k_item_1.03"
         elif s.reason == "noncompliance":
             earliest = min((D(f["date"]) for f in sub["filings"]), default=None)
@@ -400,10 +402,10 @@ def finalize(secs: list[Sec], latest_snap: str) -> pd.DataFrame:
         # delist date
         delist_date, dbasis = None, None
         if not s.active:
-            if s.status_delete:
-                delist_date, dbasis = s.status_delete, "nasdaq_status_updates"
-            elif ev:
+            if ev:  # Form 25 date wherever it exists, so the basis is the same for every year
                 delist_date, dbasis = ev["effective_date"], "form25_effective_date"
+            elif s.status_delete:
+                delist_date, dbasis = s.status_delete, "nasdaq_status_updates"
         status = "active" if s.active else "delisted"
         year = (list_date or delist_date or (ev or {}).get("filed_date") or latest_snap)[:4]
         sid = f"{s.symbol or 'UNRESOLVED'}:{s.cik or 'nocik'}:{year}"
@@ -434,7 +436,8 @@ def finalize(secs: list[Sec], latest_snap: str) -> pd.DataFrame:
                 "prior_symbols": s.prior, "sources": sources, "confidence": round(min(conf, 1.0), 2),
                 # extras (not in the plan schema)
                 "security_type": "test" if s.test_issue else ("etf" if s.etf else s.sec_type), "list_date_basis": basis, "delist_date_basis": dbasis,
-                "delist_detail": ";".join(s.detail) or None, "delist_reason_source": None if s.active else s.reason_source,
+                "delist_detail": ";".join(s.detail) or None, "status_deletion_date": s.status_delete,
+                "terminal_delisting": (not s.active) and not any(d.startswith(("symbol_change", "transferred_to", "symbol_continued")) for d in s.detail), "delist_reason_source": None if s.active else s.reason_source,
                 "first_seen_date": s.first_seen, "last_seen_date": s.last_seen, "first_absent_date": s.next_snap,
                 "form25_filed_date": ev["filed_date"] if ev else None, "form25_effective_date": ev["effective_date"] if ev else None,
                 "form25_rule": ev["rule"] if ev else None, "form25_class": ev["security_class"] if ev else None,
@@ -473,13 +476,27 @@ def build_ftd_index(summary: dict[tuple[str, str], dict]) -> dict[str, list[dict
     return idx
 
 
-def resolve_via_ftd(secs: list[Sec], idx: dict[str, list[dict]], subs: dict[str, dict]) -> int:
-    """Give a symbol to Form-25-only Secs when an FTD description matches the issuer name near the delisting date."""
+_TRUSTLIKE = re.compile(r"\b(trust|fund|etf|etn|series|index|shares)\b", re.I)
+
+
+def resolve_via_ftd(unresolved: list[Sec], idx: dict[str, list[dict]], subs: dict[str, dict], existing: list[Sec] | None = None) -> int:
+    """Give a symbol to Form-25-only Secs when an FTD description matches the issuer name near the delisting date.
+
+    Guards (from the independent review): never for multi-fund trusts (one Form 25 names many funds); never a symbol that is
+    listed today (same-ticker reorganisations); if the symbol already has an ended row of the same company without a Form 25,
+    the event is attached to that row instead of creating a duplicate; any other collision leaves the symbol unresolved."""
+    existing = existing or []
+    by_sym: dict[str, list[Sec]] = defaultdict(list)
+    for e in existing:
+        if e.symbol:
+            by_sym[e.symbol].append(e)
     resolved = 0
-    for s in secs:
+    for s in unresolved:
         if s.symbol or not s.event:
             continue
         ev = s.event
+        if _TRUSTLIKE.search(ev["issuer_name"] or "") or _TRUSTLIKE.search(ev.get("security_class") or "") and len(names.distinctive(ev["issuer_name"] or "")) < 3:
+            continue
         eff = D(ev["effective_date"])
         cands = []
         for nm in cik_names_for_event(ev, subs):
@@ -506,8 +523,23 @@ def resolve_via_ftd(secs: list[Sec], idx: dict[str, list[dict]], subs: dict[str,
         cands.sort(key=lambda c: c[0])
         cl = class_letter(ev["security_class"])
         pick = next((e for _, e in cands if cl and re.search(rf"\bCL(?:ASS)?\s*{cl.upper()}\b", e["desc"].upper())), cands[0][1])
-        s.symbol, s.symbol_basis = pick["symbol"], "sec_ftd_name_date"
+        sym = pick["symbol"]
+        others = by_sym.get(sym, [])
+        if any(o.active for o in others):
+            continue
+        twin = next((o for o in others if o.event is None and o.last_seen and D(o.last_seen) <= eff and names.similarity(o.name, s.name) >= 0.6), None)
+        if twin is not None:
+            twin.event, twin.cik, twin.cik_basis = ev, ev["cik"], "form25_via_ftd_symbol"
+            twin.sources |= {"edgar_form25", "sec_ftd"}
+            s.event = None  # absorbed: drop the placeholder row
+            s.absorbed = True
+            resolved += 1
+            continue
+        if others:
+            continue
+        s.symbol, s.symbol_basis = sym, "sec_ftd_name_date"
         s.sources.add("sec_ftd")
         s.detail.append("symbol_from_ftd")
+        by_sym[sym].append(s)
         resolved += 1
     return resolved

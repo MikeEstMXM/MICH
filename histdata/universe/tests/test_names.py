@@ -54,3 +54,20 @@ def test_depositary_shares_of_preferred_are_preferred():
     t = "Depositary Shares representing 1/1000th Series B Preferred Stock"
     assert names.security_types(t) == ["preferred"]
     assert names.security_type("AGNC Investment Corp. - Depositary Shares, each representing a 1/1,000th Interest in a Share of 6.875% Series D Fixed-to-Floating Cumulative Redeemable Preferred Stock") == "preferred"
+
+
+def test_adr_is_not_preferred():
+    assert names.security_type("Luckin Coffee Inc. - American Depositary Shares, each representing 8 Class A Ordinary Shares") == "adr"
+    assert names.security_types("American Depositary Shares") == ["adr"]
+
+
+def test_spac_numerals_and_word_order_matter():
+    assert names.similarity("CF Finance Acquisition Corp. II - Class A Common Stock", "CF Finance Acquisition Corp.") < 0.85
+    assert names.strict_similarity("ScION Tech Growth I", "ScION Tech Growth II") < 0.85
+    assert names.similarity("First Security Group", "Security First Technologies Corp") < 0.85
+    assert names.similarity("BANK OF THE OZARKS INC/AR", "Bank of the Ozarks - Common Stock") == 1.0   # state tag without trailing slash
+
+
+def test_spacing_variants_match():
+    assert names.similarity("PC TEL INC", "PCTEL, Inc. - Common Stock") >= 0.9
+    assert names.compact_key("PC TEL INC") == names.compact_key("PCTEL, Inc. - Common Stock")

@@ -146,12 +146,13 @@ def parse_form25_text(plain: str) -> dict:
     return out
 
 
-def effective_date(filed: str | None, rule: str | None) -> str | None:
-    """Legal delisting date: filing date for 12d2-2(a) removals, +10 days for (b)/(c) (Rule 12d2-2(d)(1))."""
+def effective_date(filed: str | None, rule: str | None, form_type: str | None = None) -> str | None:
+    """Legal delisting date: filing date for 12d2-2(a) removals, +10 days for (b)/(c) (Rule 12d2-2(d)(1)).
+    An issuer-filed Form 25 whose ticked box could not be read is treated as (c): +10 days."""
     if not filed:
         return None
     d = date.fromisoformat(filed)
-    if rule and re.search(r"12d2-2\(\s*[bc]\s*\)", rule):
+    if (rule and re.search(r"12d2-2\(\s*[bc]\s*\)", rule)) or (not rule and form_type == "25"):
         d += timedelta(days=10)
     return d.isoformat()
 
@@ -161,8 +162,8 @@ def rule_to_reason(rule: str | None, form_type: str | None) -> str:
     r = rule or ""
     if re.search(r"12d2-2\(\s*c\s*\)", r):
         return "voluntary"
-    if re.search(r"12d2-2\(\s*a\s*\)\(\s*[12]\s*\)", r):
-        return "unknown"  # redeemed / matured / retired (mostly non-equity)
+    if re.search(r"12d2-2\(\s*a\s*\)\(\s*[124]\s*\)", r):
+        return "unknown"  # (a)(1) called for redemption, (a)(2) redeemed/matured, (a)(4) other: mostly non-equity
     if re.search(r"12d2-2\(\s*a\s*\)\(\s*3\s*\)", r):
         return "merger"  # instruments converted to other securities / cash by operation of law
     if re.search(r"12d2-2\(\s*b\s*\)", r):

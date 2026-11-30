@@ -78,7 +78,7 @@ def fetch(
     """Return the cache entry for url, fetching (and caching) if needed.
 
     postprocess(response) -> str lets a caller turn bytes into text (e.g. gunzip + filter).
-    404s are cached; 429/5xx are retried with backoff and never cached.
+    Only 200 and 404 are cached; 429/5xx are retried with backoff, other statuses raise. (The key, not the URL, identifies an entry.)
     """
     if not refresh:
         hit = read_cache(source, key)
@@ -98,6 +98,8 @@ def fetch(
             last_err = f"HTTP {r.status_code}"
             time.sleep(min(60, 3 * 2 ** attempt))
             continue
+        if r.status_code not in (200, 404):  # 403/400 etc. (rate-limit blocks, bad requests) must never be cached as answers
+            raise RuntimeError(f"HTTP {r.status_code} for {url}")
         body = postprocess(r) if (postprocess and r.status_code == 200) else r.text
         entry = {
             "url": url,

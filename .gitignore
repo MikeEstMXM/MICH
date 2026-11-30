@@ -25,3 +25,4 @@ web/next-env.d.ts
 data/
 *.parquet
 histdata/universe/.venv/
+histdata/bars/.venv/

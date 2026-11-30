@@ -1,0 +1,19 @@
+# Decisions and dead ends (histdata/bars)
+
+* **Own package `mich_bars` with its own `pyproject.toml`/uv env**, next to `mich_universe` (same pattern, no shared code). The brief
+  named the subpackage `bars/`; the Python package is `mich_bars` so imports do not collide with other histdata packages.
+* **One cache for the probe and the pull** (`raw_api/<source>/<xx>/<sha1>.json.gz`). The key is a hash of method + host kind + path +
+  sorted non-null params, so the same logical request hits regardless of param order and `asof=None` equals "no asof". Keys are in headers only,
+  so cache keys and files never contain credentials.
+* **Errors as evidence:** the probe client is created with `cache_errors=True` (400/403/404/422 are deterministic answers worth keeping);
+  the bulk pull should leave it off. 429 and 5xx are never cached.
+* **Sliding-window limiter, not a fixed sleep:** Alpaca's bucket is 200/min with a burst; measured 275 calls in 23 s before the first 429. The
+  client stays at 150/min on purpose (headroom: other histdata cards, e.g. the crosscheck branch, may share the same account) and treats a 429 as a
+  pause for all threads. Alpaca sends no `Retry-After` on 429, so the fallback is 1 s, 2 s, 4 s...
+* **`trading` host calls are read-only** (`/v2/assets`, `/v2/calendar` on the paper host). No order/account methods exist in the client.
+* **`session_date` uses the NY timezone, not `t[:10]`**, even though they agreed on all 2,742 AAPL bars: if Alpaca ever changes the
+  timestamp convention the conversion stays right for midnight-NY stamps in either DST regime.
+* **`end` = last completed session in the probe** (2026-11-27) so every probe run is reproducible and cached.
+* **Dead ends / limits of the probe:** the `asof` rule for reused tickers could not be inferred from 5 tickers (it separates some eras and
+  not others), so PROBE.md recommends clipping to universe eras instead of trusting `asof`. IEX was compared only on AAPL/MSFT/WFM/SHLD/LK/XLNX.
+  No Massive/Tiingo calls were made.

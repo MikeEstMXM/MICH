@@ -40,7 +40,8 @@ def bar_checks(df: pd.DataFrame, sessions: set, start, end) -> dict:
         "nan_values": int(df[["open", "high", "low", "close", "volume", "trade_count", "vwap"]].isna().any(axis=1).sum()),
         "negative_volume": int((df["volume"] < 0).sum()),
         "ohlc_inconsistent_(high<max(o,c) or low>min(o,c))": int(((h < np.maximum(o, c) - 1e-9) | (l > np.minimum(o, c) + 1e-9)).sum()),
-        "vwap_outside_low_high": int(((df["vwap"] < l - 1e-9) | (df["vwap"] > h + 1e-9)).sum()),
+        "zero_volume_rows": int((df["volume"] == 0).sum()),  # Alpaca gives these vwap=0, trade_count=0: they are not trades
+        "vwap_outside_low_high_(volume>0)": int((((df["vwap"] < l - 1e-9) | (df["vwap"] > h + 1e-9)) & (df["volume"] > 0)).sum()),
     }
 
 
@@ -85,6 +86,7 @@ def run_validation() -> dict:
     sessions = {d for d in sessions_all if start <= d <= end}
     pos = {d: i for i, d in enumerate(sessions_all)}
     checks = {"raw": {}, "all": {}}
+    corrupt = {"raw": {}, "all": {}}  # symbol -> rows with high<low or a non-positive price
     pairs = {"symbols_only_in_raw": [], "symbols_only_in_all": [], "row_count_differs": [], "dates_differ": []}
     summaries, n_symbols = [], {"raw": 0, "all": 0}
     all_letters = sorted(set(_letters("raw")) | set(_letters("all")))
@@ -98,6 +100,8 @@ def run_validation() -> dict:
                 for k, v in part.items():
                     checks[adj][k] = checks[adj].get(k, 0) + v
                 n_symbols[adj] += df["symbol"].nunique()
+                badrows = df[(df["high"] < df["low"]) | (df[["open", "high", "low", "close"]].min(axis=1) <= 0)]
+                corrupt[adj].update(badrows["symbol"].value_counts().to_dict())
         rc, ac = raw.groupby("symbol").size(), al.groupby("symbol").size()
         pairs["symbols_only_in_raw"] += sorted(set(rc.index) - set(ac.index))
         pairs["symbols_only_in_all"] += sorted(set(ac.index) - set(rc.index))
@@ -112,7 +116,7 @@ def run_validation() -> dict:
     summ = pd.concat(summaries, ignore_index=True) if summaries else pd.DataFrame()
     summ.to_parquet(config.bars_dir() / "symbol_summary.parquet", index=False)
     result = {
-        "window": run, "symbols_with_bars": n_symbols, "bar_checks": checks,
+        "window": run, "symbols_with_bars": n_symbols, "bar_checks": checks, "symbols_with_corrupt_rows": corrupt,
         "raw_vs_all": {"symbols_only_in_raw": len(pairs["symbols_only_in_raw"]), "symbols_only_in_all": len(pairs["symbols_only_in_all"]),
                        "symbols_row_count_differs": len(pairs["row_count_differs"]), "symbols_with_differing_dates": len(set(pairs["dates_differ"])),
                        "examples": {k: v[:10] for k, v in pairs.items()}},
@@ -124,6 +128,45 @@ def run_validation() -> dict:
             "symbols_zero_volume_only": int((summ.total_volume == 0).sum()),
         } if len(summ) else {},
     }
+    result["coverage"] = coverage(summ)
     (config.data_dir() / "reports").mkdir(parents=True, exist_ok=True)
     (config.data_dir() / "reports" / "bars_validation.json").write_text(json.dumps(result, indent=1, default=str))
     return result
+
+
+def coverage(summ: pd.DataFrame) -> dict:
+    """Symbols attempted vs symbols with >= 1 raw bar, split Nasdaq-universe active / delisted / other (Alpaca-only)."""
+    from .symbols import TIER_NAMES, manifest_path
+
+    m = pd.read_parquet(manifest_path())
+    have = set(summ["symbol"]) if len(summ) else set()
+    m["has_bars"] = m.symbol.isin(have)
+    m["group"] = "alpaca_only"
+    m.loc[m.in_universe, "group"] = "universe_delisted"
+    m.loc[m.in_universe & (m.universe_active_rows > 0), "group"] = "universe_active"
+    att = m[m.pull]
+
+    def split(df):
+        return {"attempted": int(len(df)), "with_bars": int(df.has_bars.sum()), "zero_bars": int((~df.has_bars).sum())}
+
+    out = {"symbols_in_plan": int(len(m)), "skipped": m[~m.pull].skip_reason.value_counts().to_dict(), "attempted": split(att),
+           "by_group": {g: split(d) for g, d in att.groupby("group")},
+           "by_tier": {TIER_NAMES[t]: split(d) for t, d in att.groupby("tier")},
+           "universe_weak_symbols": split(att[att.weak_symbol]), "universe_reused_tickers": split(att[att.reused_ticker])}
+    term = att[att.in_universe & (att.universe_terminal_rows > 0)]
+    out["universe_with_terminal_delisting"] = split(term)
+    out["terminal_delisting_rows_by_delist_date"] = terminal_by_bucket(have)
+    if len(summ):
+        out["date_range"] = {"first_bar": str(summ.first_date.min()), "last_bar": str(summ.last_date.max())}
+    return out
+
+
+def terminal_by_bucket(have: set) -> dict:
+    """Universe rows with terminal_delisting and a symbol, by delist date: Alpaca only serves 2016-01-04 on, so pre-2016 rows are expected to be empty."""
+    from .symbols import load_universe
+
+    u = load_universe()
+    u = u[u.terminal_delisting & u.symbol.notna()].copy()
+    u["has_bars"] = u.symbol.str.upper().isin(have)
+    u["bucket"] = u.delist_date.map(lambda d: "no_delist_date" if not isinstance(d, str) else ("before_2016" if d < "2016-01-04" else "2016_or_later"))
+    return {b: {"rows": int(len(g)), "symbol_has_bars": int(g.has_bars.sum())} for b, g in u.groupby("bucket")}

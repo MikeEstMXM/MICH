@@ -238,3 +238,23 @@ def test_era_stats_clip_to_window_and_slack():
                ("X", d(2020, 6, 1), 9, 9, 9, 9, 1, 1, 9)])
     st = eras._era_stats(b, d(2018, 1, 1), d(2020, 1, 1))
     assert st["rows"] == 3 and st["last"] == d(2020, 1, 3) and st["last_traded"] == d(2019, 12, 31)  # +5 days slack keeps 2020-01-03, drops 2020-06-01
+
+
+def test_unit_with_no_bars_writes_typed_part_and_compacts(data_dir):
+    p = pull.Puller(StubClient({"AAA": [bar("2016-01-04")], "NOPE": []}), RUN)
+    p.run_unit("empty", ["NOPE"], "raw")
+    p.run_unit("full", ["AAA"], "raw")
+    import pyarrow.parquet as pq
+    assert pq.read_schema(p.part_path("raw", "empty")).field("date").type == "date32[day]"
+    assert p.journal.latest["empty|raw"]["per_symbol"] == {"NOPE": [0, None, None]}
+    assert compact.compact("main")["raw"]["rows"] == 1
+
+
+def test_covered_follows_splits_recursively(data_dir):
+    cl = StubClient({s: [bar("2016-01-04")] for s in "AAA BBB CCC".split()}, bad={"CCC"})
+    p = pull.Puller(cl, RUN)
+    p.run_unit("u", ["AAA", "BBB", "CCC"], "raw")
+    assert p.journal.covered("u", "raw") and not p.journal.covered("u", "all") and not p.journal.covered("zzz", "raw")
+    cl.fail = True
+    p.run_unit("v", ["AAA"], "raw")  # failed unit is not covered
+    assert not p.journal.covered("v", "raw")

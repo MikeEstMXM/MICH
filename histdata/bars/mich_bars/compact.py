@@ -35,7 +35,10 @@ def read_parts(dataset: str, adjustment: str):
     if dataset == "asof":
         jr = Journal(state_dir() / "journal_asof.jsonl").latest
     for f in files:
-        t = pq.read_table(f).select([c for c in SCHEMA.names]).cast(SCHEMA)
+        t = pq.read_table(f).select([c for c in SCHEMA.names])
+        if t.num_rows == 0:  # parts written before write_part() fixed the schema have untyped empty columns
+            continue
+        t = t.cast(SCHEMA)
         if dataset == "asof":
             rec = jr.get(f"{f.stem}|{adjustment}")
             if not rec or rec["status"] != "ok":  # a stray part from a unit the journal does not call ok: leave it out

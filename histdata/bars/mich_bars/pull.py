@@ -85,6 +85,15 @@ class Journal:
         r = self.latest.get(unit_id)
         return bool(r and r["status"] in FINAL)
 
+    def covered(self, batch_id: str, adjustment: str) -> bool:
+        """A planned unit is covered when it is final itself, or it was split and both halves are covered (recursively)."""
+        r = self.latest.get(f"{batch_id}|{adjustment}")
+        if r is None:
+            return False
+        if r["status"] == "split":
+            return self.covered(f"{batch_id}.0", adjustment) and self.covered(f"{batch_id}.1", adjustment)
+        return r["status"] in FINAL
+
 
 def bars_to_frame(bars: dict[str, list[dict]]) -> pd.DataFrame:
     rows = [(sym, session_date(b["t"]), b["o"], b["h"], b["l"], b["c"], b["v"], b.get("n"), b.get("vw"))
@@ -100,6 +109,15 @@ def normalise(df: pd.DataFrame) -> pd.DataFrame:
     for c in ("volume", "trade_count"):
         out[c] = pd.to_numeric(df[c]).round().astype("int64")
     return out[COLUMNS]
+
+
+def write_part(df: pd.DataFrame, path: Path) -> None:
+    """Parquet with the fixed schema even when the unit returned no bars at all (an empty frame has untyped columns)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from .compact import SCHEMA
+    t = SCHEMA.empty_table() if df.empty else pa.Table.from_pandas(df, schema=SCHEMA, preserve_index=False)
+    pq.write_table(t, path, compression="zstd")
 
 
 def count_fractional(bars: dict[str, list[dict]]) -> int:
@@ -158,7 +176,7 @@ class Puller:
         p = self.part_path(adjustment, unit_id)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
-        df.to_parquet(tmp, index=False)
+        write_part(df, tmp)
         tmp.replace(p)
         per = {s: [0, None, None] for s in symbols}
         for sym, g in df.groupby("symbol"):

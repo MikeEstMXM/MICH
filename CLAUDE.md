@@ -135,7 +135,7 @@ npm run build                       # production build
 
 `histdata/` holds offline data tools for a future strategy-simulation engine; none of it is deployed and `api/` / `web/` do not import it.
 Each package has its own `pyproject.toml` (uv): `histdata/universe` (`mich_universe`, Nasdaq listed + delisted symbols from public sources) and
-`histdata/bars` (`mich_bars`, Alpaca daily bars: client, probe, `PROBE.md`). Rules: data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`),
+`histdata/bars` (`mich_bars`, Alpaca daily bars: client, probe `PROBE.md`, resumable bulk pull `BULKPULL.md`; `uv run python -m mich_bars plan|pull|status|compact|validate|eras`; bars in `~/data/mich/nasdaq/bars/adjustment=raw|all/`, join on (symbol, date range), raw is the master). Rules: data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`),
 **never in git**; secrets are env files in `~/data/mich/secrets/` read in code, **never printed, logged, cached or committed**; only read-only
 market-data calls; the Alpaca free plan has bars from **2016-01-04** only and 200 calls/min. Run tests with `cd histdata/<pkg> && uv run pytest -q`.
 Start with each package's README and `PROBE.md`.

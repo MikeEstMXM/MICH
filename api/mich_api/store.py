@@ -24,6 +24,13 @@ class BarStore:
         self._con = duckdb.connect(":memory:")
         self._con.execute(f"set threads={int(settings.duckdb_threads)}")
         self._con.execute(f"set memory_limit='{settings.duckdb_memory_limit}'")
+        self._con.execute("set temp_directory='/tmp/duckdb'")  # the root filesystem is read-only in the container
+        self._con.execute("set max_temp_directory_size='512MB'")
+        try:  # only the data folder may be read; no other file, no writes
+            self._con.execute(f"set allowed_directories=['{str(settings.data_dir).replace(chr(39), '')}']")
+            self._con.execute("set enable_external_access=false")
+        except duckdb.Error:  # older DuckDB without allowed_directories: keep going, parameters are bound anyway
+            pass
         self._con.execute("set lock_configuration=true")
         self._lock = threading.Lock()  # cursor creation only; cursors then run in parallel
 
@@ -63,21 +70,9 @@ class BarStore:
             for s in wanted[sym]:
                 if s.first_trade <= d <= s.last_trade and start <= d <= end:
                     out[s.id].bars[d] = Bar(o, h, l, c)
-                    if min(o, h, l, c) <= 0:
+                    if not min(o, h, l, c) > 0:  # also catches NaN
                         bad.add(s.id)
         return out, bad
-
-    def raw_closes(self, queries: list[tuple[str, date]]) -> dict[tuple[str, date], float]:
-        """Unadjusted close for (symbol, date) pairs: used only to show real prices next to the adjusted maths."""
-        if not queries:
-            return {}
-        files = self._files("raw", {s for s, _ in queries})
-        rows = self._cursor().execute(
-            "select symbol, date, close from read_parquet(?, hive_partitioning=false) "
-            "where symbol in (select unnest(?)) and date in (select unnest(?))",
-            [files, sorted({s for s, _ in queries}), sorted({d for _, d in queries})]).fetchall()
-        want = set(queries)
-        return {(s, d): c for s, d, c in rows if (s, d) in want}
 
     def close(self) -> None:
         self._con.close()

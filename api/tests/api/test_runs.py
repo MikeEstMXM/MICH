@@ -19,9 +19,8 @@ def test_single_symbol_hold_equals_adjusted_close_ratio(client):
     assert j["stats"]["portfolio"]["end_value"] == pytest.approx(10_000 * 159 / 90, abs=0.01)
     assert j["stats"]["portfolio"]["total_return"] == pytest.approx(159 / 90 - 1, abs=1e-5)
     assert j["stats"]["benchmark"]["end_value"] == pytest.approx(10_000 * 1.01 ** 59, abs=0.05)
-    # the displayed prices are the raw ones: 100 and 159
     h = j["holdings"][0]
-    assert (h["raw_start_price"], h["raw_end_price"]) == (100.0, 159.0)
+    assert "raw_start_price" not in h and "raw_end_price" not in h  # no unadjusted prices in responses
     assert j["series"]["dates"][0] == iso(0) and j["series"]["dates"][-1] == iso(59) and len(j["series"]["portfolio"]) == 60
 
 
@@ -98,3 +97,31 @@ def test_meta_and_strategies_are_described_for_the_ui(client):
 def test_identical_requests_are_served_from_cache(client):
     a, b = run(client, "AAA:100", a="12345"), run(client, "AAA:100", a="12345")
     assert a.json() == b.json()
+
+
+def test_cache_hits_echo_the_current_request_not_the_cached_one(client):
+    a = client.get("/api/backtest", params={"h": "AAA:50,ZZZ:50", "p": "Max", "a": "4321", "slip": "0"}).json()
+    b = client.get("/api/backtest", params={"h": "ZZZ:50,AAA:50", "from": iso(0), "to": iso(59), "a": "4321", "slip": "0"}).json()
+    assert a["params"]["period"] == "Max" and b["params"]["period"] is None
+    assert [h["symbol"] for h in a["params"]["holdings"]] == ["AAA", "ZZZ"]
+    assert [h["symbol"] for h in b["params"]["holdings"]] == ["ZZZ", "AAA"]
+    assert a["series"] == b["series"]  # same numbers
+
+
+def test_close_fill_refused_for_strategies_that_react_to_prices(client):
+    from mich_engine import Strategy, register
+    from mich_engine.strategy import REGISTRY
+
+    @register
+    class Reactive(Strategy):
+        key, label = "test_reactive", "Reactive"
+
+        def on_day(self, ctx):
+            return []
+
+    try:
+        r = run(client, "AAA:100", s="test_reactive", fill="close")
+        assert r.status_code == 422 and r.json()["error"]["code"] == "fill_not_allowed"
+        assert client.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "s": "test_reactive", "fill": "open"}).status_code == 200
+    finally:
+        REGISTRY.pop("test_reactive")

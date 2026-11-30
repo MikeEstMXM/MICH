@@ -193,3 +193,93 @@ def test_token_bucket_refills_over_time():
     t[0] = 1.0
     assert rl.check("a") == 0  # one token per second
     assert rl.check("b") == 0  # separate bucket
+
+
+@pytest.mark.parametrize("params,expected", [
+    ({"a": "\u0661\u0660\u0660\u0660\u0660"}, "invalid_number"),  # Arabic-Indic digits
+    ({"fee": "0\n"}, "invalid_number"),
+    ({"b": "\u0131BM"}, "invalid_symbol"),  # dotless i would upper-case into IBM
+])
+def test_non_ascii_and_trailing_junk_rejected(client, params, expected):
+    assert code(run(client, "AAA:100", **params)) == expected
+
+
+def test_weight_with_plus_sign_or_unicode_rejected(client):
+    assert code(run(client, "AAA:+100")) == "invalid_number"
+    assert code(run(client, "AAA:\u0661\u0660\u0660")) == "invalid_number"
+
+
+@pytest.mark.parametrize("url", ["/api/symbols?q=A&q=B", "/api/range?p=1Y&p=3M", "/api/securities?ids=AAA&ids=ZZZ"])
+def test_repeated_parameters_rejected_everywhere(client, url):
+    r = client.get(url)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "duplicate_parameter"
+
+
+def test_no_trailing_slash_redirects(client):
+    r = client.get("/api/meta/", follow_redirects=False, headers={"Host": "evil.example"})
+    assert r.status_code == 404
+
+
+def test_one_run_computing_per_visitor(settings):
+    cfg = tight(settings)
+    with TestClient(create_app(cfg)) as c:
+        c.app.state.runtime["service"]  # started
+        from mich_api import main as m  # noqa: F401
+        # take the visitor's single in-flight slot by calling the guard through a slow request would race; assert on the unit instead
+    from mich_api.ratelimit import InFlight
+    f = InFlight(1)
+    assert f.enter("a") and not f.enter("a") and f.enter("b")
+    f.leave("a")
+    assert f.enter("a")
+
+
+def test_global_run_limit_protects_the_whole_site(settings):
+    cfg = tight(settings, global_run_burst=2, global_run_per_min=60)
+    with TestClient(create_app(cfg)) as c:
+        codes = [c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": str(1000 + i)},
+                       headers={"CF-Connecting-IP": f"198.51.100.{i + 1}"}).status_code for i in range(4)]
+        assert codes[:2] == [200, 200] and codes[2] == 503
+        r = c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": "999"}, headers={"CF-Connecting-IP": "198.51.100.77"})
+        assert r.status_code == 503 and int(r.headers["retry-after"]) >= 1
+        # a repeat of an already computed run is served from the cache and does not need a fresh computation
+        assert c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": "1000"}, headers={"CF-Connecting-IP": "198.51.100.90"}).status_code == 200
+
+
+def test_cached_runs_do_not_wait_for_a_compute_slot(settings):
+    cfg = tight(settings, max_concurrent_runs=1, busy_wait_s=0.05)
+    with TestClient(create_app(cfg)) as c:
+        assert c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": "5000"}).status_code == 200
+        c.app.state.runtime["slots"].acquire()
+        try:
+            assert c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": "5000"}).status_code == 200  # cache hit
+            assert c.get("/api/backtest", params={"h": "AAA:100", "p": "Max", "a": "5001"}).status_code == 503  # needs a slot
+        finally:
+            c.app.state.runtime["slots"].release()
+
+
+def test_equivalent_ip_spellings_share_one_bucket():
+    from mich_api.ratelimit import client_ip
+    same = ["198.51.100.5", " 198.51.100.5 ", "::ffff:198.51.100.5"]
+    assert len({client_ip({"cf-connecting-ip": v}, "x") for v in same}) == 1
+    v6 = ["2001:db8:1:2::1", "2001:DB8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::9%eth0", "2001:0db8:0001:0002:0:0:0:5"]
+    assert len({client_ip({"cf-connecting-ip": v}, "x") for v in v6}) == 1  # one /64 = one visitor
+    assert client_ip({"cf-connecting-ip": "2001:db8:1:3::1"}, "x") != client_ip({"cf-connecting-ip": "2001:db8:1:2::1"}, "x")
+    assert client_ip({"cf-connecting-ip": "not-an-ip"}, "10.0.0.1") == "10.0.0.1"
+
+
+def test_a_flood_of_new_visitors_cannot_reset_limited_ones():
+    from mich_api.ratelimit import RateLimiter
+    t = [0.0]
+    rl = RateLimiter(1, 1, clock=lambda: t[0])
+    rl.MAX_KEYS = 100
+    assert rl.check("victim") == 0 and rl.check("victim") > 0  # limited
+    for i in range(500):
+        rl.check(f"flood-{i}")
+    assert rl.check("victim") > 0  # still limited
+    assert len(rl._b) <= 101
+
+
+def test_search_results_are_cached_and_stable(client):
+    a = client.get("/api/symbols", params={"q": "AAA"}).json()
+    b = client.get("/api/symbols", params={"q": "aaa"}).json()
+    assert a == b

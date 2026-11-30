@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from .catalog import Catalog, HIDDEN_TYPES, Security
 from .errors import bad
@@ -18,9 +19,12 @@ class SearchIndex:
 
     def search(self, q: str, limit: int) -> tuple[int, list[Security]]:
         q = q.strip()
-        if not Q_RE.match(q):
+        if not Q_RE.fullmatch(q) or not q.isascii():
             raise bad("invalid_query", "q must be 1-40 letters, digits or . , & ' -", "q")
-        up, low = q.upper(), q.lower()
+        return self._search(q.upper(), q.lower(), limit)
+
+    @lru_cache(maxsize=2048)
+    def _search(self, up: str, low: str, limit: int) -> tuple[int, list[Security]]:
         hits: list[tuple[tuple, Security]] = []
         for s, name in self._rows:
             sym = s.symbol

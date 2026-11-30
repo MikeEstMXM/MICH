@@ -12,7 +12,7 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Mapping
 
 from mich_engine import (BacktestAborted, MarketData, ParamError, RunConfig, REGISTRY, get_strategy, run_backtest)
@@ -22,12 +22,13 @@ from mich_engine.strategy import RESERVED_PARAM_NAMES
 from .catalog import Catalog, Security
 from .config import Settings
 from .errors import ApiError, bad
+from .ratelimit import RateLimiter
 from .store import BarStore
 
 PERIODS = ("1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "Max")
-ID_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}(@\d{4}-\d{2}-\d{2})?$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-NUM_RE = re.compile(r"^[+-]?\d{1,12}(\.\d{1,8})?$")
+ID_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}(@[0-9]{4}-[0-9]{2}-[0-9]{2})?", re.ASCII)
+DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+NUM_RE = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,8})?", re.ASCII)
 MIN_AMOUNT, MAX_AMOUNT = 100.0, 100_000_000.0
 MAX_BPS = 500.0
 MAX_QUERY_LEN = 4096
@@ -37,7 +38,7 @@ CORE_PARAMS = RESERVED_PARAM_NAMES
 # -- parsing helpers -----------------------------------------------------------------------------------------------
 
 def _num(field: str, raw: str, lo: float, hi: float) -> float:
-    if not NUM_RE.match(raw):
+    if not NUM_RE.fullmatch(raw):
         raise bad("invalid_number", f"{field} must be a plain number", field)
     v = float(raw)
     if not (lo <= v <= hi):
@@ -46,7 +47,7 @@ def _num(field: str, raw: str, lo: float, hi: float) -> float:
 
 
 def _date(field: str, raw: str) -> date:
-    if not DATE_RE.match(raw):
+    if not DATE_RE.fullmatch(raw):
         raise bad("invalid_date", f"{field} must be YYYY-MM-DD", field)
     try:
         return date.fromisoformat(raw)
@@ -129,8 +130,8 @@ def parse_run(query: list[tuple[str, str]], settings: Settings) -> RunRequest:
         raise bad("too_many_holdings", f"at most {settings.max_holdings} holdings per run", "h")
     for part in parts:
         sid, _, w = part.partition(":")
-        sid = sid.strip().upper() if "@" not in sid else sid.strip()
-        if not ID_RE.match(sid):
+        sid = sid.strip().upper() if "@" not in sid and sid.isascii() else sid.strip()
+        if not ID_RE.fullmatch(sid):
             raise bad("invalid_symbol", f"'{part[:24]}' is not a valid symbol", "h")
         if not w:
             raise bad("missing_weight", f"{sid} needs a weight, e.g. {sid}:25", "h")
@@ -142,8 +143,9 @@ def parse_run(query: list[tuple[str, str]], settings: Settings) -> RunRequest:
     if len({sid for sid, _ in holdings}) != len(holdings):
         raise bad("duplicate_holding", "each symbol can appear once", "h")
 
-    bench = seen.get("b", "QQQ").strip().upper() if "@" not in seen.get("b", "QQQ") else seen["b"].strip()
-    if not ID_RE.match(bench):
+    bench = seen.get("b", "QQQ").strip()
+    bench = bench.upper() if "@" not in bench and bench.isascii() else bench
+    if not ID_RE.fullmatch(bench):
         raise bad("invalid_symbol", "b is not a valid symbol", "b")
     fill = seen.get("fill", "open")
     if fill not in ("open", "close"):
@@ -166,6 +168,8 @@ class SimService:
         self.s, self.cat, self.store, self.version = settings, catalog, store, data_version
         self._cache: OrderedDict[tuple, dict] = OrderedDict()
         self._cache_lock = Lock()
+        self.slots = BoundedSemaphore(settings.max_concurrent_runs)  # runs computing at once
+        self.global_limiter = RateLimiter(settings.global_run_burst, settings.global_run_per_min)  # runs started, all visitors
 
     # id resolution: "AAPL" is fine if the ticker only ever had one life, or only one life overlaps the period.
     def resolve(self, raw: str, field: str, d0: date, d1: date) -> Security:
@@ -199,9 +203,13 @@ class SimService:
                       f"{sec.symbol} only starts trading on {sec.first_trade}, after this period ends", field,
                       symbol=sec.symbol, first_trade=sec.first_trade.isoformat())
 
-    def run(self, req: RunRequest) -> dict:
-        t0 = time.monotonic()
+    def run(self, req: RunRequest, t0: float | None = None) -> dict:
+        t0 = time.monotonic() if t0 is None else t0  # the clock starts when the request arrived, queueing included
         deadline = t0 + self.s.compute_timeout_s
+        strat_cls = get_strategy(req.strategy)
+        if req.fill == "close" and not strat_cls.allows_close_fill:
+            raise bad("fill_not_allowed", f"{strat_cls.label} reacts to prices, so it must fill at the next open "
+                      "(filling at the close that produced the signal would be look-ahead)", "fill")
         d0, d1, i0, i1 = resolve_range(self.cat, req.start, req.end, req.period)
 
         picked: list[tuple[Security, float]] = []
@@ -220,12 +228,31 @@ class SimService:
 
         key = (self.version, tuple(sorted((s.id, w) for s, w in picked)), d0, d1, bench.id, req.amount, req.strategy,
                req.strategy_params, req.fee_bps, req.slippage_bps, req.fill)
+        params = self._params(req, d0, d1, picked, bench)
         with self._cache_lock:
             hit = self._cache.get(key)
             if hit is not None:
                 self._cache.move_to_end(key)
-                return hit
+                return {**hit, "params": params}  # same numbers, but echo what *this* request asked for
 
+        wait = self.global_limiter.check("all")  # whole-site cap on fresh computations
+        if wait:
+            raise ApiError(503, "busy", "The simulator is busy. Try again in a few seconds.", headers={"Retry-After": str(wait)},
+                           extra={"retry_after": wait})
+        if not self.slots.acquire(timeout=self.s.busy_wait_s):
+            raise ApiError(503, "busy", "The simulator is busy. Try again in a few seconds.", headers={"Retry-After": "5"},
+                           extra={"retry_after": 5})
+        try:
+            out = self._compute(req, d0, d1, i0, i1, picked, bench, params, deadline, t0)
+        finally:
+            self.slots.release()
+        with self._cache_lock:
+            self._cache[key] = out
+            while len(self._cache) > self.s.result_cache_size:
+                self._cache.popitem(last=False)
+        return out
+
+    def _compute(self, req, d0, d1, i0, i1, picked, bench, params, deadline, t0) -> dict:
         total_w = sum(w for _, w in picked)
         weights = {s.id: w / total_w for s, w in picked}
         try:
@@ -248,25 +275,22 @@ class SimService:
             ref = run_backtest(MarketData(sessions, {bench.id: data[bench.id]}), bench_strategy, cfg, deadline)
         except BacktestAborted:
             raise ApiError(504, "timeout", "That run took too long. Try fewer holdings or a shorter period.") from None
-
-        # real (unadjusted) prices for display: first and last bar of each holding inside the window
-        queries = []
-        for s, _ in picked:
-            dates = sorted(data[s.id].bars)
-            if dates:
-                queries += [(s.symbol, dates[0]), (s.symbol, dates[-1])]
-        raw = self.store.raw_closes(queries)
-
-        out = self._shape(req, d0, d1, picked, bench, main, ref, data, raw)
+        except ValueError:  # the engine refused the prices (non-finite or not positive)
+            raise bad("bad_data", "The price data for this run is unusable.", "h") from None
+        out = self._shape(req, d0, d1, picked, bench, main, ref, params)
         out["meta"]["elapsed_ms"] = round((time.monotonic() - t0) * 1000)
-        with self._cache_lock:
-            self._cache[key] = out
-            while len(self._cache) > self.s.result_cache_size:
-                self._cache.popitem(last=False)
         return out
 
+    def _params(self, req, d0, d1, picked, bench) -> dict:
+        iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        return {
+            "holdings": [{"id": s.id, "symbol": s.symbol, "weight": w} for s, w in picked],
+            "from": iso(d0), "to": iso(d1), "period": req.period if req.start is None else None, "amount": req.amount,
+            "strategy": {"key": req.strategy, "params": dict(req.strategy_params)},
+            "benchmark": bench.id, "fee_bps": req.fee_bps, "slippage_bps": req.slippage_bps, "fill": req.fill}
+
     # -- output ----------------------------------------------------------------------------------------------------
-    def _shape(self, req, d0, d1, picked, bench, main: BacktestResult, ref: BacktestResult, data, raw) -> dict:
+    def _shape(self, req, d0, d1, picked, bench, main: BacktestResult, ref: BacktestResult, params: dict) -> dict:
         iso = lambda d: d.isoformat() if d else None  # noqa: E731
         sec_by_id = {s.id: s for s, _ in picked}
 
@@ -292,7 +316,6 @@ class SimService:
         holdings = []
         for h in main.holdings:
             sec = sec_by_id[h.security_id]
-            bars = sorted(data[h.security_id].bars)
             holdings.append({
                 "id": h.security_id, "symbol": h.symbol, "name": h.name, "weight": round(h.weight * 100, 4),
                 "end_value": round(h.end_value, 2), "pnl": round(h.pnl, 2), "return": _f(h.ret),
@@ -300,16 +323,10 @@ class SimService:
                 "delisted": h.delisted, "last_trade": iso(sec.last_trade) if h.delisted else None,
                 "delist_date": iso(sec.delist_date) if h.delisted else None,
                 "first_trade": iso(sec.first_trade), "starts_later": sec.first_trade > d0,
-                "raw_start_price": raw.get((sec.symbol, bars[0])) if bars else None,
-                "raw_end_price": raw.get((sec.symbol, bars[-1])) if bars else None,
             })
         bench_sec = {bench.id: bench}
         return {
-            "params": {
-                "holdings": [{"id": s.id, "symbol": s.symbol, "weight": w} for s, w in picked],
-                "from": iso(d0), "to": iso(d1), "period": req.period, "amount": req.amount,
-                "strategy": {"key": req.strategy, "params": dict(req.strategy_params)},
-                "benchmark": bench.id, "fee_bps": req.fee_bps, "slippage_bps": req.slippage_bps, "fill": req.fill},
+            "params": params,
             "range": {"from": iso(d0), "to": iso(d1), "sessions": len(main.dates)},
             "series": {"dates": [iso(d) for d in main.dates], "portfolio": [round(x, 2) for x in main.equity],
                        "benchmark": [round(x, 2) for x in ref.equity],

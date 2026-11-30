@@ -16,7 +16,7 @@ from . import service as svc
 from .catalog import load_catalog
 from .config import Settings
 from .errors import ApiError, bad
-from .ratelimit import RateLimiter, client_ip
+from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
 from .store import BarStore
 
@@ -33,21 +33,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cat, version = load_catalog(cfg.data_dir, cfg.cache_dir, cfg.duckdb_memory_limit)
         state["service"] = svc.SimService(cfg, cat, BarStore(cfg), version)
         state["search"] = SearchIndex(cat)
-        state["slots"] = threading.BoundedSemaphore(cfg.max_concurrent_runs)
+        state["slots"] = state["service"].slots
         log.info("catalogue ready: %d securities, %s..%s, %.1fs", len(cat.securities), cat.first_session,
                  cat.last_session, time.monotonic() - t)
         yield
         state["service"].store.close()
 
-    app = FastAPI(title="MICH Sim API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="MICH Sim API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.runtime = state
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
     run_limiter = RateLimiter(cfg.run_rate_burst, cfg.run_rate_per_min)
     light_limiter = RateLimiter(cfg.light_rate_burst, cfg.light_rate_per_min)
+    in_flight = InFlight(1)
+
+    def who(request: Request) -> str:
+        return client_ip(request.headers, request.client.host if request.client else None)
 
     def limit(request: Request, limiter: RateLimiter) -> None:
-        wait = limiter.check(client_ip(request.headers, request.client.host if request.client else None))
+        wait = limiter.check(who(request))
         if wait:
+            log.warning("rate limited %s %s", who(request), request.url.path)
             raise ApiError(429, "rate_limited", "Too many requests. Wait a moment and try again.",
                            headers={"Retry-After": str(wait)}, extra={"retry_after": wait})
 
@@ -83,6 +88,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         log.exception("unhandled error")
         return JSONResponse(ApiError(500, "internal_error", "Something went wrong on our side.").body(), status_code=500)
 
+    def _single(request: Request) -> dict[str, str]:
+        """Query parameters as a dict; a repeated name is an error (one meaning per request, whoever parses it)."""
+        out: dict[str, str] = {}
+        for k, v in request.query_params.multi_items():
+            if k in out:
+                raise bad("duplicate_parameter", f"'{k}' given more than once", k)
+            out[k] = v
+        return out
+
     # -- routes ----------------------------------------------------------------------------------------------------
     @app.get("/healthz")
     def healthz():
@@ -108,7 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/range")
     def range_(request: Request):
         limit(request, light_limiter)
-        q = request.query_params
+        q = _single(request)
         extra = set(q) - {"from", "to", "p"}
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
@@ -119,7 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/symbols")
     def symbols(request: Request):
         limit(request, light_limiter)
-        q = request.query_params
+        q = _single(request)
         extra = set(q) - {"q", "limit"}
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
@@ -144,7 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def securities(request: Request):
         """Look up what the app already knows by id (used to restore a shared link). At most 50 ids."""
         limit(request, light_limiter)
-        q = request.query_params
+        q = _single(request)
         extra = set(q) - {"ids"}
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
@@ -167,15 +181,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/backtest")
     def backtest(request: Request):
+        t0 = time.monotonic()
         limit(request, run_limiter)
         req = svc.parse_run(request.query_params.multi_items(), cfg)
-        slots: threading.BoundedSemaphore = state["slots"]
-        if not slots.acquire(timeout=cfg.busy_wait_s):
-            raise ApiError(503, "busy", "The simulator is busy. Try again in a few seconds.", headers={"Retry-After": "5"})
+        me = who(request)
+        if not in_flight.enter(me):  # one computing run per visitor
+            raise ApiError(429, "rate_limited", "Your previous run is still going. Wait for it to finish.",
+                           headers={"Retry-After": "2"}, extra={"retry_after": 2})
         try:
-            body = state["service"].run(req)
+            body = state["service"].run(req, t0)
         finally:
-            slots.release()
+            in_flight.leave(me)
         return JSONResponse(body, headers={"Cache-Control": "public, max-age=300"})
 
     return app

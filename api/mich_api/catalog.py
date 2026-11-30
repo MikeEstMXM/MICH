@@ -137,7 +137,7 @@ def _build_lives(con: duckdb.DuckDBPyConnection, data_dir: Path) -> tuple[list[d
         rows = con.execute("""
             select l.symbol, l.life, l.first_trade, l.last_trade,
                    l.last_idx - l.first_idx + 1 - count(b.date) missing,
-                   coalesce(min(least(b.ao, b.ah, b.al, b.ac)), 0) <= 0 bad
+                   not (coalesce(min(least(b.ao, b.ah, b.al, b.ac)), 0) > 0) bad
             from lives l join b on b.symbol = l.symbol and b.date between l.first_trade and l.last_trade
             group by l.symbol, l.life, l.first_trade, l.last_trade, l.first_idx, l.last_idx
             order by l.symbol, l.life""").fetchall()

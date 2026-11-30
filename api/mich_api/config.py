@@ -20,6 +20,8 @@ class Settings:
     max_concurrent_runs: int = _int("MICH_MAX_CONCURRENT_RUNS", 3)
     run_rate_burst: int = _int("MICH_RUN_RATE_BURST", 10)  # runs an IP can fire at once ...
     run_rate_per_min: int = _int("MICH_RUN_RATE_PER_MIN", 20)  # ... then sustain per minute
+    global_run_burst: int = _int("MICH_GLOBAL_RUN_BURST", 30)  # runs the whole site will start at once ...
+    global_run_per_min: int = _int("MICH_GLOBAL_RUN_PER_MIN", 240)  # ... and per minute, whoever asks
     light_rate_burst: int = _int("MICH_LIGHT_RATE_BURST", 60)
     light_rate_per_min: int = _int("MICH_LIGHT_RATE_PER_MIN", 240)
     duckdb_threads: int = _int("MICH_DUCKDB_THREADS", 4)

@@ -27,3 +27,11 @@ data/
 histdata/universe/.venv/
 histdata/bars/.venv/
 histdata/report/.venv/
+
+# archived dashboard build artefacts
+archive/dashboard/api/.venv/
+archive/dashboard/api/dev.db
+archive/dashboard/web/node_modules/
+archive/dashboard/web/.next/
+archive/dashboard/web/out/
+archive/dashboard/web/next-env.d.ts

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-GB" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf5ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0830" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MICH Sim">
+<title>MICH Sim — mock</title>
+<link rel="stylesheet" href="ds/styles.css">
+<link rel="stylesheet" href="sim.css">
+</head>
+<body data-view="builder">
+<header class="topbar">
+  <a class="brand phone-only-builder" href="#"><img src="ds/assets/dusk-logo.svg" alt=""><span>MICH Sim</span></a>
+  <button class="text-btn phone-only-results" data-back style="margin-left:calc(var(--space-2) * -1)"><span class="i"></span>Edit</button>
+  <span class="nav-title phone-only-results">Results</span>
+  <span class="spacer"></span>
+  <button class="icon-btn share-btn" data-share aria-label="Share this run"><span class="i"></span></button>
+  <button class="icon-btn" id="theme" aria-label="Switch theme"></button>
+</header>
+<div class="app">
+  <main class="view builder" id="builder" aria-label="Build a simulation"></main>
+  <section class="view results" id="results" aria-label="Results" aria-live="polite"></section>
+</div>
+<div id="sheet"></div>
+<script src="icons.js"></script>
+<script src="data.js"></script>
+<script>
+  document.querySelector('[data-back] .i').innerHTML = ICONS['nav-arrow-left'];
+  document.querySelector('[data-share] .i').innerHTML = ICONS['share-ios'];
+</script>
+<script src="app.js"></script>
+</body>
+</html>

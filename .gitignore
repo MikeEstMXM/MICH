@@ -27,6 +27,7 @@ data/
 histdata/universe/.venv/
 histdata/bars/.venv/
 histdata/report/.venv/
+histdata/sp500/.venv/
 
 # archived dashboard build artefacts
 archive/dashboard/api/.venv/

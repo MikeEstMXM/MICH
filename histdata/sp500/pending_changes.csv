@@ -1,0 +1,2 @@
+index_id,effective_date,remove_ticker,add_ticker,add_company_name,add_bars_symbol,announced,source_note
+sp500,2026-12-02,AES,SN,SharkNinja Inc.,SN,2026-11-23,"S&P DJI release 2026-11-23: SharkNinja (NYSE: SN) replaces AES Corp. effective prior to the open on Wednesday 2 December 2026"

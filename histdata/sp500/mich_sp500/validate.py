@@ -36,4 +36,26 @@ def check(out: Path | None = None, nasdaq: Path | None = None) -> list[str]:
         problems.append(f"daily table does not match spans + bars ({len(daily)} rows, expected {len(want)})")
     if spans["from_date"].isna().any() or (spans["to_date"].notna() & (spans["to_date"] < spans["from_date"])).any():
         problems.append("a span ends before it starts")
+    problems += suspect_bars(daily, nasdaq)
     return problems
+
+
+def suspect_bars(daily: pd.DataFrame, nasdaq: Path) -> list[str]:
+    """A mapped symbol whose bars look like a different security: more than 5% zero-volume (carried-forward) days inside
+    its tagged days, or a median close under $3 (the PARA mistake). A real member can trip this; then check it and add a
+    ``map_overrides.csv`` row, or accept it here on purpose."""
+    import duckdb
+
+    pat = f"{nasdaq}/bars/adjustment=raw/letter=*/*.parquet"
+    con = duckdb.connect()
+    if "volume" not in {r[0] for r in con.execute(f"describe select * from read_parquet('{pat}')").fetchall()}:
+        return []  # (tiny test worlds have no volume)
+    con.register("d", daily[["symbol", "date", "spell_id"]])
+    rows = con.execute(f"""select d.spell_id, d.symbol, count(*) n, avg((b.volume = 0)::int) z, median(b.close) m
+                           from d join read_parquet('{pat}') b on b.symbol = d.symbol and b.date = d.date
+                           group by 1, 2 having avg((b.volume = 0)::int) > 0.05 or median(b.close) < 3 order by 1, 2""").fetchall()
+    return [f"{sp} {sym}: {n} tagged days, {z:.0%} zero-volume, median close {m:.2f}: do the bars belong to this company?"
+            for sp, sym, n, z, m in rows if sym not in ACCEPTED_THIN]
+
+
+ACCEPTED_THIN: set[str] = set()  # symbols checked by hand and left as they are

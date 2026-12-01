@@ -1,0 +1,3 @@
+spell_id,action,symbol,from_date,to_date,reason
+SP0127,drop,PARA,2016-01-04,2025-08-06,"Bars under PARA are not this company: $0.07-11 prices, 34% zero-volume carry-forward bars (a different, reused ticker). Researcher findings.md lists it as 'same-company, not price-verified'."
+SP0127,add,VIAC,2019-12-05,2022-02-16,"ViacomCBS class B: the real series (555 sessions, $11-100, all with volume). CBS (before 2019-12-05) has no bars; PARA class B bars after 2022-02-16 are the wrong security too, so those days stay as-of only."

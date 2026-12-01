@@ -49,11 +49,12 @@ Built by `histdata/sp500` (`cd histdata/sp500 && uv run python -m mich_sp500 bui
   which we hold no bars; the API ignores them.
 - `index_membership_daily.parquet`: the tag. One row per (symbol, date) that is a member and has a raw bar. Join on (symbol, date).
 - Member on `added_date` through the day before `removed_date`. 722 spells, 502-507 members on every session 2016-01-04..2026-11-27.
-  96.20% of member-days (1,329,750 of 1,382,206) have a bar: 91.9% in 2016, 99.6% in 2026. 78 spells lack some bars, 51 all (AVB, CTRA,
+  96.07% of member-days (1,327,893 of 1,382,206) have a bar: 91.8% in 2016, 99.6% in 2026. 78 spells lack some bars, 51 all (AVB, CTRA,
   K, IPG, HES, DFS, MRO, CMA, PXD ...): gap-filling is an owner decision, not done.
 - **Never join on the as-of ticker.** Bars are not stitched across renames or reused tickers (IR before 2020-03-03 is Gardner Denver,
   Ingersoll-Rand plc sits under TT; KORS has no bars, CPRI holds its history). The tag follows the researcher's symbol map. IR's bars are one
-  continuous series, so IR is tagged from 2020-03-03 only.
+  continuous series, so IR is tagged from 2020-03-03 only. Corrections to the map live in `histdata/sp500/map_overrides.csv` (PARA's
+  bars are not Paramount: that spell is tagged on VIAC 2019-12..2022-02 and untagged otherwise); `validate` flags penny / zero-volume mappings.
 - Membership dates come from Wikipedia + fja05680 (community sources), 4 events checked against S&P releases: confidence moderate.
 - Pending announced changes are data (`histdata/sp500/pending_changes.csv`), applied when the build date reaches the effective date.
   SN replaces AES from 2026-12-02: the first build (2026-12-01) did not apply it; **rebuild on or after 2026-12-02 and restart the API**.

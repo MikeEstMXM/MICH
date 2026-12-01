@@ -11,12 +11,15 @@ from mich_sp500.validate import check
 from .conftest import S, seg, spell, write_bars
 
 
-def run_build(w, as_of=date(2024, 1, 17), pending=None, tmp=None):
+def run_build(w, as_of=date(2024, 1, 17), pending=None, tmp=None, overrides=None):
     pf = tmp / "pending.csv" if tmp else None
     if pf is not None:
         (pending if pending is not None else pd.DataFrame(columns=["index_id", "effective_date", "remove_ticker", "add_ticker",
                                                                "add_company_name", "add_bars_symbol"])).to_csv(pf, index=False)
-    return B.build(as_of=as_of, out=w["out"], nasdaq=w["nasdaq"], source=w["source"], pending_file=pf)
+    of = w["out"].parent / "overrides.csv"  # absent unless a test writes one: the real overrides must not leak in
+    if overrides is not None:
+        overrides.to_csv(of, index=False)
+    return B.build(as_of=as_of, out=w["out"], nasdaq=w["nasdaq"], source=w["source"], pending_file=pf, overrides_file=of)
 
 
 def tables(w):
@@ -147,3 +150,31 @@ def test_pending_change_already_in_the_source_is_not_doubled(world, tmp_path):
     members.loc[members.ticker_current == "AAA", "removed_date"] = pd.Timestamp("2024-01-12")
     m2, _, p = B.apply_pending(members, world["bars_map"], PENDING, date(2024, 1, 20))
     assert p.applied == [] and "already" in p.skipped[0]["note"] and len(m2) == len(members)
+
+
+def ov(action, symbol, f, t, spell_id="SP0001"):
+    return pd.DataFrame([dict(spell_id=spell_id, action=action, symbol=symbol, from_date=f.isoformat(), to_date=t.isoformat(), reason="test")])
+
+
+def test_override_drop_turns_a_mapped_stretch_into_an_asof_span_and_add_remaps_it(world, tmp_path):
+    # AAA's bars are declared the wrong security for S[2]..S[5]; ZZZ's early bars (S[0..1]) stand in for S[0]..S[1]
+    drop = ov("drop", "AAA", S[2], S[5])
+    run_build(world, tmp=tmp_path, overrides=drop)
+    spans, daily = tables(world)
+    assert days(daily, "AAA") == S[:2] + S[6:]
+    gap = spans[(spans.spell_id == "SP0001") & (spans.symbol_basis == "asof")]
+    assert [(r.from_date, r.to_date) for r in gap.itertuples()] == [(S[2], S[5])]
+    both = pd.concat([ov("drop", "AAA", S[0], S[1]), ov("add", "ZZZ", S[0], S[1])], ignore_index=True)
+    run_build(world, tmp=tmp_path, overrides=both)
+    _, daily = tables(world)
+    assert days(daily, "ZZZ")[:2] == S[:2] and not set(days(daily, "AAA")) & set(S[:2])
+
+
+def test_override_that_matches_nothing_is_an_error(world, tmp_path):
+    with pytest.raises(ValueError, match="matches no map row"):
+        run_build(world, tmp=tmp_path, overrides=ov("drop", "NOPE", S[0], S[1]))
+
+
+def test_build_records_the_overrides_it_applied(world, tmp_path):
+    info = run_build(world, tmp=tmp_path, overrides=ov("drop", "AAA", S[2], S[5]))
+    assert info["map_overrides_applied"][0]["symbol"] == "AAA"

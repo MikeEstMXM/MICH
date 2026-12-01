@@ -91,6 +91,40 @@ def apply_pending(members: pd.DataFrame, bars_map: pd.DataFrame, pending: pd.Dat
     return members, bars_map, out
 
 
+# -- map overrides -------------------------------------------------------------------------------------------------
+
+OVERRIDE_COLS = ["spell_id", "action", "symbol", "from_date", "to_date", "reason"]
+
+
+def apply_overrides(bars_map: pd.DataFrame, overrides: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    """Corrections to the researcher's symbol map that were checked against the bars (``map_overrides.csv``).
+
+    ``drop``: remove the stretch from_date..to_date of (spell, symbol) from the map (a segment that only partly overlaps
+    is cut, the rest stays). ``add``: map the stretch to a symbol. Days left without a bars symbol become ``asof`` spans.
+    An override that matches nothing is an error: it means the source changed and the override must be re-checked."""
+    bars_map, applied = bars_map.copy(), []
+    for o in overrides.itertuples(index=False):
+        f, t = pd.Timestamp(o.from_date), pd.Timestamp(o.to_date)
+        if o.action == "add":
+            bars_map = pd.concat([bars_map, pd.DataFrame([{"spell_id": o.spell_id, "ticker_current": o.symbol, "symbol": o.symbol,
+                                                           "from_date": f, "to_date": t, "days": 0}])], ignore_index=True)
+        elif o.action == "drop":
+            hit = (bars_map["spell_id"] == o.spell_id) & (bars_map["symbol"] == o.symbol) & (bars_map["from_date"] <= t) & (bars_map["to_date"] >= f)
+            if not hit.any():
+                raise ValueError(f"override matches no map row (source changed? re-check it): {o}")
+            keep = []
+            for r in bars_map[hit].to_dict("records"):
+                if r["from_date"] < f:
+                    keep.append({**r, "to_date": f - ONE})
+                if r["to_date"] > t:
+                    keep.append({**r, "from_date": t + ONE})
+            bars_map = pd.concat([bars_map[~hit], pd.DataFrame(keep, columns=bars_map.columns)], ignore_index=True)
+        else:
+            raise ValueError(f"unknown override action {o.action!r}")
+        applied.append({"spell_id": o.spell_id, "action": o.action, "symbol": o.symbol, "from": str(o.from_date), "to": str(o.to_date)})
+    return bars_map, applied
+
+
 # -- spans ---------------------------------------------------------------------------------------------------------
 
 def make_spans(members: pd.DataFrame, bars_map: pd.DataFrame, sessions: list[date], index_id: str = config.INDEX_ID) -> pd.DataFrame:
@@ -212,7 +246,7 @@ def match_bars(cand: pd.DataFrame, nasdaq: Path) -> pd.DataFrame:
 
 
 def build(as_of: date | None = None, out: Path | None = None, nasdaq: Path | None = None, source: Path | None = None,
-          pending_file: Path | None = None) -> dict:
+          pending_file: Path | None = None, overrides_file: Path | None = None) -> dict:
     as_of = as_of or date.today()
     out, nasdaq, source = out or config.out_dir(), nasdaq or config.nasdaq_dir(), source or config.source_dir()
     members = pd.read_parquet(source / "membership.parquet")
@@ -221,6 +255,9 @@ def build(as_of: date | None = None, out: Path | None = None, nasdaq: Path | Non
     pending = pd.read_csv(pend_path, dtype=str) if pend_path.exists() else pd.DataFrame(
         columns=["index_id", "effective_date", "remove_ticker", "add_ticker", "add_company_name", "add_bars_symbol"])
     members, bars_map, pend = apply_pending(members, bars_map, pending, as_of)
+    ov_path = overrides_file or config.OVERRIDES_FILE
+    overrides = pd.read_csv(ov_path, dtype=str) if ov_path.exists() else pd.DataFrame(columns=OVERRIDE_COLS)
+    bars_map, ov_applied = apply_overrides(bars_map, overrides)
 
     sessions, last_bar = bars_window(nasdaq)
     spans = make_spans(members, bars_map, sessions)
@@ -243,12 +280,12 @@ def build(as_of: date | None = None, out: Path | None = None, nasdaq: Path | Non
     info = {
         "built_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "as_of": as_of.isoformat(), "index_id": config.INDEX_ID,
         "bars_first_session": sessions[0].isoformat(), "bars_last_session": last_bar.isoformat(),
-        "inputs": {p.name: sha256(p) for p in (source / "membership.parquet", source / "membership_bars_symbol_map.parquet", pend_path) if p.exists()},
+        "inputs": {p.name: sha256(p) for p in (source / "membership.parquet", source / "membership_bars_symbol_map.parquet", pend_path, ov_path) if p.exists()},
         "spells": len(members), "spans": len(spans), "spans_asof_only": len(sp_asof), "daily_rows": len(daily),
         "member_days": member_days, "member_days_with_bar": len(daily), "coverage_pct": round(100 * len(daily) / member_days, 2),
         "members_per_session": {"min": int(per_day.min()), "max": int(per_day.max()), "mean": round(float(per_day.mean()), 2)},
         "by_year": by_year,
-        "pending_applied": pend.applied, "pending_not_applied": pend.waiting, "pending_skipped": pend.skipped,
+        "map_overrides_applied": ov_applied, "pending_applied": pend.applied, "pending_not_applied": pend.waiting, "pending_skipped": pend.skipped,
     }
     (out / config.BUILD_FILE).write_text(json.dumps(info, indent=2) + "\n")
     return info

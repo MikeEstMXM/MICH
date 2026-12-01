@@ -30,3 +30,6 @@ def source_dir() -> Path:
 def nasdaq_dir() -> Path:
     """The bars data folder (MICH_DATA_DIR), read only."""
     return Path(os.environ.get("MICH_DATA_DIR", Path.home() / "data" / "mich" / "nasdaq"))
+
+
+OVERRIDES_FILE = Path(__file__).resolve().parent.parent / "map_overrides.csv"

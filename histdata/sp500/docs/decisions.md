@@ -31,8 +31,19 @@ Guard: if the replaced company is no longer a current member in the source (the 
 skipped rather than doubled. SN's CIK is left empty (not verified). The bars for SN include an older company that used the
 ticker (Sanchez Energy); the API clips membership to the current SN's trading life, so it is not tagged for that.
 
-## Verified at the first build
-1,382,206 member-days, 1,329,750 with a bar (96.20%): the researcher's numbers, reproduced exactly, by year as well.
+## Symbol-map overrides (`map_overrides.csv`)
+The researcher's map is trusted except where the bars prove it wrong. One case so far: spell SP0127 (CBS -> ViacomCBS -> Paramount ->
+Skydance) was mapped to `PARA` for 2016-01-04..2025-08-06, but those bars are a different security (prices $0.07-11, 34% zero-volume
+carry-forward days; the researcher had marked it 'same-company, not price-verified'). Found by the fresh-subagent review, confirmed on the
+bars. The override drops that stretch (those days become `asof` spans) and maps 2019-12-05..2022-02-16 to `VIAC`, the real ViacomCBS series
+(555 sessions, $11-100, all traded). CBS has no bars; `PARA` after 2022-02-16 is the wrong security too, so those days stay untagged.
+An override that matches no map row fails the build (the source changed: re-check it). `validate` also flags any tagged symbol with over
+5% zero-volume days or a median close under $3; after the override nothing trips it. Not checked: price-level identity of the other
+mapped symbols beyond that heuristic, and the class A shares (VIACA/PARAA) which the source has no separate spell for.
+
+## Verified at the build (2026-12-01, with the PARA override)
+1,382,206 member-days, 1,327,893 with a bar (96.07%; the researcher's 1,329,750 included 1,857 days on the wrong PARA bars).
+Members per session 502 to 507 (the owner's range was 500 to 507). 757 spans (80 `asof`).
 Members per session 502 to 507 (the owner's range was 500 to 507).
 
 ## Not done

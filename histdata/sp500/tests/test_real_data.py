@@ -91,3 +91,12 @@ def test_bars_coverage_is_in_the_expected_band():
     info = pd.read_json(OUT / config.BUILD_FILE, typ="series")
     assert 95.0 <= info["coverage_pct"] <= 100.0  # 96.2% at the first build (companies with no bars account for the gap)
     assert info["member_days_with_bar"] == len(pd.read_parquet(OUT / config.DAILY_FILE, columns=["symbol"]))
+
+
+def test_paramount_lineage_is_not_tagged_on_the_wrong_PARA_bars(daily, spans):
+    """SP0127's mapped PARA bars are a different (penny, mostly zero-volume) security; VIAC holds the real series."""
+    assert not (daily.symbol == "PARA").any()
+    assert member(daily, "VIAC", "2020-06-01") and not member(daily, "VIAC", "2019-12-04")
+    assert member(daily, "SKYD", "2026-11-27")
+    gap = spans[(spans.spell_id == "SP0127") & (spans.symbol_basis == "asof")]
+    assert len(gap) == 2  # before VIAC's first bar, and 2022-02-17..2025-08-06

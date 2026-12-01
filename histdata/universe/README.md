@@ -30,6 +30,7 @@ Extras: `terminal_delisting` (False for symbol changes, exchange transfers and "
 ```bash
 cd histdata/universe
 uv sync
+uv run python -m mich_universe refresh          # DAILY: today's public files + new Form 25s, then rebuild (~2.5 min, no Wayback); see refresh.py
 uv run python -m mich_universe fetch-wayback    # ~210 Wayback snapshots of the symbol directory (slow: 1.2 s/request)
 uv run python -m mich_universe fetch-current    # today's files, nasdaq.com screener, status updates 2024+
 uv run python -m mich_universe fetch-form25     # EDGAR form index 2001+ and ~9k Form 25 filings (8 req/s)

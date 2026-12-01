@@ -1,4 +1,4 @@
-"""python -m mich_universe <fetch-wayback|fetch-current|fetch-form25|fetch-extra|build|report|spotcheck|sources|validate>"""
+"""python -m mich_universe <refresh|fetch-wayback|fetch-current|fetch-form25|fetch-extra|build|report|spotcheck|sources|validate>"""
 from __future__ import annotations
 
 import sys
@@ -7,6 +7,10 @@ import sys
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     cmd = argv[0] if argv else "help"
+    if cmd == "refresh":  # the daily, incremental update (see refresh.py)
+        from . import refresh
+        rf = argv[argv.index("--result-file") + 1] if "--result-file" in argv else None
+        return refresh.main(rf)
     if cmd == "fetch-wayback":
         from . import fetch; fetch.fetch_wayback()
     elif cmd == "fetch-current":

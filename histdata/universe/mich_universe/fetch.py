@@ -39,8 +39,8 @@ def fetch_current() -> None:
         nc.fetch_status_day(d)
 
 
-def fetch_form25() -> None:
-    rows = ei.all_rows()
+def fetch_form25(refresh_current: bool = False) -> None:
+    rows = ei.all_rows(refresh_current=refresh_current)
     seen = {}
     for r in rows:
         if r["date_filed"] < "2006-07-01":

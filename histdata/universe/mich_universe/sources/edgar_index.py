@@ -20,10 +20,10 @@ def _keep(r) -> str:
     return "\n".join(kept)
 
 
-def fetch_quarter(year: int, qtr: int) -> dict:
+def fetch_quarter(year: int, qtr: int, refresh: bool = False) -> dict:
     url = f"https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{qtr}/form.gz"
     return cache.fetch(
-        SOURCE, f"form_{year}_Q{qtr}", url, interval=config.SEC_MIN_INTERVAL, postprocess=_keep, timeout=180
+        SOURCE, f"form_{year}_Q{qtr}", url, interval=config.SEC_MIN_INTERVAL, postprocess=_keep, timeout=180, refresh=refresh
     )
 
 
@@ -61,10 +61,18 @@ def quarters(first_year: int = config.FIRST_YEAR):
             yield y, q
 
 
-def all_rows(first_year: int = config.FIRST_YEAR, fetch: bool = True) -> list[dict]:
+def current_quarter(today: date | None = None) -> tuple[int, int]:
+    today = today or date.today()
+    return today.year, (today.month - 1) // 3 + 1
+
+
+def all_rows(first_year: int = config.FIRST_YEAR, fetch: bool = True, refresh_current: bool = False) -> list[dict]:
+    """Form 25 rows of every quarter. `refresh_current` re-downloads the running quarter (the index grows daily; older
+    quarters are final and come from the cache)."""
     rows: list[dict] = []
+    now = current_quarter()
     for y, q in quarters(first_year):
-        e = fetch_quarter(y, q) if fetch else cache.read_cache(SOURCE, f"form_{y}_Q{q}")
+        e = fetch_quarter(y, q, refresh=refresh_current and (y, q) == now) if fetch else cache.read_cache(SOURCE, f"form_{y}_Q{q}")
         if not e or e["status"] != 200:
             print(f"WARN no index for {y} Q{q}: {e and e['status']}")
             continue

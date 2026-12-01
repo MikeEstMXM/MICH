@@ -1,0 +1,26 @@
+# CLAUDE.md changes waiting for approval (root CLAUDE.md is a protected file: the write was blocked)
+
+Apply by hand or approve a write.
+
+## 1. Replace (section "Index membership", last bullet's second sentence)
+
+Old:
+> SN replaces AES from 2026-12-02: the first build (2026-12-01) did not apply it; **rebuild on or after 2026-12-02 and restart the API**.
+
+New:
+> SN replaces AES from 2026-12-02: the daily update applies it on its own on the first run of that New York date; restart the API after.
+> A new index change = one row in that CSV (README of `histdata/sp500`); the daily run warns when Wikipedia's list differs from ours.
+
+## 2. Add a section after "Index membership"
+
+```
+## Daily data update
+
+`cd histdata/daily && uv run --frozen python -m mich_daily` (cron: 07:00 UTC every day; ~2.5 min on a quiet day, ~7 min with a new session).
+It runs universe refresh, bars update (raw master + `all` kept in step), S&P 500 membership rebuild, and writes
+`~/data/mich/status/daily_update.json` (state ok|warn|failed, last_date, rows_added, warnings) plus one log line; exit 1 = real failure.
+Idempotent: a re-run changes no file. Bars therefore move past 2026-11-27 (numbers above are as of the first build); the API must be
+restarted to see new data. Details: `histdata/daily/README.md`, `histdata/bars/README.md` ("Daily update").
+Traps: Alpaca re-adjusts `all` for every new dividend/split, so the update re-pulls full `all` history for symbols with a new action or a
+moved overlap-day close; never take "today" from the calendar; `raw` rows are never overwritten.
+```

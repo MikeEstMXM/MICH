@@ -108,5 +108,5 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 
-There are no secrets. Data is refreshed by hand (re-run the `histdata/` tools); the API picks up new files at the
+There are no secrets. Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the
 next restart because the catalogue cache is keyed on the data files.

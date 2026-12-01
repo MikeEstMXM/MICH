@@ -26,11 +26,11 @@ def load_universe() -> pd.DataFrame:
     return pd.read_parquet(config.data_dir() / "universe" / "universe.parquet")
 
 
-def fetch_assets(cl: AlpacaClient) -> pd.DataFrame:
+def fetch_assets(cl: AlpacaClient, refresh: bool = False) -> pd.DataFrame:
     """Alpaca /v2/assets (active + inactive, us_equity). Same params as the probe, so normally a cache hit."""
     frames = []
     for st in ("active", "inactive"):
-        rows = cl.get_ok("/v2/assets", {"status": st, "asset_class": "us_equity"}, api="trading", source="alpaca_probe").body
+        rows = cl.get_ok("/v2/assets", {"status": st, "asset_class": "us_equity"}, api="trading", source="alpaca_probe", refresh=refresh).body
         df = pd.DataFrame(rows)[["symbol", "exchange"]]
         df["alpaca_status"] = st
         frames.append(df)

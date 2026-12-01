@@ -81,6 +81,9 @@ def symbol_summary(df: pd.DataFrame, pos: dict) -> pd.DataFrame:
 def run_validation() -> dict:
     run = load_run()
     start, end = pd.Timestamp(run["start"]).date(), pd.Timestamp(run["end"]).date()
+    from .update import load_state  # the daily update moves the data past the frozen bulk-pull window
+    if load_state().get("last_date"):
+        end = max(end, pd.Timestamp(load_state()["last_date"]).date())
     cal = pd.read_parquet(config.bars_dir() / "calendar.parquet")
     sessions_all = sorted(pd.to_datetime(cal["date"]).dt.date)
     sessions = {d for d in sessions_all if start <= d <= end}

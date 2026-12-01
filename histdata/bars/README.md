@@ -53,6 +53,37 @@ Reading the data: `pandas.read_parquet("~/data/mich/nasdaq/bars/adjustment=raw")
 Columns: symbol, date (NY session date, date32), open/high/low/close (float64), volume, trade_count (int64), vwap. **Join on (symbol, date range)**
 using the universe's `list_date`/`delist_date` and `bars/reuse_eras.parquet` for reused tickers, never on symbol alone.
 
+## Daily update (keeps raw + all current)
+
+```bash
+cd histdata/bars
+uv run python -m mich_bars update [--dry-run] [--force] [--today YYYY-MM-DD] [--result-file F]
+```
+
+Normally run through `histdata/daily` (`uv run python -m mich_daily`), which also refreshes the universe and the S&P 500 tag and
+writes the status file. What it does (`mich_bars/update.py`, reasons in `docs/decisions.md` "Daily update"):
+
+1. Refreshes the trading calendar (through the end of next year) and takes the last completed session (strictly before today in New York).
+2. Window = sessions after the **watermark** (`bars/_state/daily.json` `last_date`, never later than the data). Nothing due (weekend, holiday,
+   already done) = no bar calls at all.
+3. Extends the symbol plan (`symbol_manifest.parquet`) with symbols that are new in the universe or Alpaca's asset list, then pulls the window
+   for every `pull` symbol (≈39.4k, 200 per call, ≈2 x 200 calls for one session, ≈4 min) for `raw` and `all`, starting at the watermark
+   itself (one overlap day, used to detect revisions).
+4. Reads `/v1/corporate-actions` (35-day look-back, never cached). Symbols with a new dividend / split / stock dividend / spin-off,
+   an unexplained one-day jump, or whose stored adjusted close for the overlap day no longer matches Alpaca get their **full `all` history
+   re-pulled and replaced** (a split or dividend rewrites every older adjusted bar). Handled actions are remembered by id in `daily.json`;
+   one Alpaca has not yet applied to `all` (checked on the price step at the ex date) is retried for a few days, then warned about.
+5. Appends the new rows to `adjustment=raw` and `all` letter files (atomic temp + rename; only files whose content changes are rewritten;
+   a stored (symbol, date) is never overwritten), then writes `daily.json`.
+6. Flags (counts in the result, details in `bars/_daily/flags_<date>.csv`): `unexplained_jump` (>= 2x in a day, no split announced),
+   `revived_symbol` (dormant 5+ sessions, trades again: possible ticker reuse), `new_symbol`, `stopped_trading`, `bad_row`, `all_revised`.
+   Renames and mergers announced in the window are listed in the result `info`.
+
+Safety: all calls of the window must succeed and each session must have >= 80% of the previous session's bars, otherwise nothing is written and the
+exit code is 1 (`--force` accepts a genuinely thin day). One update at a time (file lock). A crashed run is repaired by the next one (the
+client's response cache makes the re-pull free). `symbol_summary.parquet` and the `eras` outputs are **not** refreshed daily: re-run `validate` /
+`eras` when you need them. Backfill after a long outage needs nothing special: the window is every missed session.
+
 ## Where things live
 
 * Secrets: `~/data/mich/secrets/alpaca.env` (mode 600; `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET`, `ALPACA_BASE_URL`, `ALPACA_DATA_URL`).

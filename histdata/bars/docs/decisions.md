@@ -43,3 +43,33 @@
 * **Not done:** Alpaca's data terms were not checked (flagged in PROBE.md); no incremental daily update job (refresh = re-pull with a new window, see README).
 * **Review (fresh subagent) outcome:** numbers in BULKPULL.md reproduced from the parquet (rows, symbols, duplicates, calendar, raw-vs-all, coverage, flat/bridge/missing counts). Fixed after review: journal append after a half-written line,
   compaction of stale parts (now journal-filtered for main too), `asof_changes_era` now sees same-count/different-price eras, doc mislabels. Left as documented limits: era detection by CIK, `era_ok` weakness, garbage magnitudes in `all`.
+
+## Daily update (2026-12-01)
+
+* **Raw is master and is appended; `all` is kept in step instead of dropped.** The MICH Sim API joins `raw` and `all` on (symbol, date)
+  (`api/mich_api/catalog.py`) and prices every run from `all`: with `all` frozen at 2026-11-27 the new sessions would silently not exist in
+  the app. So both are appended. The "broken" `all` (negative prices for JTAI/LDTC/PRSR, absurd chains after reverse splits, volume rounded to
+  0) is Alpaca's output and is left as returned; the API already refuses the three negative names.
+* **Why `all` needs more than an append:** Alpaca adjusts as of the pull date, so a dividend or split that goes ex in the window changes every
+  older adjusted bar. Rebuilding adjustments ourselves from raw + corporate actions (PROBE.md says it matches within 0.05% on 3 symbols) was
+  rejected: untested on low-priced names and reverse splits, and Alpaca's own numbers are what the bulk pull stored. Instead the symbols with a
+  new action are re-pulled with full history (hundreds of symbols = tens of calls, cheap) and replaced.
+* **Three independent triggers for that re-pull**, because any one can miss: the corporate-actions list, a one-day price jump nobody announced
+  (possible unannounced split), and the overlap day: the pull starts on the last stored session, and a differing adjusted close there means history
+  was revised. The overlap needs no list of actions at all, so it also catches a dividend Alpaca booked late.
+* **Pull every `pull` symbol, not just those with bars.** A one-session window is ~200 calls per adjustment; selecting "active" symbols would save
+  ~100 calls but miss a dormant ticker that starts trading again, a new listing under an old name, and anything the universe is slow to learn
+  about. Same rule as the bulk pull: whatever Alpaca returns is stored, flat zero-volume bars for dead names included.
+* **Watermark in a state file, capped by the data.** `max(date)` alone would skip a letter file that a crash left behind; the state file alone
+  could lead the data. The window starts after `min(state, data)`, appends skip rows that exist, so a half-applied day is completed.
+* **Count gate instead of "trust the API":** every symbol has a bar every session, so a session with < 80% of the previous session's rows is a
+  truncated pull. Fails the run rather than store it (there is no way to add the missing symbols later except re-pulling that day).
+* **Stored rows are never overwritten.** A differing copy of a raw bar is counted and reported (`revised`), not applied: a master that changes
+  silently is worse than one that is occasionally late. (`all` is the exception by design: it is replaced per symbol.)
+* **Calendar from Alpaca each run** (1 call, never cached) so holidays, early closes and unscheduled closures are right; falls back to the stored
+  file only while it still covers today.
+* **`end` is the last session strictly before today (New York).** Same rule as the bulk pull (the free plan refuses `end=today`). A run at
+  07:00 UTC therefore always sees the previous US session complete.
+* **Not refreshed daily:** `symbol_summary.parquet` (derived by `validate`), `bars_asof/` and `reuse_eras.parquet` (ticker-reuse re-pulls), the
+  frozen `_state/run.json` window (bulk pull only; `validate` takes the later of it and the daily watermark). Re-run those by hand when needed.
+* **Dead end considered:** pulling `adjustment=split`/`dividend` separately to get exact action factors: not needed once `all` is re-pulled.

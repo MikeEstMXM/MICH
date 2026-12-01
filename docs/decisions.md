@@ -13,6 +13,8 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
 - The design folder from @fancy was copied to `docs/design/` after the archive commit (docs/ is new, so the directory
   rename could not drag it into the archive).
 
+- `CLAUDE.md` was first kept as `docs/CLAUDE.md.draft` (the write to the root file was blocked); with the owner's standing permission it now lives at the repo root and the draft is gone.
+
 ## Engine
 
 - **Pure Python, stdlib only.** Worst case (50 holdings, 2,742 sessions, monthly rebalance, benchmark included) takes
@@ -67,6 +69,28 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
   must not be reachable except through the web container / tunnel (compose publishes only the web port, on loopback).
 - **Result cache** (64 entries, in process) plus `Cache-Control: public, max-age=300` so repeats are free.
 - **No `/docs`, `/openapi.json`.** Less surface; the API is documented in the README.
+
+## Index membership (S&P 500)
+
+- **Tag lives in its own tables, not in the bars.** Bars are the master and get rewritten by every pull; the tag is a separate
+  source with its own refresh. `index_id` is a column so another index is another source and id. Details and reasons:
+  `histdata/sp500/docs/decisions.md`.
+- **API reads only the spans file**, kept in memory (a few hundred rows), clipped to one security's life, so a reused ticker is
+  tagged only in the life that was the member. Rows without matched bars (`symbol_basis='asof'`) are ignored. Open-ended membership
+  of a security that still trades stays open ("a member now"). The signature of the file is part of `data_version`, so cached results
+  never outlive a new membership file.
+- **`u=<index>` limits *buying*, not holding.** The engine refuses a purchase of a security that is not a member on the fill day
+  (point in time, checked at the fill, not at the decision), emits one `order_rejected` per stretch, and the strategy keeps that
+  share in cash until the stock joins (same path as a late listing). Rejected: forcing a sale when a holding leaves the index
+  (an index-tracking rule, not a filter; it would also make buy-and-hold stop being buy-and-hold) and dropping non-members from
+  the weights (silently changes what the user chose). Either can be added as a strategy option if the owner wants it.
+- **The benchmark is never limited** (QQQ is not in the S&P 500, a limited benchmark would be cash).
+- **Optional data folder.** `MICH_INDEX_DIR` is a second read-only mount; without it the feature is off and nothing else changes.
+  It is read with its own short-lived DuckDB connection at start-up, so the bars connection's `allowed_directories` lock-down is untouched.
+- **No bulk endpoint.** Constituent lists are not served (the API's "no bulk export" rule); a security's own membership ranges are in
+  `/api/symbols` and `/api/securities`.
+- **Not in the web UI yet.** `u` works through the API (and the same-origin proxy passes it); a toggle in the builder and a row in
+  the results are a design task for @fancy.
 
 ## Web
 

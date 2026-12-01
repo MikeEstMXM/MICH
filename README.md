@@ -10,7 +10,7 @@ Public, no login, read-only. Live at mich.g1zoolu.com once @system-manager has d
 api/                 Python 3.12: mich_engine (the simulator) and mich_api (FastAPI + DuckDB over the Parquet files)
 web/                 Next.js + Tailwind UI to the MikeEstMXM design system
 deploy/              compose.example.yaml for @system-manager
-histdata/            Offline tools that built the dataset (universe, bars, cross-checks, completeness report)
+histdata/            Offline tools that built the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership)
 archive/dashboard/   The old personal portfolio dashboard (Next.js + FastAPI), kept for reference and for the
                      mich-web / mich-api containers that still build from it
 docs/decisions.md    What was chosen and why, dead ends, known limits
@@ -61,17 +61,32 @@ All GET, JSON, errors as `{"error": {"code", "message", "field"?}}`. Through the
 | Endpoint | Purpose |
 |---|---|
 | `GET /healthz` | Liveness (also on the web container, which does not depend on the API) |
-| `GET /api/meta` | Data range, limits, defaults and the strategy list with their parameters |
+| `GET /api/meta` | Data range, limits, defaults, the strategy list with their parameters, and the loaded indexes (`indexes`) |
 | `GET /api/range?p=5Y` or `?from=&to=` | Resolve a period to real sessions and a session count |
-| `GET /api/symbols?q=&limit=` | Search by symbol or name; delisted and reused tickers included |
+| `GET /api/symbols?q=&limit=` | Search by symbol or name; delisted and reused tickers included; each result lists its index membership ranges (`indexes`) |
 | `GET /api/securities?ids=A,B` | Look up securities by id (restores a shared link) |
-| `GET /api/backtest?h=AAPL:60,MSFT:40&from=&to=&a=10000&s=rebal&freq=Q&b=QQQ&fee=0&slip=5&fill=open` | Run a simulation |
+| `GET /api/backtest?h=AAPL:60,MSFT:40&from=&to=&a=10000&s=rebal&freq=Q&b=QQQ&fee=0&slip=5&fill=open&u=sp500` | Run a simulation; `u=sp500` (optional) limits purchases to S&P 500 members on the day |
 
 Caps: at most 50 holdings; weights add up to 100 (+/-0.05); amount $100 to $100M; fee and slippage 0 to 500 bps;
 compute capped at 10 s counted from arrival (HTTP 504); per-visitor rate limit keyed on `CF-Connecting-IP` (an IPv6
 visitor is one /64; HTTP 429 with `Retry-After`) and one computing run per visitor; a whole-site cap on fresh
 computations (240 a minute) and at most 3 computing at once (HTTP 503 with `Retry-After`); repeat runs come from a cache
 and skip both. No write endpoint, no raw price endpoint, no API docs page. Strategies that react to prices must fill at the next open (422 `fill_not_allowed` otherwise).
+
+## S&P 500 membership (point in time)
+
+`histdata/sp500` turns the researcher's membership spells into two tables in `~/data/mich/sp500/`: `index_membership_spans.parquet`
+(one row per spell, symbol and date range: the truth) and `index_membership_daily.parquet` (one row per (symbol, date) that is a
+member **and** has a bar: the tag itself, 1.33 M rows). Member on `added_date` through the day before `removed_date`. The tag is
+attached to the symbol our bars use for those dates, never to the as-of ticker (see `histdata/sp500/README.md`). Build and
+refresh: `cd histdata/sp500 && uv run python -m mich_sp500 build` (about 6 s), then restart the API.
+
+In the app: `u=sp500` on `/api/backtest` limits a run to members on the day. A stock is **bought** only on sessions where it is in
+the index (checked on the fill day); a purchase on any other day is skipped, listed under events (`order_rejected`) and the money
+stays in cash until the stock joins; sales are never blocked and a holding that leaves the index is kept. The benchmark is not limited.
+Strategies get the tag too: `ctx.in_index(id, "sp500")`, `ctx.index_members("sp500")`, `ctx.eligible(id)`.
+Coverage today: 96.2% of member-days have a bar (91.9% in 2016, 99.6% in 2026); 78 membership spells lack some or all bars
+(51 have none: AVB, CTRA, K, IPG, HES, DFS ...), so a `u=sp500` run cannot hold them until the owner decides on gap-filling.
 
 ## Deploy
 
@@ -84,6 +99,7 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | Variable | Container | Default | Meaning |
 |---|---|---|---|
 | `MICH_DATA_DIR` | api | `/data/mich/nasdaq` | Parquet folder (mount read-only) |
+| `MICH_INDEX_DIR` | api | `/data/mich/sp500` | Index-membership tables from `histdata/sp500` (mount read-only; optional: without it `u=` answers 422 and `indexes` is empty) |
 | `MICH_CACHE_DIR` | api | `/cache` | Where the catalogue cache is written (tmpfs is fine) |
 | `MICH_COMPUTE_TIMEOUT_S` | api | `10` | Per-run compute cap |
 | `MICH_MAX_CONCURRENT_RUNS` | api | `3` | Runs computing at once |

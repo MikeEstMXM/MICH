@@ -1,7 +1,4 @@
-# CLAUDE.md (draft)
-
-> This is the new root `CLAUDE.md` for the MICH repo. Writing `CLAUDE.md` itself is blocked in the builder profile, so it
-> sits here as a draft: copy it to `/CLAUDE.md` (the old dashboard's one is at `archive/dashboard/CLAUDE.md`).
+# CLAUDE.md
 
 Working notes for Claude Code and humans in this repo. Start with `README.md`; the reasons behind choices are in
 `docs/decisions.md`.
@@ -16,7 +13,7 @@ about 20.5k symbols, about 8.5k of them delisted).
 - `api/mich_api`: the HTTP layer. Catalogue of securities, DuckDB reads, validation, caps, JSON shaping.
 - `web`: Next.js + Tailwind. Design comes from `~/code/MikeEstMXM/design-system` (tokens v4) and the mock in
   `~/boss/projects/mich-sim/design/`; `web/app/sim.css` is the mock's reference CSS, ported.
-- `histdata/`: offline tools that built the data (Python, one `uv` project each). Not deployed. Data never goes in git.
+- `histdata/`: offline tools that built the data (Python, one `uv` project each: universe, bars, crosscheck, report, sp500). Not deployed. Data never goes in git.
 - `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
   mix it into the new app.
 
@@ -41,6 +38,29 @@ Data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`), **read-only**: `bars/adju
 - Delisting dates: Alpaca flat-fills untraded sessions after a delisting with volume 0. The app treats the last session
   with volume > 0 as the last trade. The universe's official `delist_date` can be weeks later (SIVB: last trade
   2023-03-09, delisted 2023-05-12); the API returns both.
+
+## Index membership (S&P 500 as a company-day tag)
+
+Built by `histdata/sp500` (`cd histdata/sp500 && uv run python -m mich_sp500 build`, then restart the API) into `~/data/mich/sp500/`
+(`MICH_INDEX_DIR`, read-only in the API container, optional). Inputs are the researcher's files kept unchanged in `source/`.
+
+- `index_membership_spans.parquet`: truth. One row per (spell, bars symbol, date range): `index_id, spell_id, symbol, symbol_basis
+  ('bars'|'asof'), from_date, to_date (inclusive, null = still a member), company_name, issuer_cik, flags`. `asof` rows are members for
+  which we hold no bars; the API ignores them.
+- `index_membership_daily.parquet`: the tag. One row per (symbol, date) that is a member and has a raw bar. Join on (symbol, date).
+- Member on `added_date` through the day before `removed_date`. 722 spells, 502-507 members on every session 2016-01-04..2026-11-27.
+  96.20% of member-days (1,329,750 of 1,382,206) have a bar: 91.9% in 2016, 99.6% in 2026. 78 spells lack some bars, 51 all (AVB, CTRA,
+  K, IPG, HES, DFS, MRO, CMA, PXD ...): gap-filling is an owner decision, not done.
+- **Never join on the as-of ticker.** Bars are not stitched across renames or reused tickers (IR before 2020-03-03 is Gardner Denver,
+  Ingersoll-Rand plc sits under TT; KORS has no bars, CPRI holds its history). The tag follows the researcher's symbol map. IR's bars are one
+  continuous series, so IR is tagged from 2020-03-03 only.
+- Membership dates come from Wikipedia + fja05680 (community sources), 4 events checked against S&P releases: confidence moderate.
+- Pending announced changes are data (`histdata/sp500/pending_changes.csv`), applied when the build date reaches the effective date.
+  SN replaces AES from 2026-12-02: the first build (2026-12-01) did not apply it; **rebuild on or after 2026-12-02 and restart the API**.
+- In the API: `u=sp500` (engine: `RunConfig.members_only`) lets a run **buy** a stock only on sessions where it is a member (checked on the
+  fill day); skipped buys are `order_rejected` events, the cash waits until the stock joins; sales are never blocked, a holding that leaves the
+  index is kept, the benchmark is never limited. Strategies see the tag: `ctx.in_index(id, "sp500")`, `ctx.index_members("sp500")`,
+  `ctx.eligible(id)`. `/api/symbols` and `/api/securities` list each security's membership ranges, `/api/meta` the loaded indexes.
 
 ## Ticker reuse: how holdings are keyed
 
@@ -85,6 +105,8 @@ close (look-ahead for signal strategies; fine for plain allocation).
 - Several orders for one security in a batch collapse into one net position change (target weight: last wins; shares and
   value add up), and an order delayed by a gap is dropped if the strategy ordered that security again.
 - A rebalance due on a day when a held name has no bar waits (up to 5 sessions) instead of trading the rest against a stale price.
+- With `members_only` set, a purchase of a security that is not a member of that index on the fill day is refused (`order_rejected`, once per stretch);
+  the target-weight strategies park that share in cash until the day it joins. Sales are never refused.
 - Contribution per holding = (sells + end value - buys, fees included) / starting cash; they add up to the total return.
 
 ## Adding a strategy
@@ -105,7 +127,7 @@ class MovingAverageCross(Strategy):
 ```
 
 Parameters are validated by the registry and listed by `/api/meta`, and the web app renders them from that list, so no API or
-UI change is needed. Param names may not reuse `h from to p a s b fee slip fill r`. Strategies are forced to `fill=open` unless they set
+UI change is needed. Param names may not reuse `h from to p a s b fee slip fill r u`. Strategies are forced to `fill=open` unless they set
 `allows_close_fill = True` (only fixed-weight ones may: same-day close would be look-ahead); the API answers 422 `fill_not_allowed`
 and the web app hides the option.
 

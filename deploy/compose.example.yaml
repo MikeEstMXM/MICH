@@ -1,0 +1,80 @@
+# Example compose for @system-manager. Copy to ~/docker-stack/mich-sim/compose.yaml and adjust the paths marked CHANGE.
+# Nothing here is a secret: the app has none. Data is mounted read-only. Only the web container publishes a port
+# (loopback), the API is reachable by the web container alone.
+name: mich-sim
+
+services:
+  mich-sim-api:
+    build:
+      context: /home/mharm/code/MikeEstMXM/MICH/api        # CHANGE if the repo lives elsewhere
+      target: runtime
+    image: mich-sim-api:local
+    restart: unless-stopped
+    environment:
+      MICH_DATA_DIR: /data/mich/nasdaq
+      MICH_CACHE_DIR: /cache
+      MICH_INDEX_DIR: /data/mich/sp500     # optional: index membership (S&P 500). Without the mount the u=sp500 option is absent.
+      # optional tuning, defaults shown:
+      # MICH_COMPUTE_TIMEOUT_S: "10"
+      # MICH_MAX_CONCURRENT_RUNS: "3"
+      # MICH_RUN_RATE_BURST: "10"          # runs one visitor (CF-Connecting-IP) can fire at once ...
+      # MICH_RUN_RATE_PER_MIN: "20"        # ... then sustain per minute
+      # MICH_GLOBAL_RUN_BURST: "30"       # fresh computations the whole site starts at once ...
+      # MICH_GLOBAL_RUN_PER_MIN: "240"    # ... and per minute, whoever asks
+      # MICH_LIGHT_RATE_BURST: "60"        # search / range / meta
+      # MICH_LIGHT_RATE_PER_MIN: "240"
+    volumes:
+      - /home/mharm/data/mich/nasdaq:/data/mich/nasdaq:ro  # CHANGE if the data lives elsewhere. Read-only.
+      - /home/mharm/data/mich/sp500:/data/mich/sp500:ro    # optional, built by histdata/sp500. Read-only.
+    tmpfs:
+      - /cache:uid=10001,size=64m,noexec,nosuid     # catalogue cache (rebuilt in ~16 s if empty)
+      - /tmp:size=256m,noexec,nosuid               # DuckDB spill space (512 MB cap inside the app, normally unused)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 200
+    networks:
+      internal:
+        aliases: [mich-sim-api]          # the web container finds it by this name only on the private network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  mich-sim-web:
+    build:
+      context: /home/mharm/code/MikeEstMXM/MICH/web        # CHANGE if the repo lives elsewhere
+      target: runtime
+    image: mich-sim-web:local
+    restart: unless-stopped
+    environment:
+      API_URL: http://mich-sim-api:8000
+    depends_on:
+      mich-sim-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3106:3000"           # CHANGE to a free loopback port; point the cloudflared ingress for mich.g1zoolu.com at it
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 100
+    networks: [internal, web]            # `web` = the existing external network cloudflared uses, if the stack has one
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+networks:
+  internal:
+    internal: true                       # no outbound internet for the API; the web container has `web` for its published port
+  web:
+    external: true

@@ -91,6 +91,27 @@ def apply_pending(members: pd.DataFrame, bars_map: pd.DataFrame, pending: pd.Dat
     return members, bars_map, out
 
 
+# -- open-ended segments --------------------------------------------------------------------------------------------
+
+def extend_open_segments(members: pd.DataFrame, bars_map: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """The researcher's symbol map stops on the last day of the bars it saw (2026-11-27). A current member's last segment is
+    open-ended in reality: the same bars symbol carries on, so bars that arrive later are tagged too. (A member that renames
+    or changes ticker after that date needs an ``add``/``drop`` row in map_overrides.csv; the daily Wikipedia check shows it.)"""
+    ended = bars_map.loc[bars_map["to_date"] < pd.Timestamp(FAR), "to_date"]
+    if ended.empty:
+        return bars_map, 0
+    source_end = ended.max()
+    removed = members.set_index("spell_id")["removed_date"]  # NaT = still a member
+    # still a member, or removal announced for after the map's last day (a pending change applied by this build): the same
+    # bars symbol carries on until the day before the removal
+    carries_on = removed[removed.isna() | (removed > source_end)]
+    hit = bars_map["spell_id"].isin(set(carries_on.index)) & (bars_map["to_date"] == source_end)
+    out = bars_map.copy()
+    last_day = out.loc[hit, "spell_id"].map(lambda sid: pd.Timestamp(FAR) if pd.isna(removed[sid]) else removed[sid] - pd.Timedelta(days=1))
+    out.loc[hit, "to_date"] = last_day
+    return out, int(hit.sum())
+
+
 # -- map overrides -------------------------------------------------------------------------------------------------
 
 OVERRIDE_COLS = ["spell_id", "action", "symbol", "from_date", "to_date", "reason"]
@@ -255,6 +276,7 @@ def build(as_of: date | None = None, out: Path | None = None, nasdaq: Path | Non
     pending = pd.read_csv(pend_path, dtype=str) if pend_path.exists() else pd.DataFrame(
         columns=["index_id", "effective_date", "remove_ticker", "add_ticker", "add_company_name", "add_bars_symbol"])
     members, bars_map, pend = apply_pending(members, bars_map, pending, as_of)
+    bars_map, n_extended = extend_open_segments(members, bars_map)
     ov_path = overrides_file or config.OVERRIDES_FILE
     overrides = pd.read_csv(ov_path, dtype=str) if ov_path.exists() else pd.DataFrame(columns=OVERRIDE_COLS)
     bars_map, ov_applied = apply_overrides(bars_map, overrides)
@@ -285,7 +307,7 @@ def build(as_of: date | None = None, out: Path | None = None, nasdaq: Path | Non
         "member_days": member_days, "member_days_with_bar": len(daily), "coverage_pct": round(100 * len(daily) / member_days, 2),
         "members_per_session": {"min": int(per_day.min()), "max": int(per_day.max()), "mean": round(float(per_day.mean()), 2)},
         "by_year": by_year,
-        "map_overrides_applied": ov_applied, "pending_applied": pend.applied, "pending_not_applied": pend.waiting, "pending_skipped": pend.skipped,
+        "open_segments_extended": n_extended, "map_overrides_applied": ov_applied, "pending_applied": pend.applied, "pending_not_applied": pend.waiting, "pending_skipped": pend.skipped,
     }
     (out / config.BUILD_FILE).write_text(json.dumps(info, indent=2) + "\n")
     return info

@@ -1,4 +1,4 @@
-"""python -m mich_sp500 ingest [--from DIR] | build [--as-of YYYY-MM-DD] | validate | status"""
+"""python -m mich_sp500 ingest [--from DIR] | build [--as-of YYYY-MM-DD] | update [--as-of D] [--result-file F] | validate | status"""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +18,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from", dest="src", type=lambda s: __import__("pathlib").Path(s).expanduser(), default=config.DEFAULT_SOURCE)
     p = sub.add_parser("build", help="source/ + bars -> the two index-membership tables")
     p.add_argument("--as-of", type=date.fromisoformat, default=None, help="build date; announced changes effective on or before it are applied (default today)")
+    p = sub.add_parser("update", help="daily: rebuild into a scratch folder, validate, publish only if valid; checks Wikipedia")
+    p.add_argument("--as-of", type=date.fromisoformat, default=None, help="build date (default today, New York)")
+    p.add_argument("--result-file", default=None)
     sub.add_parser("validate", help="check the built tables")
     sub.add_parser("status", help="print BUILD.json")
     a = ap.parse_args(argv)
@@ -33,6 +36,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {y['year']}: {y['member_days']} member-days, {y['with_bar']} with bar ({y['coverage_pct']}%)")
         for w in info["pending_not_applied"]:
             print(f"NOTE pending change not applied: {w}")
+    elif a.cmd == "update":
+        from .daily import main as daily_main
+        return daily_main(a.as_of, a.result_file)
     elif a.cmd == "validate":
         problems = check()
         print("OK" if not problems else "\n".join(problems))

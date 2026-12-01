@@ -178,3 +178,28 @@ def test_override_that_matches_nothing_is_an_error(world, tmp_path):
 def test_build_records_the_overrides_it_applied(world, tmp_path):
     info = run_build(world, tmp=tmp_path, overrides=ov("drop", "AAA", S[2], S[5]))
     assert info["map_overrides_applied"][0]["symbol"] == "AAA"
+
+
+# -- the source's map stops at its last bars day ---------------------------------------------------------------------
+
+def test_current_members_are_tagged_on_bars_that_arrive_after_the_map_ends(world, tmp_path):
+    nxt = S[-1] + timedelta(days=1)
+    write_bars(world["nasdaq"], {"AAA": [nxt], "NEW": [nxt], "BBB": [nxt]})
+    info = run_build(world, as_of=nxt, tmp=tmp_path)
+    _, daily = tables(world)
+    assert days(daily, "AAA")[-1] == nxt and days(daily, "NEW")[-1] == nxt  # current members: the map's last segment is open-ended
+    assert nxt not in days(daily, "BBB")                                      # removed: stays removed
+    assert info["open_segments_extended"] == 2
+
+
+def test_member_removed_by_a_pending_change_keeps_its_bars_until_the_day_before(world, tmp_path):
+    """The map stops at the source's last bars day; AAA leaves on a later date: its bars up to the day before must stay tagged
+    (found in the first real run: the AES -> SN change dropped AES's last two sessions and the member count read 502)."""
+    nxt = [S[-1] + timedelta(days=i) for i in (1, 2, 3)]
+    write_bars(world["nasdaq"], {"AAA": nxt, "NWCO": nxt})
+    pend = pd.DataFrame([dict(index_id="sp500", effective_date=nxt[2].isoformat(), remove_ticker="AAA", add_ticker="NWCO",
+                              add_company_name="New Co", add_bars_symbol="NWCO")])
+    run_build(world, as_of=nxt[2], pending=pend, tmp=tmp_path)
+    _, daily = tables(world)
+    assert days(daily, "AAA")[-1] == nxt[1]
+    assert days(daily, "NWCO") == [nxt[2]]

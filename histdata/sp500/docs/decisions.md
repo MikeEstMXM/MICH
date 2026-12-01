@@ -26,7 +26,7 @@ range, so they cannot tag another company's bars. The daily table never uses `as
 ## Pending change (SN replaces AES, effective 2026-12-02)
 Kept as data (`pending_changes.csv`), not as a code edit: the build applies every change whose `effective_date` is on or
 before the build date. The first build ran on 2026-12-01, so it only reports the change (BUILD.json
-`pending_not_applied`); AES stays a member and SN is absent. Rebuild on or after 2026-12-02 and it applies itself.
+`pending_not_applied`); AES stays a member and SN is absent. Rebuild on or after 2026-12-02 and it applies itself (the daily update does that).
 Guard: if the replaced company is no longer a current member in the source (the researcher refreshed it), the change is
 skipped rather than doubled. SN's CIK is left empty (not verified). The bars for SN include an older company that used the
 ticker (Sanchez Energy); the API clips membership to the current SN's trading life, so it is not tagged for that.
@@ -50,3 +50,17 @@ Members per session 502 to 507 (the owner's range was 500 to 507).
 * Gap-filling bars for the 78 spells (pending an owner decision).
 * Independent verification of membership dates (vendor data would do it; the owner decides on buying).
 * Other indexes (Nasdaq-100, S&P 400/600): add a source, a build function that emits the same two tables with another `index_id`.
+
+## Daily update (2026-12-01)
+* `update` builds into a scratch folder inside the output folder, runs `validate` on it, and only then moves the two tables over,
+  each only if its bytes changed (so the API's file-signature cache is not invalidated on quiet days). A failed validation publishes
+  nothing and exits 1.
+* The researcher's symbol map ends on the last day of the bars it saw. A current member's last map segment is open-ended in reality, so
+  `extend_open_segments` carries it forward on the same bars symbol; a member removed by a pending change is carried to the day before
+  the removal. A first version only handled current members: with the AES -> SN change applied (build date 2026-12-02) AES lost its last two
+  sessions and the count read 502, which the 500-507 check accepts. Test: `test_member_removed_by_a_pending_change_keeps_its_bars_until_the_day_before`.
+  Still not handled: a member that changes ticker after 2026-11-27 (needs a `map_overrides.csv` row; Wikipedia check warns).
+* **Announcements are entered by hand** (`pending_changes.csv`). Looked for a free automatic source: S&P DJI only publishes press releases
+  and PDFs; Wikipedia's table lists changes but with a lag of a day or two and in human-edited wikitext. It is used as a **check**
+  (`drift.py`: our members on the build date vs the page's constituents table, advisory warning, fetch failure or a layout change
+  is a warning too), not as a source: letting an editable web page rewrite the tag unattended was rejected.

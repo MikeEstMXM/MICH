@@ -40,9 +40,26 @@ uv run python -m mich_sp500 validate                        # member count 500-5
 uv run pytest -q                                            # 27 tests (17 on a synthetic world, 10 on the real tables)
 ```
 
-Re-run `build` after every bars refresh (the daily table stops at the last bar). Restart the API afterwards: it reads the
-tables at start-up. Add an announced change to `pending_changes.csv` (columns in the file); a change the source already
-contains is skipped, not doubled.
+The daily update (`histdata/daily`) runs `uv run python -m mich_sp500 update` after the new bars land: it rebuilds into a scratch
+folder, validates, and replaces the live tables only when valid and only when their content changed (a failed validation leaves
+yesterday's tables and exits 1). It also compares our member list with Wikipedia's constituents table (advisory warning only).
+Restart the API afterwards: it reads the tables at start-up.
+
+### Entering a new index change
+
+No free machine-readable source announces changes in time (S&P DJI publishes press releases; Wikipedia's table lags by a day or
+two and is only used as a check). Add one row to `pending_changes.csv` and commit:
+
+```
+sp500,2026-12-02,AES,SN,SharkNinja Inc.,SN,2026-11-23,"S&P DJI release 2026-11-23: ..."
+```
+
+(`index_id, effective_date, remove_ticker, add_ticker, add_company_name, add_bars_symbol, announced, source_note`.) The first
+daily run on or after `effective_date` (New York) applies it: the removed company is a member through the day before, the new one
+from the effective date. A change the source already contains is skipped, not doubled. The map of a member ends where the
+researcher's data ended (2026-11-27); a current member (or one removed by a pending change) is carried forward on the same bars
+symbol (`extend_open_segments`). A member that changes ticker after that date needs a row in `map_overrides.csv`; the Wikipedia
+check is what shows it.
 
 ## Known limits (details in docs/decisions.md)
 

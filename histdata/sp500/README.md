@@ -9,7 +9,7 @@ delisted companies included (no survivorship bias). The API and engine read the 
 |---|---|
 | `~/data/mich/sp500/source/` | The researcher's dataset, copied unchanged (722 membership spells, symbol map, missing-bars list, report). `MANIFEST.json` has hashes and row counts. Never edited by the build. |
 | `~/data/mich/sp500/index_membership_spans.parquet` | **The truth.** One row per (spell, bars symbol, date range): `index_id, spell_id, symbol, symbol_basis, from_date, to_date, company_name, issuer_cik, flags`. `to_date` is inclusive (the day before removal), null = still a member. `symbol_basis` is `bars` (the symbol our bars use for those dates) or `asof` (member, but we hold no bars: the as-of ticker, informational only). |
-| `~/data/mich/sp500/index_membership_daily.parquet` | **The tag.** One row per (symbol, date) that is a member and has a bar in `adjustment=raw`: `index_id, symbol, date, spell_id`. Join it to bars on (symbol, date). 1.33 M rows, about 3 MB. |
+| `~/data/mich/sp500/index_membership_daily.parquet` | **The tag.** One row per (symbol, date) that is a member and has a bar in `adjustment=raw`: `index_id, symbol, date, spell_id`. Join it to bars on (symbol, date). 1.38 M rows, about 3 MB. |
 | `~/data/mich/sp500/BUILD.json` | What the last build used and found: build date, input hashes, member-days, coverage by year, pending changes. |
 | `map_overrides.csv` (this folder, in git) | Corrections to the researcher's symbol map that were checked against the bars (drop / add a stretch of a spell's bars symbol). Applied at every build; one that matches nothing fails the build. |
 | `pending_changes.csv` (this folder, in git) | Announced changes not yet in the source data. Applied automatically once the build date reaches `effective_date`. |
@@ -65,6 +65,15 @@ check is what shows it.
 
 * Membership dates come from community sources (Wikipedia changes table, fja05680), spot-checked against S&P releases on
   4 events: confidence moderate. The researcher's report is in `source/researcher-report.md`.
-* 96.1% of member-days have a bar (91.8% in 2016, 99.6% in 2026). The rest are companies whose bars we do not hold
-  (78 spells, 51 with none: AVB, CTRA, K, IPG, HES, DFS ...). They are in `spans` as `asof` rows. Filling them is a separate decision.
+* 99.81% of member-days have a bar (1,380,071 of 1,382,709; 99.3% in 2016, 99.99% in 2026). Before 2026-12-01 it was 96.07%: 48 NYSE
+  members (AVB, K, IPG, HES, DFS, TWX, AET ...) had never been requested from Alpaca; they and six predecessor tickers (TSO, BHI, COG, PX, CBS,
+  CDAY) are now in `histdata/bars/extra_symbols.csv`, and `map_overrides.csv` ties 54 as-of stretches to their bars
+  (`scripts/gen_gap_overrides.py` made the rows and refuses a stretch with a gap, zero-volume bars or a 100% one-day move).
+  Still without bars (2,638 member-days, `asof` rows): STI (990 sessions: SunTrust, ticker reused), SKYD/PARA 2022-02..2025-08 (869),
+  FTI (261: FMC Technologies, ticker reused), ARNC before 2016-11-01 (210: Alcoa Inc, AA's 2016 bars are Alcoa Corp), TE (125), SNDK (91),
+  and a few non-session tails. Renamed companies are tagged on the successor ticker, which carries the whole identical series
+  (FBIN, GAP, BFH, DINO; FB/META works the same way).
+  How the 54 rows were checked: no missing session inside the stretch, no zero-volume bars, no 100% one-day move, and median price
+  plausible for the company (by knowledge, not against a second price source). CTRA's bars before 2021-10-04 are Contura Energy and are
+  not used (Cabot's COG is). Nothing was compared against the sp500-data release (no licence).
 * 21 of 722 spells have no CIK; as-of tickers before 2019 for renamed members are the weakest field (unused by the tag).

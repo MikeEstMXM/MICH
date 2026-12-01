@@ -65,7 +65,7 @@ writes the status file. What it does (`mich_bars/update.py`, reasons in `docs/de
 
 1. Refreshes the trading calendar (through the end of next year) and takes the last completed session (strictly before today in New York).
 2. Window = sessions after the **watermark** (`bars/_state/daily.json` `last_date`, never later than the data). Nothing due (weekend, holiday,
-   already done) = no bar calls at all.
+   already done) = no pull for the window (the calendar, asset list, corporate actions and the extra-symbol check still run, ~30 s).
 3. Extends the symbol plan (`symbol_manifest.parquet`) with symbols that are new in the universe or Alpaca's asset list, then pulls the window
    for every `pull` symbol (≈39.4k, 200 per call, ≈2 x 200 calls for one session, ≈4 min) for `raw` and `all`, starting at the watermark
    itself (one overlap day, used to detect revisions).
@@ -78,6 +78,16 @@ writes the status file. What it does (`mich_bars/update.py`, reasons in `docs/de
 6. Flags (counts in the result, details in `bars/_daily/flags_<date>.csv`): `unexplained_jump` (>= 2x in a day, no split announced),
    `revived_symbol` (dormant 5+ sessions, trades again: possible ticker reuse), `new_symbol`, `stopped_trading`, `bad_row`, `all_revised`.
    Renames and mergers announced in the window are listed in the result `info`.
+
+Extra symbols: `histdata/bars/extra_symbols.csv` (symbol, reason, added) lists symbols that neither the universe nor Alpaca's asset lists name
+but we want (the 48 NYSE S&P members and six predecessor tickers, 2026-12-01). Every update adds them to the plan (tier 5) and gives any
+symbol that has no stored bar its **full history** (2016-01-04 up to the stored date) for both adjustments, on any day, also when no session is due
+(symbols Alpaca has nothing for are simply asked again). New listings seen in the window are backfilled the same way. To add a symbol: add a row,
+run the update. Guards found by the review of the first real run: `all` is only ever replaced for symbols `raw` holds and only with
+(symbol, date) pairs `raw` has; a re-pull that returns a *shorter* history than stored (PBK after its split) keeps the stored rows and warns; a failed
+re-pull is carried to the next run (`repull_pending` in the state file); raw rows without adjusted rows trigger a full `all` re-pull; the
+"previous bars" the checks compare with never include the window itself (so a re-run after a crash flags the same jumps).
+`--dry-run` makes no network write at all except the (uncached) calls it needs and saves no calendar.
 
 Safety: all calls of the window must succeed and each session must have >= 80% of the previous session's bars, otherwise nothing is written and the
 exit code is 1 (`--force` accepts a genuinely thin day). One update at a time (file lock). A crashed run is repaired by the next one (the

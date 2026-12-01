@@ -20,3 +20,8 @@
   with a build date of 2026-12-02, would have dropped AES's last two member sessions (count 502, inside the validator's 500-507 range,
   so silent). Fixed in `extend_open_segments` (members removed after the map's end are carried to the day before removal) with a test;
   checked on the real data with `--as-of 2026-12-02` into a scratch folder: 503 members on 2026-11-30, identical to the live table.
+* **Review of the first real run, orchestrator part (fixed):** the step timeout killed only `uv` and left python holding the pipe (each step now runs in its
+  own process group, the group is killed); a typo in `--only` ran nothing and reported ok (now an argument error); `--dry-run` with other steps ran them
+  for real (now refused); a failed bars step kept yesterday's `sessions_behind` (now null); an exception inside the orchestrator left yesterday's ok status
+  (now a failed status and exit 1); the universe-failure counter counted runs, not days. Not changed: the two membership tables are published one after
+  the other (a crash between them heals on the next run); `MICH_ROOT` only moves the status folder (data folders have their own variables).

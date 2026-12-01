@@ -139,11 +139,26 @@ def append_rows(adj: str, new: pa.Table) -> dict:
     return {"rows_added": added, "revised": revised, "letters_written": written}
 
 
+def _first_dates(t: pa.Table) -> dict[str, date]:
+    if t.num_rows == 0:
+        return {}
+    g = t.select(["symbol", "date"]).group_by("symbol").aggregate([("date", "min")])
+    return dict(zip(g["symbol"].to_pylist(), g["date_min"].to_pylist()))
+
+
 def replace_symbols(adj: str, new: pa.Table, symbols: set[str]) -> dict:
     """Replace every stored row of `symbols` by the rows in `new` (their full history, e.g. a fresh adjustment=all pull).
-    A symbol that `new` has no rows for is left alone. Letters whose content does not change are not rewritten."""
-    have = set(new["symbol"].to_pylist()) if new.num_rows else set()
-    todo = {s for s in symbols if s in have}
+    A symbol that `new` has no rows for is left alone, and so is one whose new history starts later than the stored one (Alpaca
+    returns only the new ticker's bars after some reorganisations: replacing would throw the older years away; reported as
+    `kept_longer`). Letters whose content does not change are not rewritten."""
+    new_first = _first_dates(new)
+    old_first: dict[str, date] = {}
+    for L in sorted({s[:1] for s in symbols}):
+        old = read_letter(adj, L)
+        old_first.update({k: v for k, v in _first_dates(old).items() if k in symbols})
+    todo = {s for s in symbols if s in new_first}
+    kept_longer = sorted(s for s in todo if s in old_first and new_first[s] > old_first[s])
+    todo -= set(kept_longer)
     changed_rows = 0
     written: list[str] = []
     for L in sorted({s[:1] for s in todo}):
@@ -157,5 +172,5 @@ def replace_symbols(adj: str, new: pa.Table, symbols: set[str]) -> dict:
         changed_rows += add.num_rows
         write_atomic(out, letter_file(adj, L))
         written.append(L)
-    return {"symbols_replaced": len(todo), "symbols_without_rows": sorted(set(symbols) - todo), "letters_written": written,
-            "rows_rewritten": changed_rows}
+    return {"symbols_replaced": len(todo), "symbols_without_rows": sorted(set(symbols) - todo - set(kept_longer)), "kept_longer": kept_longer,
+            "letters_written": written, "rows_rewritten": changed_rows}

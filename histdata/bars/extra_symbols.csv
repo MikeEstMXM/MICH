@@ -1,0 +1,55 @@
+symbol,reason,added
+ADS,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+AET,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+ARG,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+ARNC,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+AVB,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+BCR,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+BXLT,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+CMA,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+COL,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+CPGX,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+CTLT,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+CTRA,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+CVC,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+DAY,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+DFS,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+DO,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+DRE,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+ESV,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+FBHS,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+FL,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+FRC,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+GAS,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+GPS,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+HAR,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+HBI,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+HES,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+HFC,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+HOT,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+IPG,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+JWN,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+K,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+KVUE,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+LEG,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+MJN,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+MNK,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+MRO,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+NLSN,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+PCP,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+PXD,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+RAI,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+SEE,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+STJ,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+SWN,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+TGNA,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+TWC,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+TWTR,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+TWX,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+WYN,S&P 500 member with no bars (NYSE name outside the Nasdaq universe; researcher t_2b08e023),2026-12-01
+TSO,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01
+BHI,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01
+COG,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01
+PX,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01
+CBS,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01
+CDAY,predecessor ticker of an S&P 500 member with a head gap (ANDV/BHGE/CTRA/LIN/VIAC/DAY); may return nothing,2026-12-01

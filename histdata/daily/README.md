@@ -16,7 +16,7 @@ folder (2.5 GB; letter files are replaced atomically, so allow a few hundred MB 
 run (1.2 M rewritten rows) ran fine on this host. Run it from this folder as the same user that owns `~/data/mich`.
 
 **When:** once a day at **07:00 UTC**, every day of the week. The window ends at the last session strictly before today in New
-York, which is complete by then; weekends and holidays are no-ops (the calendar decides; no bar calls are made). A day with
+York, which is complete by then; weekends and holidays are no-ops (the calendar decides; no pull for the window). A day with
 nothing to do takes about 2.5 min (nearly all of it the universe refresh); a day with one new session about 7 min.
 
 ## What it runs (each step is also a command of its own project)

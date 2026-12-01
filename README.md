@@ -85,8 +85,8 @@ In the app: `u=sp500` on `/api/backtest` limits a run to members on the day. A s
 the index (checked on the fill day); a purchase on any other day is skipped, listed under events (`order_rejected`) and the money
 stays in cash until the stock joins; sales are never blocked and a holding that leaves the index is kept. The benchmark is not limited.
 Strategies get the tag too: `ctx.in_index(id, "sp500")`, `ctx.index_members("sp500")`, `ctx.eligible(id)`.
-Coverage today: 96.1% of member-days have a bar (91.8% in 2016, 99.6% in 2026); 78 membership spells lack some or all bars
-(51 have none: AVB, CTRA, K, IPG, HES, DFS ...), so a `u=sp500` run cannot hold them until the owner decides on gap-filling.
+Coverage today: 99.81% of member-days have a bar (99.3% in 2016, 99.99% in 2026; was 96.07% before the 48 NYSE names were pulled on 2026-12-01); some membership spells still lack bars
+(a few, mostly with reused tickers: STI, SKYD/PARA, FTI, TE, SNDK, have none): a `u=sp500` run cannot hold those.
 
 ## Deploy
 

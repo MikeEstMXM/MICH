@@ -72,4 +72,14 @@
   07:00 UTC therefore always sees the previous US session complete.
 * **Not refreshed daily:** `symbol_summary.parquet` (derived by `validate`), `bars_asof/` and `reuse_eras.parquet` (ticker-reuse re-pulls), the
   frozen `_state/run.json` window (bulk pull only; `validate` takes the later of it and the daily watermark). Re-run those by hand when needed.
+* **Review of the first real run (fresh subagent) found, and fixed:** a re-pull returning a shorter history (PBK: 664 -> 124 rows) replaced the longer
+  one; actions on symbols outside the plan created orphan `all` rows (5 preferreds, 6.4k rows); spin-offs / unit splits use other field names
+  (`source_symbol`, `old_symbol`/`new_symbol`, `effective_date`) and were never seen; a hole in `all` was permanent; a crash between append and state
+  save blinded the next run's checks; symbols that joined the plan late got no history; the step timeout did not kill `uv`'s child. The live data
+  was repaired from the pre-run backup (PBK restored, orphans removed, one flat-filled DDC row removed); raw and all now hold exactly the same (symbol, date) pairs.
+* **Alpaca adjusts `all` ahead of the ex-date:** on 2026-12-01 the 11-30 bar of KO already carried the dividend that went ex on 12-01 (ratio 0.9945), while its older
+  history did not. The action becomes pending on the next run (ex date <= last session), when the full re-pull makes the history consistent. Until then a
+  one-day step of about the dividend size shows in `all` for such names. Not fixed: pending actions are only looked at from their ex date.
+* **Extra symbols are a list in git, not a rule.** 48 never-requested NYSE S&P names (researcher t_2b08e023) all returned bars (48/48, 68,212 rows per
+  adjustment); six predecessor tickers too (7,203 rows). Rejected: pulling every NYSE asset (+~10k symbols per day for nothing).
 * **Dead end considered:** pulling `adjustment=split`/`dividend` separately to get exact action factors: not needed once `all` is re-pulled.

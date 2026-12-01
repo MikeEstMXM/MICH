@@ -24,3 +24,9 @@ restarted to see new data. Details: `histdata/daily/README.md`, `histdata/bars/R
 Traps: Alpaca re-adjusts `all` for every new dividend/split, so the update re-pulls full `all` history for symbols with a new action or a
 moved overlap-day close; never take "today" from the calendar; `raw` rows are never overwritten.
 ```
+
+## 3. Replace the coverage sentence in "Index membership" (the bullet "96.07% of member-days ...")
+
+New: "99.81% of member-days (1,380,071 of 1,382,709) have a bar: 99.3% in 2016, 99.99% in 2026. 48 NYSE members were pulled on 2026-12-01 (list in
+`histdata/bars/extra_symbols.csv`) and tied to their spells by `map_overrides.csv`; still without bars: STI, SKYD/PARA 2022-2025, FTI, ARNC before
+2016-11, TE, SNDK (2,638 member-days). Renamed companies are tagged on the successor ticker (FBIN, GAP, BFH, DINO)."

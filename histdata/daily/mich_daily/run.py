@@ -18,6 +18,7 @@ import logging
 import logging.handlers
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -87,10 +88,16 @@ def run_step(step: Step, extra: tuple[str, ...] = ()) -> dict:
     try:
         env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}  # each step uses its own project's environment
         p = subprocess.Popen(command(step, rf, extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                             cwd=HISTDATA / step.project)
+                             cwd=HISTDATA / step.project, start_new_session=True)
     except OSError as e:
         return {"ok": False, "seconds": 0.0, "result": None, "error": f"cannot start: {e}"}
-    timer = threading.Timer(step.timeout, p.kill)
+    def kill_group() -> None:  # `uv run` starts python as a child: killing only uv would leave python holding the pipe open
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    timer = threading.Timer(step.timeout, kill_group)
     timer.start()
     try:
         for line in p.stdout:  # type: ignore[union-attr]
@@ -178,7 +185,9 @@ def run_all(*, steps: tuple[Step, ...] = STEPS, runner=run_step, only: set[str] 
 
     uni = st["steps"].get("universe", {})
     if uni and uni.get("ok") is False:
-        st["universe_failures"] = prev.get("universe_failures", 0) + 1
+        same_day = prev.get("universe_last_failure_day") == st["started_utc"][:10]   # reruns on one day count once
+        st["universe_failures"] = prev.get("universe_failures", 0) + (0 if same_day else 1)
+        st["universe_last_failure_day"] = st["started_utc"][:10]
         if st["universe_failures"] >= UNIVERSE_MAX_FAILURES:
             st["errors"].append(f"universe refresh has failed {st['universe_failures']} days in a row")
     elif uni:
@@ -192,7 +201,8 @@ def run_all(*, steps: tuple[Step, ...] = STEPS, runner=run_step, only: set[str] 
     st["expected_last_session"] = bars.get("expected_last_session") or prev.get("expected_last_session")
     st["sessions_added"] = bars.get("sessions", [])
     st["rows_added"] = bars.get("rows_added", {"raw": 0, "all": 0})
-    st["sessions_behind"] = bars["sessions_behind"] if "sessions_behind" in bars else prev.get("sessions_behind")
+    # a failed bars step cannot say how far behind it is: unknown (None) rather than yesterday's number
+    st["sessions_behind"] = bars["sessions_behind"] if "sessions_behind" in bars else (None if bars and not bars.get("ok") else prev.get("sessions_behind"))
     st["membership_as_of"] = sp.get("as_of")
     st["state"] = "failed" if st["errors"] else ("warn" if st["warnings"] else "ok")
     st["warnings"] = st["warnings"][:MAX_WARNINGS]
@@ -238,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="bars only: show the window and pending actions, write nothing")
     ap.add_argument("--force", action="store_true", help="bars: accept a session with few bars")
     a = ap.parse_args(argv)
+    names = {s.name for s in STEPS}
+    only = set(a.only.split(",")) if a.only else None
+    if only and not only <= names:
+        ap.error(f"--only: unknown step(s) {sorted(only - names)}; choose from {sorted(names)}")
+    if a.dry_run and only and only != {"bars"}:
+        ap.error("--dry-run only exists for the bars step (use --only bars)")
     setup_logging()
     status_dir().mkdir(parents=True, exist_ok=True)
     with open(status_dir() / "daily.lock", "w") as lock:
@@ -248,6 +264,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         bars_args = tuple(x for flag, on in (("--dry-run", a.dry_run), ("--force", a.force)) if on for x in (flag,)) + (("--today", a.today) if a.today else ())
         sp_args = ("--as-of", a.today) if a.today else ()
-        only = set(a.only.split(",")) if a.only else ({"bars"} if a.dry_run else None)
-        code, _ = run_all(only=only, bars_args=bars_args, sp500_args=sp_args, write=not a.dry_run)
+        only = only or ({"bars"} if a.dry_run else None)
+        try:
+            code, _ = run_all(only=only, bars_args=bars_args, sp500_args=sp_args, write=not a.dry_run)
+        except Exception as e:  # noqa: BLE001 - the monitor must see a failure, not yesterday's ok
+            log.exception("MICH daily crashed")
+            if not a.dry_run:
+                prev = load_previous()
+                write_status({**prev, "state": "failed", "errors": [f"orchestrator crashed: {type(e).__name__}: {e}"], "finished_utc": _now(),
+                              "sessions_behind": None})
+            return 1
     return code

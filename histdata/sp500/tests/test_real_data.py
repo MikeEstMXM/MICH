@@ -99,4 +99,15 @@ def test_paramount_lineage_is_not_tagged_on_the_wrong_PARA_bars(daily, spans):
     assert member(daily, "VIAC", "2020-06-01") and not member(daily, "VIAC", "2019-12-04")
     assert member(daily, "SKYD", "2026-11-27")
     gap = spans[(spans.spell_id == "SP0127") & (spans.symbol_basis == "asof")]
-    assert len(gap) == 2  # before VIAC's first bar, and 2022-02-17..2025-08-06
+    assert len(gap) == 1  # 2022-02-17..2025-08-06 (CBS bars fill the time before VIAC's first bar)
+
+
+def test_nyse_gap_names_are_tagged_after_the_2026_12_01_pull(daily, spans):
+    """48 NYSE members were never requested from Alpaca; map_overrides.csv ties their spells to the bars pulled later."""
+    for sym, day in (("AVB", "2020-06-01"), ("HES", "2019-06-03"), ("K", "2024-06-03"), ("IPG", "2017-06-01"), ("GAP", "2018-06-01"),
+                     ("FBIN", "2019-06-03"), ("DINO", "2019-06-03"), ("BFH", "2018-06-01"), ("COG", "2019-06-03"), ("CTRA", "2023-06-01"),
+                     ("TSO", "2016-06-01"), ("CBS", "2018-06-01"), ("CDAY", "2022-06-01"), ("DAY", "2024-06-03")):
+        assert member(daily, sym, day), (sym, day)
+    assert not member(daily, "CTRA", "2019-06-03")           # Contura Energy's bars under the reused ticker
+    assert not member(daily, "AA", "2016-11-02")             # Alcoa Corp, not Arconic Inc
+    assert not member(daily, "GPS", "2018-06-01") and not member(daily, "FBHS", "2019-06-03")   # the renamed series is tagged once, on the successor

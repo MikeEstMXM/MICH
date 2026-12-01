@@ -53,6 +53,14 @@ def test_single_symbol_hold_matches_adjusted_close_ratio_on_real_data(real, symb
         assert e == pytest.approx(10_000 * px[date.fromisoformat(d)] / px[ds[0]], abs=0.01)
 
 
+def _last_bar_date() -> str:
+    return str(duckdb.sql(f"select max(date) from '{BARS}/adjustment=raw/letter=Q/*.parquet' where symbol='QQQ'").fetchall()[0][0])
+
+
+def _sessions_since_2016() -> int:
+    return duckdb.sql(f"select count(*) from '{BARS}/adjustment=raw/letter=Q/*.parquet' where symbol='QQQ'").fetchall()[0][0]
+
+
 def test_adjusted_series_includes_dividends():
     """KO pays a quarterly dividend (~0.8% of price). adjustment=all / raw steps up on every ex-date and ends at 1.0."""
     q = f"""with a as (select date, close ac from '{BARS}/adjustment=all/letter=K/*.parquet' where symbol='KO'),
@@ -63,14 +71,14 @@ def test_adjusted_series_includes_dividends():
                    count(*) filter (where step between 0.004 and 0.012), count(*) filter (where abs(step) > 0.012)
             from y"""
     first, last, quarterly_steps, other_steps = duckdb.sql(q).fetchall()[0]
-    assert 0.6 < first < 0.85 and last == pytest.approx(1.0)
+    assert 0.6 < first < 0.85 and 0.98 < last <= 1.0 + 1e-6  # < 1 for the few days after a dividend is announced and before it goes ex (Alpaca adjusts early)
     assert 38 <= quarterly_steps <= 44  # ~4 a year over 10.9 years
     assert other_steps == 0  # KO had no split in the window, so nothing else moves the ratio
 
 
 def test_reused_tickers_are_separate_securities(real):
     cat = real.app.state.runtime["service"].cat
-    assert sorted(cat.securities[i].last_trade.isoformat() for i in cat.by_symbol["JIVE"]) == ["2017-06-09", "2026-11-27"]
+    assert sorted(cat.securities[i].last_trade.isoformat() for i in cat.by_symbol["JIVE"]) == ["2017-06-09", _last_bar_date()]
     assert len(cat.by_symbol["GPOR"]) == 2 and len(cat.by_symbol["AAPL"]) == 1
     # a run over JIVE's whole history must ask which company
     r = real.get("/api/backtest", params={"h": "JIVE:100", "p": "Max"})
@@ -90,7 +98,7 @@ def test_real_delisting_sivb(real):
 
 def test_default_benchmark_exists_and_dates_are_bounded(real):
     m = real.get("/api/meta").json()
-    assert m["last_session"] == "2026-11-27" and m["first_session"] == "2016-01-04"  # not the calendar's 2026-12-31
+    assert m["last_session"] == _last_bar_date() and m["first_session"] == "2016-01-04"  # the last bar, not the calendar's 2026-12-31
     assert real.get("/api/symbols", params={"q": "QQQ"}).json()["results"][0]["id"] == "QQQ"
 
 
@@ -123,7 +131,7 @@ def test_perf_worst_case_50_holdings_max_range_monthly_rebalance(real):
     for fill in ("open", "close"):
         r, dt = timed(real, h=_sample(real, 50, dead=10, seed=2), p="Max", s="rebal", freq="M", fill=fill, a="10002")
         assert r.status_code == 200 and dt < 3.0, dt
-        assert len(r.json()["series"]["dates"]) == 2742
+        assert len(r.json()["series"]["dates"]) == _sessions_since_2016()
 
 
 # -- S&P 500 membership tag (needs ~/data/mich/sp500 built by histdata/sp500) ----------------------------------------------

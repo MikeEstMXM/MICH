@@ -118,7 +118,7 @@ def fetch_actions(cl: AlpacaClient, start: str, end: str) -> dict[str, list[dict
     raise UpdateError("corporate actions: too many pages")
 
 
-def refresh_calendar(cl: AlpacaClient, today: date, warnings: list[str]) -> pd.DataFrame:
+def refresh_calendar(cl: AlpacaClient, today: date, warnings: list[str], save: bool = True) -> pd.DataFrame:
     """Trading calendar through the end of next year, saved when it changed. Falls back to the stored one (warning) if
     Alpaca is unreachable and the stored one still covers today."""
     p = config.bars_dir() / "calendar.parquet"
@@ -131,11 +131,26 @@ def refresh_calendar(cl: AlpacaClient, today: date, warnings: list[str]) -> pd.D
                 warnings.append(f"calendar not refreshed ({e}); used the stored one")
                 return old
         raise UpdateError(f"cannot get the trading calendar: {e}") from e
-    if not p.exists() or not pd.read_parquet(p).equals(df):
+    if save and (not p.exists() or not pd.read_parquet(p).equals(df)):
         tmp = p.with_name(f"{p.name}.tmp{os.getpid()}")
         df.to_parquet(tmp, index=False)
         tmp.replace(p)
     return df
+
+
+def extra_symbols_path() -> Path:
+    return Path(os.environ.get("MICH_EXTRA_SYMBOLS", Path(__file__).resolve().parents[1] / "extra_symbols.csv"))
+
+
+def extra_symbols() -> pd.DataFrame:
+    """Symbols wanted although neither the universe nor Alpaca's asset lists name them (e.g. NYSE members of the S&P 500
+    that left the index): histdata/bars/extra_symbols.csv (symbol, reason, added). Missing file = none."""
+    p = extra_symbols_path()
+    if not p.exists():
+        return pd.DataFrame({"symbol": []})
+    df = pd.read_csv(p, dtype=str).dropna(subset=["symbol"])
+    df["symbol"] = df["symbol"].str.strip().str.upper()
+    return df.drop_duplicates("symbol")
 
 
 def refresh_manifest(cl: AlpacaClient, warnings: list[str]) -> tuple[pd.DataFrame, list[str]]:
@@ -147,9 +162,22 @@ def refresh_manifest(cl: AlpacaClient, warnings: list[str]) -> tuple[pd.DataFram
         warnings.append(f"symbol plan not extended ({e})")
         return old, []
     new = fresh[~fresh["symbol"].isin(set(old["symbol"]))]
+    extra = extra_symbols()
+    extra = extra[~extra["symbol"].isin(set(old["symbol"]) | set(new["symbol"]))]
+    if len(extra):  # wanted by hand (extra_symbols.csv): tier 5, always pulled
+        add = pd.DataFrame({"symbol": extra["symbol"], "tier": 5, "origin": "extra_symbols", "pull": True, "skip_reason": "", "valid_shape": True})
+        new = pd.concat([new, add], ignore_index=True)
     if new.empty:
         return old, []
-    plan = pd.concat([old, new.reindex(columns=old.columns)], ignore_index=True).sort_values(["tier", "symbol"]).reset_index(drop=True)
+    new = new.reindex(columns=old.columns)
+    for c in old.columns:  # typed defaults for the columns an extra row does not have
+        if old[c].dtype == bool:
+            new[c] = new[c].fillna(False).astype(bool)
+        elif pd.api.types.is_integer_dtype(old[c]):
+            new[c] = new[c].fillna(0).astype(old[c].dtype)
+        elif old[c].dtype == object:
+            new[c] = new[c].fillna("")
+    plan = pd.concat([old, new], ignore_index=True).sort_values(["tier", "symbol"]).reset_index(drop=True)
     p = symbols.manifest_path()
     tmp = p.with_name(f"{p.name}.tmp{os.getpid()}")
     plan.to_parquet(tmp, index=False)
@@ -159,16 +187,29 @@ def refresh_manifest(cl: AlpacaClient, warnings: list[str]) -> tuple[pd.DataFram
 
 # -- corporate actions -------------------------------------------------------------------------------------------
 
+def _action_symbols(kind: str, a: dict) -> list[str]:
+    """Alpaca names the affected symbol differently per type: spin-offs `source_symbol`, unit splits `old_symbol`/`new_symbol`."""
+    if kind == "spin_offs":
+        return [a.get("source_symbol")]
+    if kind == "unit_splits":
+        return [a.get("old_symbol"), a.get("new_symbol")]
+    return [a.get("symbol")]
+
+
 def price_actions(actions: dict[str, list[dict]], lo: date, hi: date) -> list[dict]:
-    """Actions that change adjusted history, with an ex date in lo..hi."""
+    """Actions that change adjusted history, one record per affected symbol, with an ex date (unit splits: effective date) in
+    lo..hi. A record has `symbol`, `kind`, `ex` and an `id` that is unique per symbol."""
     out = []
     for kind in PRICE_ACTIONS:
         for a in actions.get(kind, []):
-            if not a.get("ex_date") or not a.get("symbol") or not a.get("id"):
+            when = a.get("ex_date") or a.get("effective_date")
+            syms = [x for x in _action_symbols(kind, a) if x]
+            if not when or not syms or not a.get("id"):
                 continue
-            ex = date.fromisoformat(a["ex_date"][:10])
+            ex = date.fromisoformat(when[:10])
             if lo <= ex <= hi:
-                out.append({**a, "kind": kind, "ex": ex})
+                for sym in syms:
+                    out.append({**a, "symbol": sym, "id": a["id"] if len(syms) == 1 else f"{a['id']}:{sym}", "kind": kind, "ex": ex})
     return out
 
 
@@ -249,7 +290,7 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
     cl = client or AlpacaClient(source="alpaca_bars_daily")
     warnings: list[str] = []
     info: dict = {}
-    cal = refresh_calendar(cl, today, warnings)
+    cal = refresh_calendar(cl, today, warnings, save=not dry_run)
     cal_days = sorted(str(d) for d in cal["date"])
     last_session = date.fromisoformat(last_completed_session(cal, today))
 
@@ -294,16 +335,17 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
         res.update(info=info, warnings=warnings, last_date=watermark.isoformat())
         return res
 
+    plan, new_in_plan = refresh_manifest(cl, warnings)
+    info["new_symbols_in_plan"] = _trim(new_in_plan)
     flags: list[dict] = []
     jump_syms: set[str] = set()
     ratio_syms: set[str] = set()
     plan_symbols = 0
+    window_new: list[str] = []
     if todo:
         start, end = todo[0], todo[-1]
-        plan, new_in_plan = refresh_manifest(cl, warnings)
         syms = sorted(plan.loc[plan["pull"], "symbol"])
         plan_symbols = len(syms)
-        info["new_symbols_in_plan"] = _trim(new_in_plan)
         log.info("window %s..%s (%d sessions), %d symbols, %d corporate actions pending", start, end, len(todo), len(syms), len(pending))
         # the pull starts at the last stored session (one overlap day): the rows we already hold show whether Alpaca revised
         # anything since (adjusted history after a dividend / split, or a raw bar amended)
@@ -321,8 +363,12 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
         new_all, all_overlap = all_w[all_w["date"].map(lambda d: d.isoformat() in keep)], all_w[all_w["date"] == watermark]
         new_all = new_all[new_all["date"].isin(set(raw["date"]))]
 
+        # only bars up to the watermark: after a crash between the append and the state save the window is already stored,
+        # and the checks must still compare it with the session before it
         recent = store.read_since("raw", watermark - timedelta(days=RECENT_DAYS))
+        recent = recent[recent["date"] <= watermark]
         recent_all = store.read_since("all", watermark - timedelta(days=RECENT_DAYS))
+        recent_all = recent_all[recent_all["date"] <= watermark]
         missing = set(raw["symbol"]) - set(recent["symbol"])
         prior = chk.prior_state(recent, store.last_bar_of("raw", missing, before=watermark) if missing else None)
         prior_all = chk.prior_state(recent_all)
@@ -346,9 +392,17 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
         if mism["only_raw"] or mism["only_all"]:
             warnings.append(f"raw and all returned different rows: {mism['only_raw']} only in raw, {mism['only_all']} only in all (e.g. {mism['examples'][:3]})")
 
+        # rows in one adjustment and not the other would be lost to the app (it joins them): re-pull those symbols' `all` history
+        gap_syms = sorted({sym for sym, _ in set(zip(raw["symbol"], raw["date"])) - set(zip(new_all["symbol"], new_all["date"]))})
+        if gap_syms:
+            warnings.append(f"{len(gap_syms)} symbols had raw bars but no adjusted bars for the window (full `all` re-pull): {', '.join(_trim(gap_syms, 8))}")
+        # what the re-pull step needs is saved BEFORE the watermark moves: a crash or a failed re-pull must not lose it
+        st["repull_pending"] = sorted(set(st.get("repull_pending", [])) | jump_syms | ratio_syms | set(gap_syms))
+        save_state(st)
         rr = store.append_rows("raw", store.to_table(raw))
         ra = store.append_rows("all", store.to_table(new_all))
         rr["revised"] = len(raw_revised)
+        window_new = sorted(an["new_symbols"])
         res["rows_added"] = {"raw": rr["rows_added"], "all": ra["rows_added"]}
         res["letters_written"] = sorted(set(rr["letters_written"]) | set(ra["letters_written"]))
         if rr["revised"]:
@@ -365,20 +419,53 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
         info["bars_per_session"] = {str(d): int(n) for d, n in sorted(per_day.items())}
         _write_flags(flags, end)
 
+    # ---- full history for symbols the store has no bar of (new listings, symbols the plan gained late, extra_symbols.csv) ----
+    stored_last = date.fromisoformat(st["last_date"])
+    cands = sorted((set(new_in_plan) | set(extra_symbols()["symbol"]) | set(window_new)) & set(plan.loc[plan["pull"], "symbol"]))
+    if cands:
+        have = set(store.rows_of("raw", set(cands), ["symbol"])["symbol"]) - set(window_new)
+        want = [c for c in cands if c not in have]
+        # a window symbol already stored only its window rows: it counts as "no history" too, so it is backfilled
+        if want:
+            old_raw, _ = pull_window(cl, want, START, stored_last.isoformat(), "raw", workers=workers, batch_size=batch_size)
+            old_all, _ = pull_window(cl, want, START, stored_last.isoformat(), "all", workers=workers, batch_size=batch_size)
+            old_all = old_all.merge(old_raw[["symbol", "date"]], on=["symbol", "date"], how="inner")  # `all` only where raw has the bar
+            br, ba = store.append_rows("raw", store.to_table(old_raw)), store.append_rows("all", store.to_table(old_all))
+            got = sorted(set(old_raw["symbol"]))
+            info["backfill"] = {"asked": len(want), "with_bars": len(got), "raw_rows": br["rows_added"], "all_rows": ba["rows_added"],
+                                "no_bars": _trim(sorted(set(want) - set(got)))}
+            res["rows_added"] = {"raw": res["rows_added"]["raw"] + br["rows_added"], "all": res["rows_added"]["all"] + ba["rows_added"]}
+            res["letters_written"] = sorted(set(res.get("letters_written", [])) | set(br["letters_written"]) | set(ba["letters_written"]))
+
     # ---- re-pull `all` history where an action (or a jump, or a ratio move) changed it ---------------------------
-    repull = sorted({a["symbol"] for a in pending} | jump_syms | ratio_syms)
-    res["all_repull"] = {"symbols": len(repull), "reasons": {"actions": len({a["symbol"] for a in pending}), "jumps": len(jump_syms), "ratio": len(ratio_syms)}}
+    carried = set(st.get("repull_pending", []))   # from an earlier run whose re-pull did not finish
+    repull = sorted({a["symbol"] for a in pending} | jump_syms | ratio_syms | carried)
+    res["all_repull"] = {"symbols": len(repull), "reasons": {"actions": len({a["symbol"] for a in pending}), "jumps": len(jump_syms), "ratio": len(ratio_syms), "carried": len(carried - jump_syms - ratio_syms)}}
     if repull:
+        # only symbols that raw holds: an action can name a symbol outside the plan (preferreds with odd shapes), and `all` must
+        # never hold a symbol `raw` does not (the app joins them)
+        raw_keys = store.rows_of("raw", set(repull), ["symbol", "date"])
+        in_raw = set(raw_keys["symbol"])
+        skipped = sorted(set(repull) - in_raw)
+        if skipped:
+            info["repull_not_in_raw"] = _trim(skipped)
+        repull = sorted(in_raw)
         full, rej = pull_window(cl, repull, START, last_session.isoformat(), "all", workers=workers, batch_size=batch_size)
+        if len(full):  # only (symbol, date) pairs raw holds: Alpaca flat-fills `all` on days it returns no raw bar (DDC 2026-11-27)
+            full = full.merge(raw_keys.drop_duplicates(), on=["symbol", "date"], how="inner")
         rp = store.replace_symbols("all", store.to_table(full), set(repull))
         res["all_repull"].update(rows_rewritten=rp["rows_rewritten"], letters_written=rp["letters_written"])
         if rp["symbols_without_rows"]:
             info["repull_no_bars"] = _trim(rp["symbols_without_rows"])
+        if rp["kept_longer"]:
+            warnings.append(f"{len(rp['kept_longer'])} symbols: Alpaca's adjusted history is now shorter than the one stored (ticker change after a split?), "
+                            f"kept the stored rows (possibly not split-adjusted): {', '.join(_trim(rp['kept_longer'], 8))}")
         stale = _settle_actions(pending, applied, full, last_session)
         if stale:
             warnings.append(f"{len(stale)} corporate actions not yet reflected in Alpaca's adjusted bars (retried tomorrow): {'; '.join(_trim(stale, 5))}")
     cutoff = (last_session - timedelta(days=LOOKBACK_DAYS + 30)).isoformat()
     st["actions_applied"] = {k: v for k, v in applied.items() if v >= cutoff}
+    st["repull_pending"] = []
     st["updated_utc"] = _now()
     save_state(st)
 

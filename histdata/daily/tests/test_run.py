@@ -68,7 +68,9 @@ def test_membership_failure_fails_the_run():
     assert code == 1 and st["errors"] == ["sp500 failed: validation"]
 
 
-def test_universe_failure_is_a_warning_until_it_lasts_too_long():
+def test_universe_failure_is_a_warning_until_it_lasts_too_long(monkeypatch):
+    day = iter(f"2026-12-{d:02d}T07:00:00+00:00" for d in range(1, 20))
+    monkeypatch.setattr(R, "_now", lambda: next(day))   # started_utc and finished_utc each take one: one day per two calls
     r = {**GOOD, "universe": bad("nasdaq down")}
     code, st = R.run_all(runner=fake(r))
     assert code == 0 and st["state"] == "warn" and st["universe_failures"] == 1
@@ -77,6 +79,35 @@ def test_universe_failure_is_a_warning_until_it_lasts_too_long():
     assert code == 1 and any("days in a row" in e for e in st["errors"])
     code, st = R.run_all(runner=fake(GOOD))  # recovers
     assert code == 0 and st["universe_failures"] == 0
+
+
+def test_reruns_on_one_day_count_as_one_universe_failure(monkeypatch):
+    monkeypatch.setattr(R, "_now", lambda: "2026-12-01T07:00:00+00:00")
+    for _ in range(R.UNIVERSE_MAX_FAILURES + 2):
+        code, st = R.run_all(runner=fake({**GOOD, "universe": bad("nasdaq down")}))
+    assert code == 0 and st["universe_failures"] == 1
+
+
+def test_a_failed_bars_step_reports_sessions_behind_as_unknown():
+    R.run_all(runner=fake(GOOD))
+    _, st = R.run_all(runner=fake({**GOOD, "bars": bad()}))
+    assert st["state"] == "failed" and st["sessions_behind"] is None
+
+
+def test_unknown_step_name_and_dry_run_on_other_steps_are_refused(capsys):
+    for argv in (["--only", "bar"], ["--dry-run", "--only", "sp500"]):
+        with pytest.raises(SystemExit) as e:
+            R.main(argv)
+        assert e.value.code == 2
+    assert not R.status_path().exists()
+
+
+def test_a_crash_inside_the_orchestrator_leaves_a_failed_status_and_exit_1(monkeypatch):
+    R.run_all(runner=fake(GOOD))
+    monkeypatch.setattr(R, "run_all", lambda **kw: (_ for _ in ()).throw(RuntimeError("disk full")))
+    assert R.main([]) == 1
+    st = json.loads(R.status_path().read_text())
+    assert st["state"] == "failed" and "disk full" in st["errors"][0] and st["last_date"] == "2026-11-30"
 
 
 def test_a_failed_run_keeps_the_last_good_date_and_success_time():
@@ -136,3 +167,15 @@ def test_command_uses_the_project_lock_and_never_prints_secrets():
     cmd = R.command(R.STEPS[1], R.status_dir() / "steps" / "bars.json")
     assert cmd[1:5] == ["run", "--frozen", "--project", str(R.HISTDATA / "bars")] and cmd[-2] == "--result-file"
     assert not any("KEY" in c or "SECRET" in c for c in cmd)
+
+
+def test_timeout_also_kills_a_grandchild_that_holds_the_pipe(tmp_path, monkeypatch):
+    """`uv run python ...` is two processes; killing only the first used to leave the reader blocked until the second ended."""
+    import time
+    (tmp_path / "proj").mkdir()
+    code = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])"
+    monkeypatch.setattr(R, "command", lambda step, rf, extra=(): [sys.executable, "-c", code])
+    monkeypatch.setattr(R, "HISTDATA", tmp_path)
+    t0 = time.monotonic()
+    r = R.run_step(R.Step("bars", "proj", "x", (), False, 1))
+    assert not r["ok"] and "timed out" in r["error"] and time.monotonic() - t0 < 10

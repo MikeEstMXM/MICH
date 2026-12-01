@@ -17,6 +17,7 @@ CAL = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30", "20
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MICH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MICH_EXTRA_SYMBOLS", str(tmp_path / "extra_symbols.csv"))   # never the real list
     return tmp_path
 
 
@@ -367,3 +368,124 @@ def test_action_reflected():
     assert update.action_reflected(div, h2) is True and update.action_reflected(div, h2.assign(adj=h2.raw)) is False
     assert update.action_reflected({**div, "rate": 0.001}, h2) is None          # too small to see through rounding
     assert update.action_reflected(div, h2.iloc[:1]) is None                    # no bar on or after the ex date
+
+
+# ---- found by the review of the first real run ----------------------------------------------------------------
+def test_spin_offs_and_unit_splits_use_their_own_field_names():
+    acts = {"spin_offs": [{"id": "so", "source_symbol": "AAA", "new_symbol": "NEWC", "ex_date": "2026-11-30"}],
+            "unit_splits": [{"id": "us", "old_symbol": "UNIT", "new_symbol": "UNIT2", "effective_date": "2026-11-30"}],
+            "forward_splits": [{"id": "fs", "symbol": "BBB", "ex_date": "2026-11-30", "new_rate": 2, "old_rate": 1}]}
+    got = {(a["symbol"], a["kind"], a["id"]) for a in update.price_actions(acts, date(2026, 11, 1), date(2026, 12, 1))}
+    assert got == {("AAA", "spin_offs", "so"), ("UNIT", "unit_splits", "us:UNIT"), ("UNIT2", "unit_splits", "us:UNIT2"), ("BBB", "forward_splits", "fs")}
+    assert set(update.jump_exempt(acts, date(2026, 11, 1), date(2026, 12, 1))) == {"AAA", "UNIT", "UNIT2", "BBB"}
+
+
+def test_an_action_on_a_symbol_raw_does_not_hold_never_creates_all_rows(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["all"]["ZZZ"] = series({"ZZZ": {"2026-11-24": 3.0, "2026-11-25": 3.0, "2026-11-27": 3.0, "2026-11-30": 3.0}})["ZZZ"]
+    cl = FakeAlpaca(w, actions={"forward_splits": [{"id": "z1", "symbol": "ZZZ", "ex_date": "2026-11-30", "new_rate": 2, "old_rate": 1}]})
+    res = run(cl)
+    assert len(store.rows_of("all", {"ZZZ"}, ["symbol"])) == 0
+    assert res["info"]["repull_not_in_raw"] == ["ZZZ"]
+
+
+def test_replace_symbols_keeps_a_longer_stored_history(data_dir):
+    seed(STORED)
+    short = store.to_table(bars_to_frame(series({"AAA": {"2026-11-25": 1.0}, "BBB": {"2026-11-23": 1.0, "2026-11-24": 1.0}})))
+    rp = store.replace_symbols("all", short, {"AAA", "BBB"})
+    assert rp["kept_longer"] == ["AAA"] and rp["symbols_replaced"] == 1       # BBB's new history starts earlier: replaced
+    assert len(store.rows_of("all", {"AAA"}, ["symbol"])) == 2
+
+
+def test_after_a_crash_between_append_and_state_save_the_jump_is_still_flagged(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["AAA"] = series({"AAA": {"2026-11-24": 10.0, "2026-11-25": 10.2, "2026-11-27": 10.4, "2026-11-30": 52.0}})["AAA"]
+    cl = FakeAlpaca(w)
+    run(cl)
+    update.state_path().write_text(json.dumps({"last_date": "2026-11-25", "actions_applied": {}}))   # the crash: data stored, state behind
+    res = run(cl)
+    assert res["flag_counts"].get("unexplained_jump") == 1
+
+
+def test_raw_rows_without_adjusted_rows_get_a_full_all_repull(data_dir):
+    seed(STORED)
+    w = new_world()
+    full_bbb = w["all"]["BBB"]
+    w["all"]["BBB"] = [b for b in full_bbb if b["t"][:10] < "2026-11-27"]      # the window's adjusted rows are missing
+    cl = FakeAlpaca(w)
+    orig = cl.get_bars
+
+    def get_bars(syms, start, end, *, adjustment="raw", **kw):
+        if adjustment == "all" and start == "2016-01-04":                        # the window pull is short; the later full re-pull is complete
+            w["all"]["BBB"] = full_bbb
+        return orig(syms, start, end, adjustment=adjustment, **kw)
+    cl.get_bars = get_bars
+    res = run(cl)
+    assert any("no adjusted bars" in x for x in res["warnings"])
+    assert len(store.rows_of("all", {"BBB"}, ["symbol"])) == 4
+
+
+def test_a_failed_repull_is_carried_to_the_next_run(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["AAA"] = series({"AAA": {"2026-11-24": 10.0, "2026-11-25": 10.2, "2026-11-27": 10.4, "2026-11-30": 52.0}})["AAA"]
+    cl = FakeAlpaca(w)
+    orig = cl.get_bars
+
+    def flaky(syms, start, end, *, adjustment="raw", **kw):
+        if adjustment == "all" and start == "2016-01-04":
+            raise AlpacaError(None, "HTTP 500")
+        return orig(syms, start, end, adjustment=adjustment, **kw)
+    cl.get_bars = flaky
+    with pytest.raises(update.UpdateError):
+        run(cl)
+    assert json.loads(update.state_path().read_text())["repull_pending"] == ["AAA"]
+    cl.get_bars = orig
+    res = run(cl)
+    assert res["all_repull"]["symbols"] == 1 and json.loads(update.state_path().read_text())["repull_pending"] == []
+
+
+def test_a_symbol_with_no_stored_bars_gets_its_history_back_to_the_start(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["NEWC"] = series({"NEWC": {"2026-11-23": 7.0, "2026-11-24": 7.0, "2026-11-25": 7.0, "2026-11-27": 7.0, "2026-11-30": 7.0}})["NEWC"]
+    w["all"]["NEWC"] = w["raw"]["NEWC"]
+    cl = FakeAlpaca(w, assets=["AAA", "BBB", "CCC", "NEWC"])
+    res = run(cl)
+    assert len(store.rows_of("raw", {"NEWC"}, ["symbol"])) == 5 and len(store.rows_of("all", {"NEWC"}, ["symbol"])) == 5
+    assert res["info"]["backfill"]["asked"] == 1
+
+
+def test_dry_run_does_not_even_save_the_calendar(data_dir):
+    seed(STORED)
+    run(FakeAlpaca(new_world()), dry_run=True)
+    assert not (config.bars_dir() / "calendar.parquet").exists()
+
+
+def test_extra_symbols_join_the_plan_and_get_their_full_history_even_on_a_day_with_no_session(data_dir, monkeypatch):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["NYSX"] = series({"NYSX": {"2026-11-23": 40.0, "2026-11-24": 41.0, "2026-11-25": 41.5, "2026-11-27": 42.0, "2026-11-30": 42.5}})["NYSX"]
+    w["all"]["NYSX"] = [dict(b, c=b["c"] - 1) for b in w["raw"]["NYSX"]]
+    cl = FakeAlpaca(w)
+    run(cl)
+    (data_dir / "extra_symbols.csv").write_text("symbol,reason,added\nNYSX,S&P 500 ex-member,2026-12-01\nNOPE,asked but Alpaca has none,2026-12-01\n")
+    res = run(cl)                                         # nothing is due (same day) but the extra symbols are
+    assert res["sessions"] == [] and res["info"]["backfill"]["asked"] == 2 and res["info"]["backfill"]["with_bars"] == 1
+    assert res["info"]["backfill"]["no_bars"] == ["NOPE"] and res["rows_added"]["raw"] == 5 and res["rows_added"]["all"] == 5
+    plan = symbols.load_or_build()
+    assert plan.loc[plan.symbol == "NYSX", ["tier", "pull"]].iloc[0].tolist() == [5, True]
+    assert list(store.rows_of("all", {"NYSX"}, ["symbol", "date", "close"]).sort_values("date")["close"])[0] == 39.0
+    res3 = run(cl)                                        # NYSX is stored now; only the one without bars is asked again
+    assert res3["info"]["backfill"]["asked"] == 1 and res3["rows_added"] == {"raw": 0, "all": 0}
+
+
+def test_replace_does_not_bring_back_all_rows_for_days_raw_does_not_have(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["all"]["AAA"] = w["all"]["AAA"] + [bar("2026-12-02", 99.0)]   # a flat-filled day raw has no bar for
+    act = {"cash_dividends": [{"id": "d1", "symbol": "AAA", "ex_date": "2026-11-30", "rate": 0.3}]}
+    run(FakeAlpaca(w, actions=act))
+    assert date(2026, 12, 2) not in set(store.rows_of("all", {"AAA"}, ["symbol", "date"])["date"])

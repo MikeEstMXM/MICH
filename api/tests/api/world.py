@@ -115,3 +115,24 @@ def build(root: Path) -> Path:
     (root / "universe").mkdir(parents=True, exist_ok=True)
     uni.to_parquet(root / "universe" / "universe.parquet", index=False)
     return root
+
+
+def build_index(root: Path) -> Path:
+    """A synthetic index-membership folder (what histdata/sp500 writes): spans only, basis 'bars' rows count.
+      AAA  member sessions 0..44, then out
+      DDD  member from session 25 (it started trading on 20) onwards
+      CCC  member from session 45 on: only its second life (sessions 40-59) is ever a member
+      BBB  an 'asof' row only (no bars matched): must be ignored
+    """
+    import json
+
+    rows = [
+        dict(index_id="sp500", spell_id="SP1", symbol="AAA", symbol_basis="bars", from_date=date(1990, 1, 2), to_date=S[44]),
+        dict(index_id="sp500", spell_id="SP2", symbol="DDD", symbol_basis="bars", from_date=S[25], to_date=None),
+        dict(index_id="sp500", spell_id="SP3", symbol="CCC", symbol_basis="bars", from_date=S[45], to_date=None),
+        dict(index_id="sp500", spell_id="SP4", symbol="BBB", symbol_basis="asof", from_date=S[0], to_date=None),
+    ]
+    root.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_parquet(root / "index_membership_spans.parquet", index=False)
+    (root / "BUILD.json").write_text(json.dumps({"index_id": "sp500", "as_of": "2024-03-28", "bars_last_session": S[-1].isoformat()}))
+    return root

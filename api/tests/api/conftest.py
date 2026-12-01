@@ -14,8 +14,13 @@ def data_dir(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def settings(data_dir, tmp_path_factory):
-    return Settings(data_dir=data_dir, cache_dir=tmp_path_factory.mktemp("cache"), run_rate_burst=1000, run_rate_per_min=1000,
+def index_dir(tmp_path_factory):
+    return world.build_index(tmp_path_factory.mktemp("index"))
+
+
+@pytest.fixture(scope="session")
+def settings(data_dir, index_dir, tmp_path_factory):
+    return Settings(data_dir=data_dir, index_dir=index_dir, cache_dir=tmp_path_factory.mktemp("cache"), run_rate_burst=1000, run_rate_per_min=1000,
                     light_rate_burst=1000, light_rate_per_min=1000)
 
 

@@ -25,10 +25,10 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, ClassVar, Mapping, Sequence
 
-from .model import Order, Status
+from .model import MarketData, Order, Status
 
 # Query-string names the app uses for itself; a strategy parameter may not reuse them.
-RESERVED_PARAM_NAMES = frozenset({"h", "from", "to", "p", "a", "s", "b", "fee", "slip", "fill", "r"})
+RESERVED_PARAM_NAMES = frozenset({"h", "from", "to", "p", "a", "s", "b", "fee", "slip", "fill", "r", "u"})
 
 
 class ParamError(ValueError):
@@ -97,10 +97,13 @@ class DayContext:
 
     __slots__ = (
         "date", "index", "_sessions", "cash", "equity", "_positions", "_last_price", "_status", "_history",
+        "_market", "_members_only",
     )
 
-    def __init__(self, sessions: list[date]):
+    def __init__(self, sessions: list[date], market: "MarketData | None" = None, members_only: str | None = None):
         self._sessions = sessions
+        self._market = market
+        self._members_only = members_only
         self.date: date = sessions[0]
         self.index = 0
         self.cash = 0.0
@@ -124,6 +127,28 @@ class DayContext:
     @property
     def is_new_quarter(self) -> bool:
         return self.is_new_month and self.date.month in (1, 4, 7, 10)
+
+    # -- index membership (point in time: as of today) -----------------------------------------------------------
+    @property
+    def members_only(self) -> str | None:
+        """The index this run may buy from (``"sp500"``), or None when it is not restricted."""
+        return self._members_only
+
+    def in_index(self, security_id: str, index_id: str) -> bool:
+        """Is this security a member of the index today? False when the run carries no data for that index."""
+        m = self._market
+        return m is not None and index_id in m.indexes and m.is_member(index_id, security_id, self.date)
+
+    def index_members(self, index_id: str) -> tuple[str, ...]:
+        """Securities of this run that are members of the index today."""
+        m = self._market
+        if m is None or index_id not in m.indexes:
+            return ()
+        return tuple(sid for sid in m.securities if m.is_member(index_id, sid, self.date))
+
+    def eligible(self, security_id: str) -> bool:
+        """May the run buy this security today? True unless the run is limited to an index it is not in today."""
+        return self._members_only is None or self.in_index(security_id, self._members_only)
 
     # -- market and portfolio ------------------------------------------------------------------------------------
     def status(self, security_id: str) -> Status:

@@ -21,11 +21,12 @@ from mich_api.main import create_app
 DATA = Path(os.environ.get("MICH_REAL_DATA", Path.home() / "data/mich/nasdaq"))
 pytestmark = pytest.mark.skipif(not (DATA / "bars" / "calendar.parquet").exists(), reason="real data not available")
 BARS = DATA / "bars"
+INDEX = Path(os.environ.get("MICH_REAL_INDEX", Path.home() / "data/mich/sp500"))  # built by histdata/sp500
 
 
 @pytest.fixture(scope="module")
 def real(tmp_path_factory):
-    cfg = Settings(data_dir=DATA, cache_dir=tmp_path_factory.mktemp("realcache"), run_rate_burst=1000, run_rate_per_min=100000,
+    cfg = Settings(data_dir=DATA, index_dir=INDEX, cache_dir=tmp_path_factory.mktemp("realcache"), run_rate_burst=1000, run_rate_per_min=100000,
                    light_rate_burst=1000, light_rate_per_min=100000)
     with TestClient(create_app(cfg)) as c:
         yield c
@@ -123,3 +124,42 @@ def test_perf_worst_case_50_holdings_max_range_monthly_rebalance(real):
         r, dt = timed(real, h=_sample(real, 50, dead=10, seed=2), p="Max", s="rebal", freq="M", fill=fill, a="10002")
         assert r.status_code == 200 and dt < 3.0, dt
         assert len(r.json()["series"]["dates"]) == 2742
+
+
+# -- S&P 500 membership tag (needs ~/data/mich/sp500 built by histdata/sp500) ----------------------------------------------
+needs_index = pytest.mark.skipif(not (INDEX / "index_membership_spans.parquet").exists(), reason="S&P 500 tables not built")
+
+
+@needs_index
+def test_meta_lists_sp500(real):
+    ix = real.get("/api/meta").json()["indexes"]
+    assert [i["id"] for i in ix] == ["sp500"] and ix[0]["label"] == "S&P 500" and ix[0]["as_of"]
+
+
+@needs_index
+def test_membership_ranges_follow_the_company_not_the_ticker(real):
+    res = {r["query"]: r["matches"] for r in real.get("/api/securities", params={"ids": "GOOG,GOOGL,META,IR,TSLA"}).json()["results"]}
+    for dual in ("GOOG", "GOOGL"):  # both classes are separate members from the start of the data
+        assert res[dual][0]["indexes"]["sp500"][0] == ["2016-01-04", None]
+    assert res["META"][0]["indexes"]["sp500"] == [["2016-01-04", None]]  # FB history is stitched under META in the bars
+    assert res["TSLA"][0]["indexes"]["sp500"] == [["2020-12-21", None]]
+    # IR bars before 2020-03-03 are Gardner Denver (a different company from the Ingersoll-Rand plc that was a member as IR's
+    # predecessor ticker, now TT): the tag on IR starts on 2020-03-03, and TT carries the older membership
+    assert [m["indexes"] for m in res["IR"]] == [{"sp500": [["2020-03-03", None]]}]
+
+
+@needs_index
+def test_run_limited_to_sp500_waits_for_tesla_to_join_and_keeps_a_delisted_member(real):
+    q = {"h": "AAPL:40,TSLA:30,SIVB:30", "from": "2019-01-02", "to": "2022-12-30", "fill": "open", "slip": "0", "b": "QQQ"}
+    free = real.get("/api/backtest", params=q).json()
+    lim = real.get("/api/backtest", params={**q, "u": "sp500"}).json()
+    f = {h["id"]: h for h in free["holdings"]}
+    h = {x["id"]: x for x in lim["holdings"]}
+    assert all(x["end_value"] > 0 for x in lim["holdings"] if x["id"] != "SIVB")
+    # TSLA entered on 2020-12-21: 2 years of the 4-year window, so the limited run earns less than a run that held it from 2019
+    assert 400 < h["TSLA"]["index_sessions"] < 520
+    assert h["TSLA"]["return"] < f["TSLA"]["return"]
+    assert h["AAPL"]["index_sessions"] == lim["range"]["sessions"]
+    assert h["SIVB"]["index_sessions"] == lim["range"]["sessions"] and h["SIVB"]["delisted"] is False  # still alive at the end of 2022
+    rej = [e for e in lim["events"] if e["kind"] == "order_rejected"]
+    assert [e["symbol"] for e in rej] == ["TSLA"] and rej[0]["date"] == "2019-01-02"

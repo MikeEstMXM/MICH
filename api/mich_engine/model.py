@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
+from typing import Mapping, Sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,12 +43,28 @@ class SecurityData:
     delist_reason: str | None = None
 
 
+DateRanges = Sequence[tuple[date, date]]  # inclusive (first, last) member days, sorted, not overlapping
+
+
+def in_ranges(ranges: DateRanges, d: date) -> bool:
+    i = bisect_right(ranges, (d, date.max)) - 1
+    return i >= 0 and ranges[i][0] <= d <= ranges[i][1]
+
+
 @dataclass(slots=True)
 class MarketData:
-    """Everything the engine may look at: the sessions of the run window and the securities that trade in it."""
+    """Everything the engine may look at: the sessions of the run window and the securities that trade in it.
+
+    ``indexes`` tags company-days with index membership, point in time: index id (``"sp500"``) -> security id ->
+    inclusive date ranges in which that security was a member. A security that is missing from an index was never in it.
+    """
 
     sessions: list[date]
     securities: dict[str, SecurityData]
+    indexes: Mapping[str, Mapping[str, DateRanges]] = field(default_factory=dict)
+
+    def is_member(self, index_id: str, security_id: str, d: date) -> bool:
+        return in_ranges(self.indexes[index_id].get(security_id, ()), d)
 
     def __post_init__(self) -> None:
         if len(self.sessions) < 2:
@@ -123,6 +141,9 @@ class RunConfig:
     fill: str = "next_open"  # "next_open" | "close"
     fee_bps: float = 0.0
     slippage_bps: float = 5.0
+    # Index id (``"sp500"``): when set, a security can only be *bought* on a session where it is a member of that index
+    # (point in time). Sales are never blocked, so a holding that leaves the index can still be trimmed or sold.
+    members_only: str | None = None
 
     def __post_init__(self) -> None:
         if self.fill not in ("next_open", "close"):

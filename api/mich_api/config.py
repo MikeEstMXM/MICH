@@ -13,6 +13,7 @@ def _int(name: str, default: int) -> int:
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = Path(os.environ.get("MICH_DATA_DIR", "/data/mich/nasdaq"))
+    index_dir: Path = Path(os.environ.get("MICH_INDEX_DIR", "/data/mich/sp500"))  # index membership tables (optional)
     cache_dir: Path = Path(os.environ.get("MICH_CACHE_DIR", "/tmp/mich-sim-cache"))
     # public-exposure limits
     max_holdings: int = 50

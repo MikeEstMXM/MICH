@@ -57,6 +57,7 @@ class _Sim:
         self.events: list[Event] = []
         self.slip = config.slippage_bps / 10_000.0
         self.fee = config.fee_bps / 10_000.0
+        self.refused: set[str] = set()  # securities whose purchases are being refused as non-members (one event per stretch)
 
     # -- accounting ------------------------------------------------------------------------------------------------
     def equity(self, marks: dict[str, float] | None = None) -> float:
@@ -132,6 +133,16 @@ class _Sim:
                 raise ValueError(f"unknown order kind {o.kind!r}")
             proj[sid] = max(0.0, x)
             notes.setdefault(sid, o.note)
+        if self.cfg.members_only:  # limited to an index: no purchase of a security that is not a member today
+            index = self.cfg.members_only
+            for sid in list(proj):
+                if self.market.is_member(index, sid, d):
+                    self.refused.discard(sid)
+                elif proj[sid] > self.shares[sid]:
+                    proj[sid] = self.shares[sid]
+                    if sid not in self.refused:
+                        self.refused.add(sid)
+                        self.events.append(Event("order_rejected", d, sid, {"reason": f"not in the {index} on this day"}))
         sells: list[tuple[str, float, str]] = []
         buys: list[tuple[str, float, str]] = []
         for sid, target in proj.items():
@@ -177,10 +188,12 @@ def run_backtest(market: MarketData, strategy: Strategy, config: RunConfig | Non
         for bar in sd.bars.values():
             if not all(math.isfinite(v) and v > 0 for v in (bar.open, bar.high, bar.low, bar.close)):
                 raise ValueError(f"{sd.id}: prices must be finite and positive")
+    if cfg.members_only and cfg.members_only not in market.indexes:
+        raise ValueError(f"no membership data for index {cfg.members_only!r}")
     sim = _Sim(market, strategy, cfg)
     sessions, secs = market.sessions, market.securities
     n = len(sessions)
-    ctx = DayContext(sessions)
+    ctx = DayContext(sessions, market, cfg.members_only)
     ctx._positions, ctx._last_price = MappingProxyType(sim.shares), MappingProxyType(sim.last_px)
     ctx._status, ctx._history = MappingProxyType(sim.status), MappingProxyType(sim.hist)
 

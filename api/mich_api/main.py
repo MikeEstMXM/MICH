@@ -16,6 +16,7 @@ from . import service as svc
 from .catalog import load_catalog
 from .config import Settings
 from .errors import ApiError, bad
+from .indexes import IndexData
 from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
 from .store import BarStore
@@ -31,7 +32,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         t = time.monotonic()
         cat, version = load_catalog(cfg.data_dir, cfg.cache_dir, cfg.duckdb_memory_limit)
-        state["service"] = svc.SimService(cfg, cat, BarStore(cfg), version)
+        indexes = IndexData.load(cfg.index_dir)
+        if indexes.signature:  # a new membership file must not be served from results cached under the old one
+            version = f"{version}-{indexes.signature}"
+        state["service"] = svc.SimService(cfg, cat, BarStore(cfg), version, indexes)
         state["search"] = SearchIndex(cat)
         state["slots"] = state["service"].slots
         log.info("catalogue ready: %d securities, %s..%s, %.1fs", len(cat.securities), cat.first_session,
@@ -112,6 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "first_session": c.first_session.isoformat(), "last_session": c.last_session.isoformat(),
             "sessions": len(c.sessions), "securities": len(c.securities), "data_version": s.version,
             "periods": list(svc.PERIODS),
+            "indexes": [{"id": i, "label": s.indexes.label(i), **s.indexes.info.get(i, {})} for i in s.indexes.ids],
             "limits": {"max_holdings": cfg.max_holdings, "min_amount": svc.MIN_AMOUNT, "max_amount": svc.MAX_AMOUNT,
                        "max_bps": svc.MAX_BPS, "compute_timeout_s": cfg.compute_timeout_s},
             "defaults": {"amount": 10000, "strategy": "hold", "benchmark": "QQQ", "fee_bps": 0, "slippage_bps": 5,
@@ -151,7 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "id": s.id, "symbol": s.symbol, "name": s.name, "type": s.security_type,
             "first_trade": iso(s.first_trade), "last_trade": iso(s.last_trade), "delisted": s.delisted,
             "delist_date": iso(s.delist_date), "successor_symbol": s.successor_symbol,
-            "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions,
+            "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions, "indexes": state["service"].indexes.tags(s),
         } for s in found]}, headers={"Cache-Control": "public, max-age=300"})
 
     @app.get("/api/securities")
@@ -176,7 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "id": s.id, "symbol": s.symbol, "name": s.name, "type": s.security_type, "first_trade": iso(s.first_trade),
                 "last_trade": iso(s.last_trade), "delisted": s.delisted, "delist_date": iso(s.delist_date),
                 "successor_symbol": s.successor_symbol, "lives": s.lives_for_symbol, "data_gaps": s.missing_sessions,
-                "bad_prices": s.bad_prices} for s in found]})
+                "bad_prices": s.bad_prices, "indexes": state["service"].indexes.tags(s)} for s in found]})
         return JSONResponse({"results": out}, headers={"Cache-Control": "public, max-age=300"})
 
     @app.get("/api/backtest")

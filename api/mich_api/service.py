@@ -22,12 +22,14 @@ from mich_engine.strategy import RESERVED_PARAM_NAMES
 from .catalog import Catalog, Security
 from .config import Settings
 from .errors import ApiError, bad
+from .indexes import IndexData
 from .ratelimit import RateLimiter
 from .store import BarStore
 
 PERIODS = ("1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "Max")
 ID_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}(@[0-9]{4}-[0-9]{2}-[0-9]{2})?", re.ASCII)
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+UNIVERSE_RE = re.compile(r"[a-z0-9]{1,16}", re.ASCII)
 NUM_RE = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,8})?", re.ASCII)
 MIN_AMOUNT, MAX_AMOUNT = 100.0, 100_000_000.0
 MAX_BPS = 500.0
@@ -101,6 +103,7 @@ class RunRequest:
     fee_bps: float
     slippage_bps: float
     fill: str
+    universe: str | None = None  # index id: only members of it (on the day) can be bought
 
 
 def parse_run(query: list[tuple[str, str]], settings: Settings) -> RunRequest:
@@ -150,6 +153,9 @@ def parse_run(query: list[tuple[str, str]], settings: Settings) -> RunRequest:
     fill = seen.get("fill", "open")
     if fill not in ("open", "close"):
         raise bad("invalid_fill", "fill must be 'open' or 'close'", "fill")
+    universe = seen.get("u")
+    if universe is not None and not UNIVERSE_RE.fullmatch(universe):
+        raise bad("invalid_universe", "u is not a valid index id", "u")
     period = seen.get("p")
     if period is not None and period not in PERIODS:
         raise bad("invalid_period", f"p must be one of {', '.join(PERIODS)}", "p")
@@ -158,14 +164,15 @@ def parse_run(query: list[tuple[str, str]], settings: Settings) -> RunRequest:
         amount=_num("a", seen.get("a", "10000"), MIN_AMOUNT, MAX_AMOUNT), strategy=strategy,
         strategy_params=tuple(sorted((p.name, seen[p.name]) for p in strat_cls.params if p.name in seen)),
         benchmark=bench, fee_bps=_num("fee", seen.get("fee", "0"), 0, MAX_BPS),
-        slippage_bps=_num("slip", seen.get("slip", "5"), 0, MAX_BPS), fill=fill)
+        slippage_bps=_num("slip", seen.get("slip", "5"), 0, MAX_BPS), fill=fill, universe=universe)
 
 
 # -- the service -----------------------------------------------------------------------------------------------------
 
 class SimService:
-    def __init__(self, settings: Settings, catalog: Catalog, store: BarStore, data_version: str):
+    def __init__(self, settings: Settings, catalog: Catalog, store: BarStore, data_version: str, indexes: IndexData | None = None):
         self.s, self.cat, self.store, self.version = settings, catalog, store, data_version
+        self.indexes = indexes or IndexData()
         self._cache: OrderedDict[tuple, dict] = OrderedDict()
         self._cache_lock = Lock()
         self.slots = BoundedSemaphore(settings.max_concurrent_runs)  # runs computing at once
@@ -210,6 +217,9 @@ class SimService:
         if req.fill == "close" and not strat_cls.allows_close_fill:
             raise bad("fill_not_allowed", f"{strat_cls.label} reacts to prices, so it must fill at the next open "
                       "(filling at the close that produced the signal would be look-ahead)", "fill")
+        if req.universe is not None and req.universe not in self.indexes.ids:
+            have = ", ".join(self.indexes.ids) or "none loaded"
+            raise bad("invalid_universe", f"u must be one of: {have}", "u")
         d0, d1, i0, i1 = resolve_range(self.cat, req.start, req.end, req.period)
 
         picked: list[tuple[Security, float]] = []
@@ -227,7 +237,7 @@ class SimService:
                       symbol=bench.symbol, first_trade=bench.first_trade.isoformat())
 
         key = (self.version, tuple(sorted((s.id, w) for s, w in picked)), d0, d1, bench.id, req.amount, req.strategy,
-               req.strategy_params, req.fee_bps, req.slippage_bps, req.fill)
+               req.strategy_params, req.fee_bps, req.slippage_bps, req.fill, req.universe)
         params = self._params(req, d0, d1, picked, bench)
         with self._cache_lock:
             hit = self._cache.get(key)
@@ -268,11 +278,13 @@ class SimService:
             raise bad("bad_data", f"{data[sym].symbol} has unusable adjusted prices in this period", "h", symbol=data[sym].symbol)
         sessions = self.cat.sessions[i0:i1 + 1]
         cfg = RunConfig(initial_cash=req.amount, fill="next_open" if req.fill == "open" else "close",
-                        fee_bps=req.fee_bps, slippage_bps=req.slippage_bps)
+                        fee_bps=req.fee_bps, slippage_bps=req.slippage_bps, members_only=req.universe)
+        ref_cfg = RunConfig(initial_cash=req.amount, fill=cfg.fill, fee_bps=req.fee_bps, slippage_bps=req.slippage_bps)  # benchmark: never limited
+        tags = ({req.universe: {s.id: self.indexes.for_security(req.universe, s) for s, _ in picked}} if req.universe else {})
         try:
-            main = run_backtest(MarketData(sessions, {s.id: data[s.id] for s, _ in picked}), strategy, cfg, deadline)
+            main = run_backtest(MarketData(sessions, {s.id: data[s.id] for s, _ in picked}, tags), strategy, cfg, deadline)
             bench_strategy = get_strategy("hold").build({bench.id: 1.0}, {})
-            ref = run_backtest(MarketData(sessions, {bench.id: data[bench.id]}), bench_strategy, cfg, deadline)
+            ref = run_backtest(MarketData(sessions, {bench.id: data[bench.id]}), bench_strategy, ref_cfg, deadline)
         except BacktestAborted:
             raise ApiError(504, "timeout", "That run took too long. Try fewer holdings or a shorter period.") from None
         except ValueError:  # the engine refused the prices (non-finite or not positive)
@@ -287,7 +299,15 @@ class SimService:
             "holdings": [{"id": s.id, "symbol": s.symbol, "weight": w} for s, w in picked],
             "from": iso(d0), "to": iso(d1), "period": req.period if req.start is None else None, "amount": req.amount,
             "strategy": {"key": req.strategy, "params": dict(req.strategy_params)},
-            "benchmark": bench.id, "fee_bps": req.fee_bps, "slippage_bps": req.slippage_bps, "fill": req.fill}
+            "benchmark": bench.id, "fee_bps": req.fee_bps, "slippage_bps": req.slippage_bps, "fill": req.fill,
+            "universe": req.universe}
+
+    def _member_sessions(self, index_id: str, sec: Security, d0: date, d1: date) -> int:
+        """Sessions of the run in which this security was a member of the index."""
+        sessions, n = self.cat.sessions, 0
+        for lo, hi in self.indexes.for_security(index_id, sec):
+            n += max(0, bisect_right(sessions, min(hi, d1)) - bisect_left(sessions, max(lo, d0)))
+        return n
 
     # -- output ----------------------------------------------------------------------------------------------------
     def _shape(self, req, d0, d1, picked, bench, main: BacktestResult, ref: BacktestResult, params: dict) -> dict:
@@ -323,6 +343,7 @@ class SimService:
                 "delisted": h.delisted, "last_trade": iso(sec.last_trade) if h.delisted else None,
                 "delist_date": iso(sec.delist_date) if h.delisted else None,
                 "first_trade": iso(sec.first_trade), "starts_later": sec.first_trade > d0,
+                **({"index_sessions": self._member_sessions(req.universe, sec, d0, d1)} if req.universe else {}),
             })
         bench_sec = {bench.id: bench}
         return {
@@ -339,7 +360,7 @@ class SimService:
             "benchmark_events": [event(e, bench_sec) for e in ref.events],
             "costs": {"fees_paid": round(main.fees_paid, 2), "traded": round(main.traded_notional, 2),
                       "trades": len(main.fills)},
-            "assumptions": assumptions(req),
+            "assumptions": assumptions(req, self.indexes.label(req.universe) if req.universe else None),
             "meta": {"data_version": self.version, "last_session": iso(self.cat.last_session)},
         }
 
@@ -348,7 +369,7 @@ def _f(x: float | None, nd: int = 6) -> float | None:
     return None if x is None or not math.isfinite(x) else round(x, nd)
 
 
-def assumptions(req: RunRequest) -> list[str]:
+def assumptions(req: RunRequest, index_label: str | None = None) -> list[str]:
     fill = ("Orders fill at the next session's open (the first purchase at the first session's open)."
             if req.fill == "open" else "Orders fill at the same session's close.")
     return [
@@ -358,7 +379,9 @@ def assumptions(req: RunRequest) -> list[str]:
         "Delisted stocks are sold at their last trading price; the cash is not reinvested until the next rebalance, if any.",
         "Missing sessions carry the last price forward and are flagged.",
         "Sharpe ratio uses a 0% risk-free rate and 252 sessions a year. Fractional shares, no leverage, no shorting.",
-    ]
+    ] + ([f"Limited to {index_label} members: a stock is only bought on days it is in the index (membership as it was that day, "
+          "from community-maintained sources). A purchase on any other day is skipped and listed under events, sales are never "
+          "blocked, and a holding that leaves the index is kept. The benchmark is not limited."] if index_label else [])
 
 
 def strategies_list() -> list[dict]:

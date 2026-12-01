@@ -37,7 +37,7 @@ uv sync
 uv run python -m mich_sp500 ingest --from <folder with membership.parquet + membership_bars_symbol_map.parquet>   # only for a new source drop
 uv run python -m mich_sp500 build [--as-of YYYY-MM-DD]     # ~6 s; default build date = today
 uv run python -m mich_sp500 validate                        # member count 500-507 on every session, daily == spans x bars
-uv run pytest -q                                            # 27 tests (17 on a synthetic world, 10 on the real tables)
+uv run pytest -q                                            # 39 tests (synthetic world + the real tables)
 ```
 
 The daily update (`histdata/daily`) runs `uv run python -m mich_sp500 update` after the new bars land: it rebuilds into a scratch
@@ -69,6 +69,10 @@ check is what shows it.
   members (AVB, K, IPG, HES, DFS, TWX, AET ...) had never been requested from Alpaca; they and six predecessor tickers (TSO, BHI, COG, PX, CBS,
   CDAY) are now in `histdata/bars/extra_symbols.csv`, and `map_overrides.csv` ties 54 as-of stretches to their bars
   (`scripts/gen_gap_overrides.py` made the rows and refuses a stretch with a gap, zero-volume bars or a 100% one-day move).
+  Counting only tagged rows (not as-of spans) the daily table has 497-506 members per session: 197 sessions are below 502, 170 of them in 2016.
+  Known bad data: Alpaca's `adjustment=all` for TGNA is wrong before 2017-06-01 (the Cars.com spin-off is booked as a 3:1 reverse split: `all` close
+  drops 78% that day, raw 35%; adjusted prices there are about 3x too low and volume divided by 3). Raw is right. A backtest through that date on TGNA in
+  the app uses the wrong series.
   Still without bars (2,638 member-days, `asof` rows): STI (990 sessions: SunTrust, ticker reused), SKYD/PARA 2022-02..2025-08 (869),
   FTI (261: FMC Technologies, ticker reused), ARNC before 2016-11-01 (210: Alcoa Inc, AA's 2016 bars are Alcoa Corp), TE (125), SNDK (91),
   and a few non-session tails. Renamed companies are tagged on the successor ticker, which carries the whole identical series

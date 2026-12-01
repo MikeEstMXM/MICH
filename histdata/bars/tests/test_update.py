@@ -489,3 +489,32 @@ def test_replace_does_not_bring_back_all_rows_for_days_raw_does_not_have(data_di
     act = {"cash_dividends": [{"id": "d1", "symbol": "AAA", "ex_date": "2026-11-30", "rate": 0.3}]}
     run(FakeAlpaca(w, actions=act))
     assert date(2026, 12, 2) not in set(store.rows_of("all", {"AAA"}, ["symbol", "date"])["date"])
+
+
+def test_a_failed_backfill_of_a_new_symbol_is_retried_the_next_day(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["NEWC"] = series({"NEWC": {"2026-11-23": 7.0, "2026-11-24": 7.0, "2026-11-25": 7.0, "2026-11-27": 7.0, "2026-11-30": 7.0}})["NEWC"]
+    w["all"]["NEWC"] = w["raw"]["NEWC"]
+    cl = FakeAlpaca(w, assets=["AAA", "BBB", "CCC", "NEWC"])
+    orig = cl.get_bars
+
+    def flaky(syms, start, end, *, adjustment="raw", **kw):
+        if start == "2016-01-04":
+            raise AlpacaError(None, "HTTP 500")
+        return orig(syms, start, end, adjustment=adjustment, **kw)
+    cl.get_bars = flaky
+    with pytest.raises(update.UpdateError):
+        run(cl)
+    assert len(store.rows_of("raw", {"NEWC"}, ["symbol"])) == 2                 # only the window made it
+    cl.get_bars = orig
+    res = run(cl, today=date(2026, 12, 1))
+    assert len(store.rows_of("raw", {"NEWC"}, ["symbol"])) == 5 and res["info"]["backfill"]["asked"] == 1
+
+
+def test_all_row_without_a_raw_bar_is_not_appended_in_the_window(data_dir):
+    seed(STORED)
+    w = new_world()
+    w["raw"]["AAA"] = [b for b in w["raw"]["AAA"] if b["t"][:10] != "2026-11-30"]     # raw has no AAA bar on 11-30, `all` does
+    res = run(FakeAlpaca(w), force=True)                                              # 2 of 3 bars: below the count gate, forced
+    assert date(2026, 11, 30) not in set(store.rows_of("all", {"AAA"}, ["symbol", "date"])["date"])

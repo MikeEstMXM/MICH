@@ -80,6 +80,10 @@
 * **Alpaca adjusts `all` ahead of the ex-date:** on 2026-12-01 the 11-30 bar of KO already carried the dividend that went ex on 12-01 (ratio 0.9945), while its older
   history did not. The action becomes pending on the next run (ex date <= last session), when the full re-pull makes the history consistent. Until then a
   one-day step of about the dividend size shows in `all` for such names. Not fixed: pending actions are only looked at from their ex date.
+* **Second review (fresh subagent, 2026-12-01) found and fixed:** the window path appended `all` rows by date only (now by (symbol, date)); a failed
+  full-history backfill of a new listing was forgotten (now `backfill_pending` in the state file); the manifest's text columns were NaN for the extras
+  (pandas `str` dtype); a wanted symbol that the plan marks `pull=False` is now a warning. Left: an extra Alpaca has no bars for is asked again every day (a
+  few calls); old tickers ADS, FBHS, GPS, HFC are stored as duplicates of BFH, FBIN, GAP, DINO (the researcher's list; never tagged).
 * **Extra symbols are a list in git, not a rule.** 48 never-requested NYSE S&P names (researcher t_2b08e023) all returned bars (48/48, 68,212 rows per
   adjustment); six predecessor tickers too (7,203 rows). Rejected: pulling every NYSE asset (+~10k symbols per day for nothing).
 * **Dead end considered:** pulling `adjustment=split`/`dividend` separately to get exact action factors: not needed once `all` is re-pulled.

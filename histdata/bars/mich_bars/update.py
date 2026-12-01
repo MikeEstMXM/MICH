@@ -175,7 +175,7 @@ def refresh_manifest(cl: AlpacaClient, warnings: list[str]) -> tuple[pd.DataFram
             new[c] = new[c].fillna(False).astype(bool)
         elif pd.api.types.is_integer_dtype(old[c]):
             new[c] = new[c].fillna(0).astype(old[c].dtype)
-        elif old[c].dtype == object:
+        elif pd.api.types.is_string_dtype(old[c]) or old[c].dtype == object:
             new[c] = new[c].fillna("")
     plan = pd.concat([old, new], ignore_index=True).sort_values(["tier", "symbol"]).reset_index(drop=True)
     p = symbols.manifest_path()
@@ -337,6 +337,10 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
 
     plan, new_in_plan = refresh_manifest(cl, warnings)
     info["new_symbols_in_plan"] = _trim(new_in_plan)
+    fresh_wanted = sorted(set(new_in_plan) - set(extra_symbols()["symbol"]))   # extras are re-derived from the file every run
+    if fresh_wanted:  # remembered until their history is stored: the plan will not call them new again tomorrow
+        st["backfill_pending"] = sorted(set(st.get("backfill_pending", [])) | set(fresh_wanted))
+        save_state(st)
     flags: list[dict] = []
     jump_syms: set[str] = set()
     ratio_syms: set[str] = set()
@@ -361,7 +365,7 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
             raw_w = raw_w.drop(outside.index)
         raw, raw_overlap = raw_w[raw_w["date"].map(lambda d: d.isoformat() in keep)], raw_w[raw_w["date"] == watermark]
         new_all, all_overlap = all_w[all_w["date"].map(lambda d: d.isoformat() in keep)], all_w[all_w["date"] == watermark]
-        new_all = new_all[new_all["date"].isin(set(raw["date"]))]
+        new_all = new_all.merge(raw[["symbol", "date"]], on=["symbol", "date"], how="inner")   # `all` only where raw has that very bar
 
         # only bars up to the watermark: after a crash between the append and the state save the window is already stored,
         # and the checks must still compare it with the session before it
@@ -398,6 +402,7 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
             warnings.append(f"{len(gap_syms)} symbols had raw bars but no adjusted bars for the window (full `all` re-pull): {', '.join(_trim(gap_syms, 8))}")
         # what the re-pull step needs is saved BEFORE the watermark moves: a crash or a failed re-pull must not lose it
         st["repull_pending"] = sorted(set(st.get("repull_pending", [])) | jump_syms | ratio_syms | set(gap_syms))
+        st["backfill_pending"] = sorted(set(st.get("backfill_pending", [])) | set(an["new_symbols"]) | (set(new_in_plan) - set(extra_symbols()["symbol"])))
         save_state(st)
         rr = store.append_rows("raw", store.to_table(raw))
         ra = store.append_rows("all", store.to_table(new_all))
@@ -421,9 +426,14 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
 
     # ---- full history for symbols the store has no bar of (new listings, symbols the plan gained late, extra_symbols.csv) ----
     stored_last = date.fromisoformat(st["last_date"])
-    cands = sorted((set(new_in_plan) | set(extra_symbols()["symbol"]) | set(window_new)) & set(plan.loc[plan["pull"], "symbol"]))
+    carried_new = set(st.get("backfill_pending", []))   # from a run whose backfill did not finish
+    wanted = set(new_in_plan) | set(extra_symbols()["symbol"]) | set(window_new) | carried_new
+    not_pulled = sorted(wanted & set(plan.loc[~plan["pull"], "symbol"]))
+    if not_pulled:
+        warnings.append(f"{len(not_pulled)} wanted symbols are in the plan but marked not to be pulled (skip_reason): {', '.join(_trim(not_pulled, 8))}")
+    cands = sorted(wanted & set(plan.loc[plan["pull"], "symbol"]))
     if cands:
-        have = set(store.rows_of("raw", set(cands), ["symbol"])["symbol"]) - set(window_new)
+        have = set(store.rows_of("raw", set(cands), ["symbol"])["symbol"]) - set(window_new) - carried_new
         want = [c for c in cands if c not in have]
         # a window symbol already stored only its window rows: it counts as "no history" too, so it is backfilled
         if want:
@@ -451,6 +461,9 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
             info["repull_not_in_raw"] = _trim(skipped)
         repull = sorted(in_raw)
         full, rej = pull_window(cl, repull, START, last_session.isoformat(), "all", workers=workers, batch_size=batch_size)
+        no_adj = raw_keys.merge(full[["symbol", "date"]], on=["symbol", "date"], how="left", indicator=True).query("_merge == 'left_only'") if len(full) else raw_keys.iloc[0:0]
+        if len(no_adj):
+            warnings.append(f"after the re-pull {len(no_adj)} raw bars of {no_adj['symbol'].nunique()} symbols have no adjusted bar: {', '.join(_trim(sorted(set(no_adj['symbol'])), 8))}")
         if len(full):  # only (symbol, date) pairs raw holds: Alpaca flat-fills `all` on days it returns no raw bar (DDC 2026-11-27)
             full = full.merge(raw_keys.drop_duplicates(), on=["symbol", "date"], how="inner")
         rp = store.replace_symbols("all", store.to_table(full), set(repull))
@@ -466,6 +479,7 @@ def _run(today: date, client, dry_run: bool, force: bool, workers: int, batch_si
     cutoff = (last_session - timedelta(days=LOOKBACK_DAYS + 30)).isoformat()
     st["actions_applied"] = {k: v for k, v in applied.items() if v >= cutoff}
     st["repull_pending"] = []
+    st["backfill_pending"] = []
     st["updated_utc"] = _now()
     save_state(st)
 

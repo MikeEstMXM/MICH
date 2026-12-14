@@ -418,7 +418,8 @@ class Trader:
 
     def _run_phase(self, run_id: int, day: str, phase: str, pieces: list[OrderPiece], summary: dict, *, round_no: int = 1) -> None:
         """Send one phase's net orders, wait, book the fills. Round 1 prices between mid and the touch (closes at the touch);
-        whatever did not fill is re-quoted once at the touch under a new, equally deterministic id (suffix 'b')."""
+        whatever did not fill is re-quoted at the touch (suffix 'b') and then a hair through it (suffix 'c'), each under a new,
+        equally deterministic id."""
         if not pieces:
             return
         if round_no == 1:
@@ -428,15 +429,15 @@ class Trader:
         s = self.store
         stock_q = self._stock_quote()
         qf = self._quote_for([p.symbol for p in pieces], stock_q)
-        aggr = 1.0 if (phase == "A" or round_no == 2) else self.cfg.option_aggressiveness
+        aggr = 1.0 if (phase == "A" or round_no >= 2) else self.cfg.option_aggressiveness
         ids: list[int] = []
         sends: list[tuple[int, dict]] = []
         for i, pc in enumerate(pieces):
-            cid = make_cid(day, self.store.get("inst") or "0000", run_id, phase, i, "b" if round_no == 2 else "")
+            cid = make_cid(day, self.store.get("inst") or "0000", run_id, phase, i, "" if round_no == 1 else "bc"[round_no - 2])
             if pc.symbol == UNDERLYING:
                 px, why = stock_limit(pc.side, stock_q, self.cfg.stock_limit_cap)
             else:
-                px, why = option_limit(pc.side, qf(pc.symbol), aggr, self.cfg.max_spread_frac)
+                px, why = option_limit(pc.side, qf(pc.symbol), aggr, self.cfg.max_spread_frac, through=round_no >= 3)
             cur = s.x("INSERT INTO orders(run_id,phase,cid,symbol,side,qty,intent,limit_price,requests,status,created_at,updated_at,error) "
                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", run_id, phase, cid, pc.symbol, pc.side, pc.qty, pc.intent, px,
                       json.dumps(pc.requests, sort_keys=True), "planned" if px else "skipped", now_iso(), now_iso(), why or None)
@@ -458,7 +459,7 @@ class Trader:
             r = s.one("SELECT * FROM orders WHERE id=?", oid)
             summary["orders"].append({k: r[k] for k in ("cid", "symbol", "side", "qty", "limit_price", "status", "filled_qty", "filled_avg", "error")})
             left = r["qty"] - r["filled_qty"]
-            if left > 0 and r["status"] in ("canceled", "expired") and round_no == 1:
+            if left > 0 and r["status"] in ("canceled", "expired") and round_no < 3:
                 sign = 1 if r["side"] == "buy" else -1
                 reqs = {int(k): v for k, v in json.loads(r["requests"]).items()}
                 done = {b["book_id"]: b["q"] for b in s.q("SELECT book_id, SUM(qty) q FROM fills WHERE order_id=? GROUP BY book_id", oid)}
@@ -466,7 +467,7 @@ class Trader:
                 if remaining and sum(remaining.values()) == sign * left:
                     again.append(OrderPiece(r["symbol"], r["side"], left, r["intent"], remaining, phase))
         if again:
-            self._run_phase(run_id, day, phase, again, summary, round_no=2)
+            self._run_phase(run_id, day, phase, again, summary, round_no=round_no + 1)
 
     # ---- one run --------------------------------------------------------------------------------------------------
     def run(self, kind: str = "decide", trigger: str = "schedule", only: set[int] | None = None, attempt: int = 1) -> dict:
@@ -536,6 +537,11 @@ class Trader:
                 except Exception as e:  # noqa: BLE001
                     plan = Plan(ok=False, notes=[f"strategy failed: {type(e).__name__}: {e}"])
                     self.event("error", "strategy_failed", f"{b['strategy']} (book {b['id']}): {type(e).__name__}: {e}")
+            if plan.ok and b["status"] != "stopping" and not s.positions(b["id"]) and not plan.opened:
+                # a new book that cannot open a single option leg at today's price (SPY moved since Start): buying shares
+                # alone would leave it unhedged, so it waits
+                plan = Plan(ok=False, notes=["cannot open an option leg at today's SPY price with this allocation; waiting"],
+                            state=json.loads(b["state"] or "{}"))
             plans[b["id"]] = plan
             summary["books"][b["id"]] = {"strategy": b["strategy"], **plan.as_json(), "ok": plan.ok}
         # coverage: each book's short calls are covered only by its own shares
@@ -703,8 +709,11 @@ class Trader:
             raise Refused(f"amount ${amt:,.0f} is below the minimum for {label_of(strategy)} with these settings: ${floor:,.0f}")
         if amt > s.unallocated + 1e-6:
             raise Refused(f"amount ${amt:,.0f} is more than the unallocated paper cash: ${s.unallocated:,.2f}")
-        probe = plan_book(BookView(strategy, eff, amt, {}), market, self.today_et(), market.option_quote, self.governors, self.cfg.cash_reserve, self.cfg.entry_reserve_pct)
-        if not (probe.ok and probe.opened):
+        import dataclasses
+        higher = dataclasses.replace(market, spot=market.spot * 1.03)
+        probes = [plan_book(BookView(strategy, eff, amt, {}), m, self.today_et(), market.option_quote, self.governors, self.cfg.cash_reserve,
+                            self.cfg.entry_reserve_pct) for m in (market, higher)]
+        if not all(p.ok and p.opened for p in probes):
             raise Refused(f"at ${amt:,.0f} {label_of(strategy)} cannot open a leg today (the strategy spends everything on shares "
                           f"and leaves too little for the options); the nearest amount that works is about ${floor:,.0f}")
         with s.tx():

@@ -44,7 +44,9 @@ def give(env, book, sym, qty, price):
 def stub_plans(monkeypatch, plans: dict):
     """plans: {book id: Plan}"""
     def fake_plan(view, market, today, quote_of, cache, reserve, entry=0.0):
-        return plans[view.id] if view.id in plans else Plan()
+        p = plans[view.id] if view.id in plans else Plan()
+        p.opened = p.opened or ["stub"]     # the stubbed books are test plumbing, not new strategy books
+        return p
     monkeypatch.setattr(eng, "plan_book", fake_plan)
 
 
@@ -90,11 +92,11 @@ def test_partial_fill_is_booked_pro_rata_then_the_rest_later(env, monkeypatch):
     env.fake.fill_fraction = 0.5
     env.trader.run("decide", "test")
     got = {r["book_id"]: r["q"] for r in env.store.q("SELECT book_id, SUM(qty) q FROM fills WHERE symbol='SPY' GROUP BY book_id")}
-    # half of 1000 filled, the unfilled 500 re-quoted once and half of that filled: 750 in all, always 3:2 between the books
-    assert got == {a: 450, b: 300} and env.fake.positions["SPY"] == 750
+    # half of 1000 fills, the unfilled half is re-quoted twice and half of each fills: 875 in all, always 3:2 between the books
+    assert got == {a: 525, b: 350} and env.fake.positions["SPY"] == 875
     for o in env.store.q("SELECT * FROM orders WHERE symbol='SPY'"):
         assert o["status"] == "canceled" and o["booked_qty"] == o["filled_qty"]
-    assert [o["cid"][-2:] for o in env.store.q("SELECT cid FROM orders WHERE symbol='SPY' ORDER BY id")] == ["00", "0b"]
+    assert [o["cid"][-2:] for o in env.store.q("SELECT cid FROM orders WHERE symbol='SPY' ORDER BY id")] == ["00", "0b", "0c"]
     alpaca_matches_books(env)
 
 

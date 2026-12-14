@@ -132,8 +132,11 @@ def _tick_down(x: float) -> float:
     return math.floor(round(x * 100, 6)) / 100
 
 
-def option_limit(side: str, q: Quote | None, aggressiveness: float, max_spread_frac: float) -> tuple[float | None, str]:
-    """Limit price between mid and the touch, never past the touch. (None, reason) when the leg should not be traded."""
+def option_limit(side: str, q: Quote | None, aggressiveness: float, max_spread_frac: float,
+                 through: bool = False) -> tuple[float | None, str]:
+    """Limit price between mid and the touch, never past the touch, unless `through` (the last round, for a quote that moved
+    while the order waited): then a little past it, at most 1 % of the mid and never more than 2 %. (None, reason) when the
+    leg should not be traded."""
     if q is not None and side == "buy" and q.bid <= 0 < q.ask <= 0.10:
         return round(q.ask, 2), ""  # buying back a nearly worthless short: pay the (tiny) ask
     if q is None or not q.two_sided:
@@ -144,8 +147,12 @@ def option_limit(side: str, q: Quote | None, aggressiveness: float, max_spread_f
         return None, f"spread {spread:.2f} too wide for mid {mid:.2f}"
     if side == "buy":
         px = min(_tick_up(mid + aggressiveness * spread / 2), q.ask)
+        if through:
+            px = _tick_up(q.ask + min(max(0.03, 0.01 * mid), 0.02 * mid))
     else:
         px = max(_tick_down(mid - aggressiveness * spread / 2), q.bid)
+        if through:
+            px = _tick_down(q.bid - min(max(0.03, 0.01 * mid), 0.02 * mid))
     if px <= 0:
         return None, "price would be zero"
     return round(px, 2), ""

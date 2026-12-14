@@ -247,3 +247,26 @@ def test_wrong_clock_answer_at_ten_does_not_skip_the_day(env):
     at(env, 2026, 12, 15, 15, 16)
     env.service.tick()
     assert [r["status"] for r in runs(env)] == ["market_closed", "done"]
+
+
+# found by the real HMM-collar run: a minimum sitting exactly on the 100-share edge bought 99 shares after SPY ticked up
+def test_default_start_survives_a_price_rise_before_the_first_run(env):
+    r = env.start()
+    env.fake.spot *= 1.025                                       # SPY up 2.5 % before the first orders go out
+    env.trader.run("decide", "t")
+    pos = book_pos(env, r["book"])
+    assert pos.get("SPY", 0) >= 100 and any(s != "SPY" for s in pos)      # shares AND a hedge
+    alpaca_matches_books(env)
+
+
+def test_new_book_that_cannot_hedge_at_todays_price_waits_instead_of_buying_shares(env):
+    r = env.start()
+    env.fake.spot *= 1.12                                        # far beyond any buffer
+    out = env.trader.run("decide", "t")
+    assert out["status"] == "done" and env.fake.sent == [] and book_pos(env, r["book"]) == {}
+    assert "waiting" in env.store.book(r["book"])["state"]
+    env.fake.spot /= 1.12                                        # price comes back: the next run enters
+    env.fake.clock_now += timedelta(days=1)
+    env.fake.today += timedelta(days=1)
+    env.trader.run("decide", "t")
+    assert any(s != "SPY" for s in book_pos(env, r["book"]))

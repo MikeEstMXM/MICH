@@ -8,6 +8,7 @@ Alpaca's account activities (lifecycle.py); positions that reach their expiry da
 """
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 from dataclasses import dataclass, field
@@ -283,18 +284,22 @@ def plan_book(view: BookView, market: Market, today: date, quote_of: Callable[[s
 
 def minimum_allocation(key: str, settings: dict, market: Market, quote_of: Callable[[str], Quote | None],
                        reserve: float, governor_cache: dict | None = None, ceiling: float = 5_000_000.0,
-                       entry_reserve_pct: float = 0.0) -> dict:
+                       entry_reserve_pct: float = 0.0, price_drift: float = 0.03) -> dict:
     """Smallest cash at which this strategy opens at least one option leg at today's SPY price, found by running the
     strategy itself on a fresh book. Returns {amount, shares, legs} or {amount: None, reason}."""
     today = market.day
     cache = governor_cache if governor_cache is not None else {}
+    # SPY can be higher by the time the first orders go out (a Start in the evening trades at the next 10:00): the amount must
+    # still buy a whole block and open a leg if SPY is `price_drift` higher, or the book would buy shares and never hedge them
+    higher = dataclasses.replace(market, spot=market.spot * (1 + price_drift))
 
     def trial(cash: float) -> Plan | None:
         try:
             p = plan_book(BookView(key, settings, cash, {}), market, today, quote_of, cache, reserve, entry_reserve_pct)
+            q = plan_book(BookView(key, settings, cash, {}), higher, today, quote_of, cache, reserve, entry_reserve_pct)
         except Exception as e:  # a strategy that cannot run on today's chain has no minimum
             raise RuntimeError(f"{type(e).__name__}: {e}") from e
-        return p if p.ok and p.opened else None
+        return p if (p.ok and p.opened and q.ok and q.opened) else None
 
     lo, hi, cash = 0.0, None, 1000.0
     try:
@@ -304,15 +309,10 @@ def minimum_allocation(key: str, settings: dict, market: Market, quote_of: Calla
                 break
             lo, cash = cash, cash * 1.25
         if hi is None:
-            # some strategies spend every dollar on shares and only open a leg when what is left over is big enough:
-            # that happens in narrow windows, so look for one on a fine grid before giving up
-            cash = 20_000.0
-            while cash <= 400_000.0 and hi is None:
-                if trial(cash):
-                    hi, lo = cash, cash - 250.0
-                cash += 250.0
-        if hi is None:
-            return {"amount": None, "reason": "no option leg opens at any allocation up to the ceiling today"}
+            # nothing found: either no leg ever opens, or (TREND_PUT_SPREAD) the strategy spends every dollar on shares and
+            # opens its hedge only when the leftover cash happens to cover it, which no amount guarantees
+            return {"amount": None, "reason": "no allocation reliably opens an option leg at today's price (the strategy buys shares with "
+                                              "all its cash and opens its hedge only when what is left over happens to cover it)"}
         while hi - lo > 10:
             mid = (lo + hi) / 2
             if trial(mid):

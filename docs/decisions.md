@@ -243,8 +243,8 @@ Why it is built this way, and what was found while building it. How it runs: `pa
   files into one directory). Details in `paper/mich_paper/commands.py`. The API also refuses cross-site POSTs (JSON content type + same Origin), since the Access cookie rides along on those.
 - **Schedule: 10:00 ET** (30 minutes after the open: the opening auction is over and SPY option quotes are two-sided and tight; 5.5 hours before Alpaca's 15:30 expiry-day cut-off for retries and
   fills), **end-of-day mark close + 20 minutes** (SPY options trade to 16:15). SPY's close is stored with every NAV row, so "SPY since start" does not depend on another feed.
-- **Minimum allocation = what the strategy itself needs**, found by running it on a fresh book and searching the amount (geometric scan, bisection; a $250 grid for strategies that only open in
-  narrow windows). It includes a 2 % cash cushion (`entry_reserve_pct`) that the strategy never sees: citronix strategies spend every dollar on shares, and a collar's put costs more than its call
+- **Minimum allocation = what the strategy itself needs**, found by running it on a fresh book and searching the amount (geometric scan, then bisection; a strategy that only opens its hedge by rounding luck, TREND_PUT_SPREAD,
+  has no reliable minimum and cannot be started). It includes a 2 % cash cushion (`entry_reserve_pct`) that the strategy never sees: citronix strategies spend every dollar on shares, and a collar's put costs more than its call
   pays, so a book funded at the bare minimum could open one collar and never afford the next roll (found in testing). Start also probes the chosen amount (some amounts open nothing) and accepts 0.5 % under the
   minimum because it moves with SPY between the page and the click.
 - **Not observed yet (stated plainly):** the field layout of OPASN / OPEXP / OPEXC / OPTRD rows on this paper account (no such event has happened), whether paper simulates expiry-day liquidation, and

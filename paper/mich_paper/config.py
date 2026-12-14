@@ -86,7 +86,7 @@ class Settings:
     retry_every_min: int = 15
     max_attempts: int = 3
     # order handling
-    phase_timeout_s: float = float(os.environ.get("MICH_PAPER_PHASE_TIMEOUT_S", "60"))
+    phase_timeout_s: float = float(os.environ.get("MICH_PAPER_PHASE_TIMEOUT_S", "25"))
     poll_s: float = 1.0
     entry_reserve_pct: float = 0.02   # of a new book's cash kept as a cushion for the net cost of later rolls
     cash_reserve: float = 25.0  # a book never plans to go below this (fees, rounding)

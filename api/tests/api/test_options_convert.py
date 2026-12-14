@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import date
 
 import pytest
@@ -197,6 +198,7 @@ def test_up_to_date_needs_same_commit_code_and_all_files(tmp_path, monkeypatch):
     assert not ro.up_to_date(tmp_path / "nope", "c" * 40, strategies)
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not in the test image; the script runs on the host")
 def test_refuses_citronix_that_is_not_clean_main(tmp_path, capsys):
     import subprocess
     repo = tmp_path / "cx"

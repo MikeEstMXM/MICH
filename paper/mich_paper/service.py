@@ -70,6 +70,7 @@ class Service:
         else:
             self._scheduled(day, now)
         self._refresh_minimums(now)
+        self._refresh_marks(now)
         self._write_snapshot()
 
     def _scheduled(self, day, now: datetime) -> None:
@@ -99,6 +100,22 @@ class Service:
                 tr.event("error", "eod_failed", summary["error"])
             s.x("UPDATE runs SET finished_at=?, status=?, summary=? WHERE id=?", now_iso(), status, json.dumps(summary, default=str), rid)
             self._write_snapshot(force=True)
+
+    def _refresh_marks(self, now: datetime) -> None:
+        """Open positions get fresh marks every 5 minutes while the market is open (for the page; no NAV row)."""
+        tr, s = self.trader, self.trader.store
+        d = self.schedule.decide_time(tr.today_et())
+        e = self.schedule.eod_time(tr.today_et())
+        if not (d and e and d <= now <= e) or not s.live_books():
+            return
+        m = s.getj("marks") or {}
+        at = m.get("at")
+        if at and (now - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds() < 300:
+            return
+        try:
+            tr.update_marks()
+        except Exception as ex:  # noqa: BLE001
+            tr.event("warning", "marks_failed", f"{type(ex).__name__}: {ex}")
 
     def _refresh_minimums(self, now: datetime) -> None:
         tr = self.trader

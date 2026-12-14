@@ -101,9 +101,12 @@ def test_error_shape_names_the_field(client):
 
 def test_only_read_endpoints_exist(client):
     routes = {(m, r.path) for r in client.app.routes if hasattr(r, "methods") for m in r.methods if r.path.startswith(("/api", "/healthz"))}
-    assert {m for m, _ in routes} <= {"GET"}, routes
+    # the only writers are the private paper-trading commands (Access JWT + owner email on every call, see test_paper_api.py)
+    assert {(m, p) for m, p in routes if m != "GET"} == {("POST", "/api/options/paper/start"), ("POST", "/api/options/paper/stop"),
+                                                          ("POST", "/api/options/paper/reinit")}, routes
     assert {p for _, p in routes} == {"/healthz", "/api/meta", "/api/range", "/api/symbols", "/api/securities", "/api/backtest",
-                                           "/api/options/meta", "/api/options/result"}
+                                           "/api/options/meta", "/api/options/result", "/api/options/paper",
+                                           "/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit"}
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])

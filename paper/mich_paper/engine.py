@@ -113,6 +113,8 @@ class Trader:
     def reinit(self, requested_by: str = "") -> dict:
         """Explicit re-initialisation: archive the books (copy, never delete), start fresh on the current account."""
         s = self.store
+        if not (s.flag("needs_reinit") or s.flag("out_of_sync")) and s.initialised:
+            raise Refused("re-init is only for a reset account or books that are out of sync; nothing is wrong now")
         acct = self.client.get_account()
         if self.client.get_positions() or self.client.get_open_orders():
             raise Refused("the paper account has positions or open orders; flatten it first")
@@ -535,6 +537,10 @@ class Trader:
                 s.x("UPDATE books SET status='running' WHERE id=?", b["id"])
         self.finalise_stops()
         self.reconcile(after_run=True)
+        try:
+            self.update_marks()
+        except Exception:  # noqa: BLE001 - marks are for display only
+            pass
         return "done_stops_only" if stops_only else "done"
 
     def _fully_filled(self, run_id: int, book_id: int, plan: Plan) -> bool:
@@ -652,32 +658,47 @@ class Trader:
         return {"book": row["id"], "status": s.book(row["id"])["status"]}
 
     # ---- marking --------------------------------------------------------------------------------------------------
+    def _marks(self, books: list, *, close: bool) -> tuple[float, dict[str, float], dict]:
+        """(SPY price, {symbol: mark}, {book: option value}) at the latest quotes. `close=True` takes SPY's daily close when
+        Alpaca has today's bar, so the NAV and 'SPY since start' share one price."""
+        s = self.store
+        snap = self.client.get_stock_snapshot(UNDERLYING)
+        daily = snap.get("dailyBar") or {}
+        spot = float(daily.get("c") or 0) if (close and (daily.get("t") or "")[:10] == self.today_et().isoformat()) else 0.0
+        if not spot:
+            spot, _ = spot_from_snapshot(snap, self.now(), 10 * 86400)
+        marks: dict[str, float] = {UNDERLYING: spot}
+        syms = sorted({sym for b in books for sym in s.positions(b["id"]) if is_option(sym)})
+        qs = mark_quotes(self.client, syms)
+        for sym in syms:
+            q = qs.get(sym)
+            if q is None:
+                self.event("warning", "mark_missing", f"no quote for {sym}: marked at its entry price")
+                row = s.one("SELECT avg_price FROM positions WHERE symbol=? LIMIT 1", sym)
+                marks[sym] = row["avg_price"] if row else 0.0
+            else:
+                marks[sym] = q.mid
+        return spot, marks, {}
+
+    def update_marks(self) -> None:
+        """Refresh the marks the page shows for open positions (no NAV row is written)."""
+        books = self.store.live_books()
+        if not books or self.store.flag("needs_reinit"):
+            return
+        _, marks, _ = self._marks(books, close=False)
+        self.store.setj("marks", {"day": self.today_et().isoformat(), "at": now_iso(), "marks": marks})
+
     def mark_nav(self, kind: str = "eod") -> dict:
         """NAV of every live book at the latest marks: cash + shares at the SPY price + options at the quote mid."""
         s = self.store
         day = self.today_et().isoformat()
-        snap = self.client.get_stock_snapshot(UNDERLYING)
-        daily = snap.get("dailyBar") or {}
-        spot = float(daily.get("c") or 0) if (daily.get("t") or "")[:10] == day else 0.0
-        if not spot:
-            spot, _ = spot_from_snapshot(snap, self.now(), 10 * 86400)
-        out = {}
-        marks: dict[str, float] = {UNDERLYING: spot}
         books = s.live_books()
-        syms = sorted({sym for b in books for sym in s.positions(b["id"]) if is_option(sym)})
-        qs = mark_quotes(self.client, syms)
+        spot, marks, _ = self._marks(books, close=True)
+        out = {}
         for b in books:
             pos = s.position_rows(b["id"])
             stock = pos[UNDERLYING]["qty"] * spot if UNDERLYING in pos else 0.0
-            opt = 0.0
-            for sym, r in pos.items():
-                if is_option(sym):
-                    q = qs.get(sym)
-                    mark = q.mid if q else r["avg_price"]
-                    marks[sym] = mark
-                    if q is None:
-                        self.event("warning", "mark_missing", f"no quote for {sym}: marked at its entry price")
-                    opt += r["qty"] * 100 * mark
+            opt = sum(r["qty"] * 100 * marks[sym] for sym, r in pos.items() if is_option(sym))
             nav = b["cash"] + stock + opt
             s.x("INSERT INTO nav(book_id,day,kind,spot,cash,stock_value,option_value,nav) VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(book_id,day,kind) DO UPDATE SET spot=excluded.spot, cash=excluded.cash, stock_value=excluded.stock_value, "

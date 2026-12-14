@@ -319,8 +319,14 @@ def test_reinit_archives_the_books_and_starts_fresh(env, tmp_path):
 
 
 def test_reinit_refuses_a_non_flat_account(env):
+    env.store.set_flag("needs_reinit", True, "test")
     env.fake.positions["SPY"] = 3
     with pytest.raises(Refused, match="flat"):
+        env.trader.reinit()
+
+
+def test_reinit_is_refused_when_nothing_is_wrong(env):
+    with pytest.raises(Refused, match="nothing is wrong"):
         env.trader.reinit()
 
 

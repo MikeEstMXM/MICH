@@ -27,6 +27,8 @@ export function StartBlock({ code, label, state, onStarted, onRefresh, onSignedO
     wasOpen.current = open;
   }, [open]);
 
+  useEffect(() => { if (open && !busy && error) input.current?.focus(); }, [open, busy, error]); // a failed Start: the disabled input dropped focus, give it back
+
   const sec = (children: React.ReactNode) => <section className="start-sec" aria-label="Paper trading">{children}</section>;
   if (view.kind === "hidden") return null;
   if (view.kind === "running") {
@@ -67,7 +69,6 @@ export function StartBlock({ code, label, state, onStarted, onRefresh, onSignedO
     if (r.kind === "signin") { onSignedOut(); return; }
     setError(r.message);
     onRefresh(); // the minimum or the free cash may have moved: look again
-    setTimeout(() => { input.current?.focus(); }, 0); // the disabled input dropped focus; give it back
   };
   return sec(
     <div className="start-panel" role="group" aria-label={`Start ${label}`}

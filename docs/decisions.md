@@ -258,6 +258,32 @@ Why it is built this way, and what was found while building it. How it runs: `pa
 - **Not observed yet (stated plainly):** the field layout of OPASN / OPEXP / OPEXC / OPTRD rows on this paper account (no such event has happened), whether paper simulates expiry-day liquidation, and
   assignment. The handlers follow Alpaca's documented fields; a wrong guess ends in `out_of_sync`, not in silently wrong books. The first held expiry (the first collar expires 2027-01-15) is the real test.
 - **Dead ends:** an LLM or the MCP in the execution path (see the spike); one multi-leg order for a collar (legs get random ids, no way to cap per-leg coverage, closes via `close_position` cannot carry an id).
+- **Second and third independent reviews (fresh subagents, fake Alpaca).** Second: a cap that flipped an order's direction, Stop's share sale handed to another book while its calls were open, short-call/put caps not cumulative per phase,
+  an unknown submit outcome marked rejected, unreadable activities never retried, blocked/refused runs never retried, NaN amount, `stopped` orders treated as terminal. Third (of the second's fixes): an internal cross booked a short call before
+  its shares existed (a Stop plus a new entry on the same collar left the new book with a short call and no shares; the fuzz hit it in 6 of 400 seeds), a 429 after a 5xx on the same submit read as a definite refusal while the order was working,
+  put cover ignored the cash already securing existing shorts / shorts at higher strikes / the long's expiry (now `put_cash_needed`: greedy matching per strike and expiry), `done_stops_only` ended the day's trading, one activity without a
+  stamp stopped all ingestion, `sync_orders` kept polling every `done_for_day` order. All fixed with regression tests (`tests/test_review2.py`, `test_review3.py`, `test_fuzz_*.py`). Left as they are, on purpose: an immediate run (Start/Stop)
+  that ends `no_data`/`open_orders`/`error` is not retried until the next scheduled 10:00 run; strategy state is saved only at the end of a successful run (looks idempotent, not proven on the real strategies).
+
+## Paper pages (web, branch paper/v1)
+
+Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `CLAUDE.md` > Paper trading.
+
+- **Two pages, real links.** `backtest` and `paper` tabs on `/options` and `/options/paper` (`OptionsBar`); the tabs row shows on desktop too (`paper.css`). The app bar was re-vendored from design-system 825b991 and MICH's `.appbar-title` side padding dropped, as the spec asked.
+  `/` gets the same app-bar CSS and measured identical except the MICH link's tap target (76 -> 52 px wide, the name did not move). Nothing public links to either page.
+- **Start sends the strategy and the amount only.** The spec said to send the page's settings. The page's settings are display strings ("45 days"), not parameters, and the trader starts from citronix's defaults, which are what the
+  backtest ran. So the settings on the page are what starts, but the page does not echo them back. 2C (editable settings) will need to send real values.
+- **Default and floor = the strategy's minimum rounded up to $100** (to the next dollar when the $100 step would not fit the free cash); cap = free cash rounded down. TREND_PUT_SPREAD has no reliable minimum, so its Start reads "Not available".
+  The API's own check (0.5 % slack) and the trader's re-check still apply: the page only avoids sending what they would refuse.
+- **Stop while out of sync stays enabled** (the trader refuses it by itself only when it would strand another book's calls). **Re-initialise** is a button on the paper page, behind an inline confirm.
+- **Same Access handling as /options.** `fetch` with `redirect: "manual"`; an opaque redirect or 401 shows "Signed out"; anything else "Can't reach MICH". Paper API down: `/options` leaves the Start block out and works as before.
+  The POST proxy (`web/app/api/[...path]/route.ts`) passes only `options/paper/{start,stop,reinit}`: JSON content type, same origin (Origin/Host check, `Sec-Fetch-Site`), 4 KB body, token forwarded.
+- **Command answers.** Only the API's own `accepted`/`pending` counts as sent; a 200 from anything else is "down". After an accepted Stop the section reads "Stopping" until the book says so; after Re-initialise the button is replaced by a line until the state changes.
+  The page polls every 30 s while visible; a slow older answer never overwrites a newer one.
+- **Two books of the same strategy** (2C) are told apart by their start day in the list, the title and the Stop confirm. Trade rows merge the partial fills of one order by day, instrument, direction and source; two separate orders on one day in one direction also merge (known, rare).
+- **Web independent review** (fresh subagent, real browser at 390/1440, mock API): 14 findings, none critical. Fixed: "Started" toast on a refused Start, a non-JSON 200 read as success, `$1,234.56` pasted as 123,456, same-strategy books looking
+  identical, a partial snapshot crashing `/options`, non-OCC option legs vanishing from the table, midnight-UTC fills dated a day early, focus lost after a failed command, double submit within one task, stale refresh, malformed `#hash`, body-size check before reading.
+  Not changed: Return and SPY can be from different instants during the trading day (value is live, SPY is the last close); an unknown book status hides the book.
 
 ## Dead ends
 

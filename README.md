@@ -118,6 +118,11 @@ The API side is `mich_api/paper.py`: `GET /api/options/paper` (books, NAV vs SPY
 `POST /api/options/paper/stop` `{book}`, `POST /api/options/paper/reinit` `{confirm: "reinit"}` (only after an account reset or when out of sync). All need the Access JWT and an allowed email.
 The API holds no Alpaca keys: it writes command files into `$MICH_PAPER_DIR/inbox` and reads `$MICH_PAPER_DIR/public`; the trader validates and executes. Env: `MICH_PAPER_DIR` (unset = 503).
 
+Pages (private, same Access gate as `/options`): **Start paper trading** at the end of a strategy's results on `/options` (amount defaults to the strategy's minimum, never above the free cash; "Not available" for a strategy with
+no minimum) and **`/options/paper`**: the account (running strategies with return and SPY since start, unallocated cash), each running strategy (growth vs SPY, positions, recent trades, settings as started, Stop), and the
+out-of-sync / account-reset states with Re-initialise. Files: `web/components/Paper*.tsx`, `StartBlock.tsx`, `ConfirmPanel.tsx`, `OptionsBar.tsx`, `web/lib/paper.ts`, `web/app/paper.css`. The web proxy passes the three POSTs
+(JSON, same origin) and nothing else. Design and screenshots: `~/boss/projects/mich-options/design/paper/`.
+
 ## Deploy
 
 Not deployed from here. See `deploy/compose.example.yaml` and "Deploying" in `CLAUDE.md`. In short: build `api/` and

@@ -204,6 +204,13 @@ Branch `paper/v1`. Runs citronix strategies as **books** in the owner's Alpaca *
   verify symbol/side/qty); books are booked from actual fills, split pro rata, same price; a book's short calls need its own shares; positions at/after expiry are closed explicitly; expiry/assignment/liquidation come from activities only;
   `out_of_sync` blocks Start, `needs_reinit` blocks everything, re-init archives (never deletes) `books.db`.
 - **Test-account traps:** never test against the live `~/data/mich/paper`; e2e and live checks use a throwaway `MICH_PAPER_DIR`. Kill test servers by the PID/session you started. Paper charges about $0.05 per collar round trip that is not in the activities (the reconcile tolerance covers it).
+- **Web pages** (`web/components/Paper*.tsx`, `StartBlock.tsx`, `ConfirmPanel.tsx`, `OptionsBar.tsx`, `web/lib/paper.ts`, `web/app/paper.css`; tests `web/tests/paper.test.ts`, `proxy.test.ts`): Start block after Settings on `/options`,
+  `/options/paper` for the account and each running strategy. Spec: `~/boss/projects/mich-options/design/paper/spec.md`. Rules: no warnings, disclaimers or editorial text; formats from `lib/format.ts`, separators via `joinMeta`; the state
+  lines are plain text. Start sends `{strategy, amount}` only (the page's settings are display strings). The browser's POSTs go through the web proxy (`options/paper/{start,stop,reinit}` only: JSON, same origin, 4 KB). Only the API's
+  own `accepted`/`pending` answer counts as sent. A snapshot missing `trader`, `minimums.strategies`, `unallocated` or `status` is treated as offline (the Start block disappears, `/options` still works).
+- **Check the pages live:** the fake Access stack from the mich-sim-dev skill plus `MICH_PAPER_DIR=<scratch>` holding `public/state.json` (schema 1: the keys `paper/mich_paper/snapshot.py` writes, including top-level `strategies`; `generated_at`
+  must be under 10 minutes old or the trader counts as dead) and a tiny script answering `inbox/*.json` with `public/commands/<id>.json` `{status: accepted|refused}`. Keep `next start` stopped while building.
+- Reviews so far: three independent passes on the trader (decisions.md), one on the web. Repeat after large changes to the caps, cross or split in `engine.py`, or to `lib/paper.ts`.
 - Schedule (ET): decide 10:00, eod close+20 min, retries 15 min x3, nothing after 15:00. Minimums at SPY ~$700 (100-share block ~$70k, +2 % cushion): collars ~$73.9k, covered calls ~$147.8k, bull put spread ~$320k, risk-budget put spread ~$965k, TREND_PUT_SPREAD none (it opens its hedge only by rounding luck). These include a 2 % cash cushion and a 3 % SPY-rise buffer.
 
 ## Conventions and traps

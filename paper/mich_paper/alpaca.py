@@ -36,10 +36,18 @@ class NotFound(AlpacaError):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # the key headers must never be re-sent to wherever a redirect points
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _urllib_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - https URLs only, checked by the caller
+        with _OPENER.open(req, timeout=timeout) as r:  # https URLs only, checked by the caller
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -80,8 +88,8 @@ class AlpacaClient:
     def __init__(self, key: str, secret: str, *, base_url: str = PAPER_BASE_URL, data_url: str = DATA_BASE_URL,
                  transport: Callable | None = None, sleep: Callable[[float], None] = time.sleep,
                  timeout: float = 15.0, retries: int = 3):
-        if key.startswith("AK"):
-            raise ConfigError("refusing a live-looking key id")
+        if not key.startswith("PK") and transport is None:
+            raise ConfigError("refusing a key id that does not look like a paper key (paper key ids start with PK)")
         self.base_url = assert_paper_url(base_url) if transport is None else base_url.rstrip("/")
         self.data_url = data_url.rstrip("/")
         if transport is None and self.data_url != DATA_BASE_URL:

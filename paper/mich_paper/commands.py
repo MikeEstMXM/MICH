@@ -106,6 +106,7 @@ class Inbox:
         self.results = results
         for d in (inbox, cli, results):
             d.mkdir(parents=True, exist_ok=True)
+        self._stuck: set[tuple[str, str]] = set()
         self.after_command: list[dict] = []   # what the service should react to (start/stop -> immediate run)
 
     def _result(self, cid: str, status: str, message: str, **extra) -> None:
@@ -114,36 +115,46 @@ class Inbox:
         tmp.write_text(json.dumps(body))
         os.replace(tmp, self.results / f"{cid}.json")
 
+    def _discard(self, d: Path, name: str, why: str) -> None:
+        try:
+            os.unlink(d / name)
+        except OSError:
+            self._stuck.add((str(d), name))   # something we cannot delete (a directory, say): skipped from now on, reported once
+        self.store.add_event("warning", "command_discarded", f"inbox entry {name[:40]!r} discarded: {why}")
+
     def poll(self) -> int:
         handled = 0
         for d, allowed in self.sources:
             try:
-                names = sorted(p for p in os.listdir(d) if p.endswith(".json") and not p.startswith("."))
+                names = sorted(n for n in os.listdir(d) if n.endswith(".json") and not n.startswith(".") and (str(d), n) not in self._stuck)
             except OSError:
                 continue
             for name in names[:MAX_PER_TICK]:
                 path = d / name
                 cid = name[:-5]
+                if not ID_RE.match(cid):
+                    self._discard(d, name, "bad id")
+                    continue
                 try:
-                    st = os.lstat(path)
-                    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES or not ID_RE.match(cid):
-                        os.unlink(path)
-                        self.store.add_event("warning", "command_discarded", f"inbox file {name[:40]!r} discarded (not a small regular file / bad id)")
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)   # never follows a symlink, never blocks on a FIFO
+                except OSError:
+                    self._discard(d, name, "not a plain file")
+                    continue
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+                        os.close(fd)
+                        self._discard(d, name, "not a small regular file")
                         continue
-                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-                    with os.fdopen(fd) as f:
-                        raw = json.load(f)
+                    with os.fdopen(fd, "rb") as f:
+                        raw = json.loads(f.read(MAX_BYTES + 1))
                 except (OSError, ValueError):
-                    try:
-                        os.unlink(path)
-                    except OSError:
-                        pass
-                    self.store.add_event("warning", "command_discarded", f"inbox file {name[:40]!r} unreadable, discarded")
+                    self._discard(d, name, "unreadable")
                     continue
                 try:
                     os.unlink(path)
                 except OSError:
-                    pass
+                    self._stuck.add((str(d), name))
                 handled += 1
                 self._handle(cid, raw, allowed)
         return handled
@@ -164,7 +175,7 @@ class Inbox:
         except Exception as e:  # noqa: BLE001
             self.store.x("UPDATE commands SET status='error', result=? WHERE id=?", f"{type(e).__name__}: {e}", cid)
             self.store.add_event("error", "command_failed", f"command {cid} failed: {type(e).__name__}: {e}")
-            self._result(cid, "error", f"{type(e).__name__}: {e}")
+            self._result(cid, "error", "the trader could not do that (see its events)")   # internals stay out of the API's answer
             return
         self.store.x("UPDATE commands SET status='accepted', result=? WHERE id=?", json.dumps(result, default=str), cid)
         self._result(cid, "accepted", result.pop("message", "ok"), result=result)

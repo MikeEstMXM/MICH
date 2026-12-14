@@ -42,6 +42,7 @@ class Trader:
         self._notifier = notifier
         self.governors: dict = {}
         self._minimums: dict | None = None
+        self._recent_events: dict[tuple[str, str], datetime] = {}
 
     # ---- time and events ------------------------------------------------------------------------------------------
     def now(self) -> datetime:
@@ -51,6 +52,12 @@ class Trader:
         return self.now().astimezone(ET).date()
 
     def event(self, level: str, kind: str, message: str, **data) -> None:
+        if level != "info":
+            key, now = (kind, message), self.now()
+            last = self._recent_events.get(key)
+            if last and (now - last).total_seconds() < 600:
+                return
+            self._recent_events[key] = now
         eid = self.store.add_event(level, kind, message, data)
         if level in ("warning", "error", "critical") and self._notifier:
             try:
@@ -58,6 +65,12 @@ class Trader:
                 self.store.x("UPDATE events SET notified=1 WHERE id=?", eid)
             except Exception:  # a broken notifier must never stop the trader
                 pass
+
+    def recover(self) -> None:
+        """At start-up: runs a crash left 'running' are closed as aborted, and their orders settled."""
+        n = self.store.x("UPDATE runs SET status='aborted', finished_at=? WHERE status='running'", now_iso()).rowcount
+        if n:
+            self.event("warning", "runs_aborted", f"{n} run(s) were interrupted by a restart; their orders are settled before the next run")
 
     # ---- account identity -----------------------------------------------------------------------------------------
     def initialise(self, *, force: bool = False) -> bool:
@@ -157,7 +170,9 @@ class Trader:
                     try:
                         alp = self.client.get_order_by_cid(o["cid"])
                     except NotFound:
-                        self.store.x("UPDATE orders SET status='unsent', updated_at=? WHERE id=?", now_iso(), o["id"])
+                        age = (self.now() - datetime.fromisoformat(o["created_at"].replace("Z", "+00:00"))).total_seconds()
+                        if age > 120:   # a younger one may only be slow to show up at Alpaca: ask again later, never resend
+                            self.store.x("UPDATE orders SET status='unsent', updated_at=? WHERE id=?", now_iso(), o["id"])
                         continue
                     self.store.x("UPDATE orders SET alpaca_id=? WHERE id=?", alp["id"], o["id"])
                 else:
@@ -165,6 +180,8 @@ class Trader:
                 self._apply_order_state(o["id"], alp)
             except AlpacaError as e:
                 self.event("warning", "order_sync_failed", f"order {o['cid']}: {e}")
+            except Exception as e:  # noqa: BLE001 - one bad order must not stop every sync
+                self.event("error", "order_book_failed", f"order {o['cid']}: {type(e).__name__}: {e}")
 
     def reconcile(self, *, after_run: bool = False) -> dict:
         """Sum of the books plus unallocated cash against Alpaca's positions and cash."""
@@ -189,7 +206,7 @@ class Trader:
         if res["ok"]:
             if drift:
                 s.add_unallocated(drift)
-                self.event("info", "fees_absorbed", f"cash drift {drift:+.2f} (regulatory fees and rounding) moved to unallocated cash")
+                self.event("warning" if abs(drift) > 1.0 else "info", "fees_absorbed", f"cash drift {drift:+.2f} (regulatory fees and rounding) moved to unallocated cash")
             s.set("recon_fill_count", fills_n)
             if s.flag("out_of_sync"):
                 s.set_flag("out_of_sync", False)
@@ -213,6 +230,7 @@ class Trader:
             return False
         if not self.check_identity():
             return False
+        self.sync_orders()
         self.ingest_activities()
         self.sync_orders()
         self.reconcile()
@@ -244,6 +262,10 @@ class Trader:
         avg_new = row["filled_avg"] or 0.0
         px = (filled * avg_new - booked * row["booked_avg"]) / delta if delta else avg_new
         ts = (alp.get("filled_at") or alp.get("updated_at") or now_iso())
+        stopped = {b["id"] for b in s.q("SELECT id FROM books WHERE status='stopped'")}
+        if stopped & {b for b, q in alloc.items() if q}:
+            self.event("error", "fill_for_stopped_book", f"order {row['cid']} filled for a stopped book; not booked: {alloc}")
+            alloc = {b: q for b, q in alloc.items() if b not in stopped}
         with s.tx():
             for book, q in alloc.items():
                 if q:
@@ -288,7 +310,10 @@ class Trader:
                 row = self.store.one("SELECT * FROM orders WHERE id=?", oid)
                 if row["status"] in TERMINAL or not row["alpaca_id"]:
                     continue
-                self._apply_order_state(oid, self.client.get_order(row["alpaca_id"]))
+                try:
+                    self._apply_order_state(oid, self.client.get_order(row["alpaca_id"]))
+                except AlpacaError as e:
+                    self.event("warning", "order_poll_failed", f"{row['cid']}: {e}")
                 if self.store.one("SELECT status FROM orders WHERE id=?", oid)["status"] not in TERMINAL:
                     nxt.append(oid)
             pending = nxt
@@ -298,13 +323,36 @@ class Trader:
                 self._sleep(self.cfg.poll_s)
         for oid in pending:  # not filled in time: cancel what is left, then book whatever filled meanwhile
             row = self.store.one("SELECT * FROM orders WHERE id=?", oid)
-            self.client.cancel_order(row["alpaca_id"])
-            for _ in range(10):
-                alp = self.client.get_order(row["alpaca_id"])
-                self._apply_order_state(oid, alp)
-                if alp.get("status") in TERMINAL:
-                    break
-                self._sleep(0.5)
+            try:
+                self.client.cancel_order(row["alpaca_id"])
+                for _ in range(10):
+                    alp = self.client.get_order(row["alpaca_id"])
+                    self._apply_order_state(oid, alp)
+                    if alp.get("status") in TERMINAL:
+                        break
+                    self._sleep(0.5)
+            except AlpacaError as e:
+                self.event("warning", "order_cancel_failed", f"{row['cid']}: {e}")
+
+    def _open_orders(self) -> list:
+        return [o for o in self.store.q("SELECT * FROM orders") if o["status"] not in TERMINAL]
+
+    def _settle_open_orders(self) -> bool:
+        """Cancel every order of ours that is still working and book what filled. False if something is still open."""
+        for o in self._open_orders():
+            if o["alpaca_id"]:
+                try:
+                    self.client.cancel_order(o["alpaca_id"])
+                except AlpacaError as e:
+                    self.event("warning", "order_cancel_failed", f"{o['cid']}: {e}")
+        for _ in range(10):
+            self.sync_orders()
+            left = self._open_orders()
+            if not left:
+                return True
+            self._sleep(0.5)
+        self.event("warning", "open_orders", "orders of ours are still working at Alpaca (" + ", ".join(o["cid"] for o in left[:4]) + "); no run until they are done")
+        return False
 
     def _positions_now(self) -> dict[str, int]:
         return {p["symbol"]: int(float(p["qty"])) for p in self.client.get_positions()}
@@ -325,6 +373,17 @@ class Trader:
             req = dict(pc.requests)
             qty = sum(req.values())
             if phase == "B" and pc.symbol == UNDERLYING and qty < 0:
+                for book, r in list(req.items()):   # a book never sells shares its own short calls still need
+                    if r < 0:
+                        pos = s.positions(book)
+                        own = max(0, pos.get(UNDERLYING, 0) - 100 * short_call_contracts(pos))
+                        if -r > own:
+                            req[book] = -own
+                            run_summary["notes"].append(f"book {book}: share sale cut to {own} (its short calls need the rest)")
+                req = {b: q for b, q in req.items() if q}
+                qty = sum(req.values())
+                if qty >= 0:
+                    continue
                 free = max(0, alp.get(UNDERLYING, 0) - 100 * short_call_contracts(alp))
                 if -qty > free:
                     req = split_fill(req, -free) if free else {}
@@ -427,7 +486,7 @@ class Trader:
             summary["notes"].append(f"{type(e).__name__}: {e}")
             self.event("error", "run_failed", f"run {run_id} failed: {type(e).__name__}: {e}", run=run_id)
             try:
-                self.sync_orders()  # whatever was sent before the failure must still be booked
+                self._settle_open_orders()  # whatever was sent before the failure is cancelled, and what filled is booked
             except Exception:  # noqa: BLE001
                 pass
         s.x("UPDATE runs SET finished_at=?, status=?, summary=? WHERE id=?", now_iso(), status, json.dumps(summary, default=str), run_id)
@@ -445,6 +504,8 @@ class Trader:
             stops_only = True   # out of sync: only stops that pass the coverage check may trade
         if not self.client.get_clock().get("is_open"):
             return "market_closed"
+        if not self._settle_open_orders():
+            return "open_orders"
         books = [b for b in s.live_books() if only is None or b["id"] in only]
         if stops_only:
             books = [b for b in books if b["status"] == "stopping" and self.stop_blocked_reason(b["id"]) is None]
@@ -496,6 +557,7 @@ class Trader:
 
         requests = {bid: {**({UNDERLYING: p.d_shares} if p.d_shares else {}), **p.d_options}
                     for bid, p in plans.items() if p.ok and not p.empty}
+        self._cross_internally(requests, run_id, market, quotes, summary)
         nets = net(requests)
         alp = self._positions_now()
         by_phase: dict[str, list[OrderPiece]] = {"A": [], "B": [], "C1": [], "C2": []}
@@ -543,9 +605,34 @@ class Trader:
             pass
         return "done_stops_only" if stops_only else "done"
 
+    def _cross_internally(self, requests: dict[int, dict[str, int]], run_id: int, market: Market, quotes, summary: dict) -> None:
+        """Symbols whose requests cancel exactly (one book sells what another buys): booked between the books at the mid,
+        nothing goes to Alpaca. The requests are removed so they are not netted again."""
+        by_symbol: dict[str, dict[int, int]] = {}
+        for book, reqs in requests.items():
+            for sym, q in reqs.items():
+                by_symbol.setdefault(sym, {})[book] = q
+        for sym, reqs in by_symbol.items():
+            if len(reqs) < 2 or sum(reqs.values()) != 0:
+                continue
+            q = Quote(market.spot - 0.01, market.spot + 0.01, market.spot) if sym == UNDERLYING else quotes(sym)
+            if q is None or q.mid <= 0:
+                summary["notes"].append(f"{sym}: requests cancel between books but there is no price to cross them at; left for the next run")
+                for book in reqs:
+                    requests[book].pop(sym, None)
+                continue
+            with self.store.tx():
+                for book, qty in reqs.items():
+                    self.store.apply_fill(book, symbol=sym, qty=qty, price=round(q.mid, 4), ts=now_iso(), source="cross", run_id=run_id,
+                                          ref=f"cross-r{run_id}")
+            for book in reqs:
+                requests[book].pop(sym, None)
+            self.event("info", "internal_cross", f"{sym}: {reqs} crossed between books at {q.mid:.2f}, no order sent", run=run_id)
+            summary["notes"].append(f"{sym} crossed internally at {q.mid:.2f}: {reqs}")
+
     def _fully_filled(self, run_id: int, book_id: int, plan: Plan) -> bool:
         got: dict[str, int] = {}
-        for r in self.store.q("SELECT symbol, SUM(qty) q FROM fills WHERE book_id=? AND run_id=? AND source='run' GROUP BY symbol", book_id, run_id):
+        for r in self.store.q("SELECT symbol, SUM(qty) q FROM fills WHERE book_id=? AND run_id=? AND source IN ('run','cross') GROUP BY symbol", book_id, run_id):
             got[r["symbol"]] = r["q"]
         want = dict(plan.d_options)
         if plan.d_shares:
@@ -556,8 +643,9 @@ class Trader:
     def finalise_stops(self) -> None:
         """A stopping book with nothing left to close hands its cash back to the unallocated pool."""
         s = self.store
+        open_books = {int(k) for o in self._open_orders() for k in json.loads(o["requests"])}
         for b in s.q("SELECT * FROM books WHERE status='stopping'"):
-            if s.positions(b["id"]):
+            if s.positions(b["id"]) or b["id"] in open_books:
                 continue
             with s.tx():
                 s.add_unallocated(b["cash"])
@@ -591,8 +679,15 @@ class Trader:
             raise Refused(f"unknown strategy {strategy!r}")
         try:
             eff = normalise_settings(strategy, settings)
-        except ValueError as e:
-            raise Refused(str(e)) from None
+        except (ValueError, OverflowError) as e:
+            raise Refused(str(e) if isinstance(e, ValueError) else "settings: number out of range") from None
+        dup = s.one("SELECT 1 FROM books WHERE status IN ('starting','running') AND strategy=? AND settings=? AND amount=? AND started_at > ?", strategy,
+                    json.dumps(eff, sort_keys=True), amount if amount is not None else -1,
+                    (self.now() - timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")) if amount is not None else s.one(
+            "SELECT 1 FROM books WHERE status IN ('starting','running') AND strategy=? AND settings=? AND started_at > ?", strategy, json.dumps(eff, sort_keys=True),
+            (self.now() - timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if dup:
+            raise Refused("a book with the same strategy and settings was started a moment ago; wait two minutes if you really want a second one")
         if not self.client.get_clock().get("is_open"):
             clock_note = "market closed: the first orders go out at the next scheduled run"
         else:
@@ -648,6 +743,8 @@ class Trader:
         row = s.book(int(book_id))
         if row is None or row["status"] not in ("starting", "running", "stopping"):
             raise Refused("no running book with that id")
+        if not self._settle_open_orders() and any(str(row["id"]) in json.loads(o["requests"]) for o in self._open_orders()):
+            raise Refused("this book has an order that is still working at Alpaca; try again in a minute")
         if (s.flag("out_of_sync") or s.flag("needs_reinit")) and s.positions(row["id"]):
             why = "the paper account was reset; re-init first" if s.flag("needs_reinit") else self.stop_blocked_reason(row["id"])
             if why:

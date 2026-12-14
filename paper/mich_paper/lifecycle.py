@@ -62,7 +62,16 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
             continue
         typ = a.get("activity_type", "?")
         ts = _ts(a)
-        how = _handle(store, a, typ, ts, init_ts, own_orders, event)
+        store.x("SAVEPOINT act")
+        try:
+            how = _handle(store, a, typ, ts, init_ts, own_orders, event)
+            store.x("RELEASE act")
+        except Exception as e:  # noqa: BLE001 - an unreadable row is recorded and raised, never allowed to block the rest
+            store.x("ROLLBACK TO act")
+            store.x("RELEASE act")
+            how = "error"
+            event("critical", "activity_unreadable", f"could not book account activity {typ} {a.get('id')}: {type(e).__name__}: {e}. "
+                  "The books will not match Alpaca until this is looked at.", activity=a)
         store.x("INSERT INTO activities(id,type,day,ts,payload,handled) VALUES(?,?,?,?,?,?)",
                 a["id"], typ, a.get("date") or ts[:10], ts, json.dumps(a, sort_keys=True), how)
         counts[how] = counts.get(how, 0) + 1

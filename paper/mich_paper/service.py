@@ -43,6 +43,8 @@ class Service:
         self._last_snapshot = 0.0
         self._pending_immediate = False
         self._stop = False
+        self._next_init = 0.0
+        trader.recover()
 
     # one pass of the loop (tests call this directly)
     def tick(self) -> None:
@@ -55,10 +57,12 @@ class Service:
                 self._pending_immediate = True
         self.inbox.after_command.clear()
         if not s.initialised:
-            try:
-                tr.initialise()
-            except Exception as e:  # noqa: BLE001
-                tr.event("error", "init_failed", f"{type(e).__name__}: {e}")
+            if time.time() >= self._next_init:   # a refusal (account not flat) is retried every 5 minutes, not every tick
+                self._next_init = time.time() + 300
+                try:
+                    tr.initialise()
+                except Exception as e:  # noqa: BLE001
+                    tr.event("error", "init_failed", f"{type(e).__name__}: {e}")
             self._write_snapshot(force=True)
             return
         day = tr.today_et()

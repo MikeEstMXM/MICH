@@ -69,8 +69,8 @@ def load_keys(env: "Mapping[str, str] | None" = None, env_file: str | None = Non
         key, secret = vals.get("ALPACA_API_KEY"), vals.get("ALPACA_SECRET_KEY")
     if not (key and secret):
         raise ConfigError("ALPACA_API_KEY / ALPACA_SECRET_KEY missing")
-    if key.startswith("AK"):
-        raise ConfigError("refusing a live-looking key id (AK...): paper key ids start with PK")
+    if not key.startswith("PK"):
+        raise ConfigError("refusing a key id that does not look like a paper key (paper key ids start with PK)")
     return key, secret
 
 

@@ -26,25 +26,19 @@ def net(requests_by_book: dict[int, dict[str, int]]) -> dict[str, dict[int, int]
     return {s: r for s, r in sorted(by_symbol.items()) if sum(r.values()) != 0}
 
 
-def split_fill(requests: dict[int, int], filled: int) -> dict[int, int]:
-    """Give each book its share of `filled` (signed, same sign as the net, |filled| <= |net|), pro rata to its request.
-
-    Whole units only, largest remainder first (ties: lower book id). A book never gets more than it asked for, and the
-    parts add up to `filled` exactly. A fully filled net order returns every request unchanged.
-    """
+def _largest_remainder(requests: dict[int, int], total: int) -> dict[int, int]:
+    """Same-sign requests: give each its share of `total` (same sign, |total| <= |sum|), whole units, largest remainder first
+    (ties: lower book id), never more than it asked for."""
     n = sum(requests.values())
-    if filled == 0 or n == 0:
+    if total == 0 or n == 0:
         return {b: 0 for b in requests}
-    if (filled > 0) != (n > 0) or abs(filled) > abs(n):
-        raise ValueError(f"fill {filled} does not fit the net request {n}")
-    if filled == n:
+    if total == n:
         return dict(requests)
-    exact = {b: Fraction(r * filled, n) for b, r in requests.items()}
+    exact = {b: Fraction(r * total, n) for b, r in requests.items()}
     base = {b: int(x) for b, x in exact.items()}  # toward zero
-    left = filled - sum(base.values())
-    sign = 1 if filled > 0 else -1
-    order = sorted((b for b, r in requests.items() if r * sign > 0 and abs(base[b]) < abs(r)),
-                   key=lambda b: (-abs(exact[b] - base[b]), b))
+    left = total - sum(base.values())
+    sign = 1 if total > 0 else -1
+    order = sorted((b for b, r in requests.items() if abs(base[b]) < abs(r)), key=lambda b: (-abs(exact[b] - base[b]), b))
     i = 0
     while left != 0 and order:
         b = order[i % len(order)]
@@ -57,6 +51,32 @@ def split_fill(requests: dict[int, int], filled: int) -> dict[int, int]:
     if left != 0:
         raise ValueError("could not split the fill")
     return base
+
+
+def split_fill(requests: dict[int, int], filled: int) -> dict[int, int]:
+    """Give each book its share of `filled` (signed, same sign as the net, |filled| <= |net|).
+
+    Books on the net's side share the fill pro rata to their requests (whole units, largest remainder, ties by lower book id,
+    never more than asked). Books on the opposite side are crossed against them internally: they get their whole request at the
+    same price, and the books on the net's side are credited that many extra units, so the parts always add up to `filled`.
+    A fully filled net order returns every request unchanged.
+    """
+    n = sum(requests.values())
+    if filled == 0 or n == 0:
+        return {b: 0 for b in requests}
+    if (filled > 0) != (n > 0) or abs(filled) > abs(n):
+        raise ValueError(f"fill {filled} does not fit the net request {n}")
+    if filled == n:
+        return dict(requests)
+    sign = 1 if n > 0 else -1
+    dominant = {b: r for b, r in requests.items() if r * sign > 0}
+    opposite = {b: r for b, r in requests.items() if r * sign < 0}
+    crossed = -sum(opposite.values())          # units on the dominant side matched internally (same sign as n)
+    alloc = _largest_remainder(dominant, filled + crossed)
+    alloc.update(opposite)
+    for b, r in requests.items():
+        alloc.setdefault(b, 0)
+    return alloc
 
 
 def incremental_split(requests: dict[int, int], booked: dict[int, int], filled_total: int, booked_total: int) -> dict[int, int]:

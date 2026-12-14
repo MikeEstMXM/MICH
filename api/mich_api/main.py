@@ -257,6 +257,8 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
                 raise ApiError(403, "forbidden", "Cross-site request refused.")
         if request.headers.get("sec-fetch-site") == "cross-site":
             raise ApiError(403, "forbidden", "Cross-site request refused.")
+        if (request.headers.get("content-length") or "0").isdigit() and int(request.headers["content-length"]) > MAX_BODY:
+            raise bad("body_too_large", "the body is too large")
         raw = await request.body()
         if len(raw) > MAX_BODY:
             raise bad("body_too_large", "the body is too large")

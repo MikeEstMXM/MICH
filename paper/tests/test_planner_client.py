@@ -30,24 +30,40 @@ def test_split_partial_is_pro_rata_and_adds_up():
 
 
 def test_split_sells_and_offsets():
-    out = split_fill({1: -4, 2: -2, 3: 1}, -2)   # net -5, 2 of 5 sold: books that sell share it, the buyer gets none
-    assert sum(out.values()) == -2 and out[3] == 0 and out[1] <= 0 and out[2] <= 0
+    # net -5, 2 of 5 sold externally: the buyer is crossed against the sellers (whole request, +1), so the sellers' parts add up to -3
+    out = split_fill({1: -4, 2: -2, 3: 1}, -2)
+    assert out == {1: -2, 2: -1, 3: 1} and sum(out.values()) == -2
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_split_properties(seed):
+def test_split_properties_over_many_mixed_sign_requests():
     import random
-    rnd = random.Random(seed)
-    reqs = {b: rnd.randint(-6, 6) for b in range(1, rnd.randint(2, 5))}
-    n = sum(reqs.values())
-    if n == 0:
-        return
-    filled = rnd.randint(1, abs(n)) * (1 if n > 0 else -1)
-    out = split_fill(reqs, filled)
-    assert sum(out.values()) == filled
-    for b, q in out.items():
-        assert abs(q) <= abs(reqs[b])
-        assert q == 0 or (q > 0) == (reqs[b] > 0)
+    rnd = random.Random(7)
+    done = 0
+    for _ in range(20_000):
+        reqs = {b: rnd.randint(-12, 12) for b in range(1, rnd.randint(2, 6))}
+        n = sum(reqs.values())
+        if n == 0:
+            continue
+        filled = rnd.randint(1, abs(n)) * (1 if n > 0 else -1)
+        out = split_fill(reqs, filled)
+        assert sum(out.values()) == filled, (reqs, filled, out)
+        for b, q in out.items():
+            assert abs(q) <= abs(reqs[b]) and (q == 0 or (q > 0) == (reqs[b] > 0)), (reqs, filled, out)
+        done += 1
+    assert done > 10_000
+
+
+def test_split_incremental_never_overfills_mixed_signs():
+    from mich_paper.planner import incremental_split
+    reqs = {1: -12, 2: 5, 3: 5}                        # the reviewer's wedge case
+    booked: dict[int, int] = {}
+    total = 0
+    for step in (-1, -1):
+        part = incremental_split(reqs, booked, total + step, total)
+        for b, q in part.items():
+            booked[b] = booked.get(b, 0) + q
+        total += step
+        assert sum(booked.values()) == total and all(abs(booked[b]) <= abs(reqs[b]) for b in booked)
 
 
 def test_split_rejects_overfill_and_wrong_sign():

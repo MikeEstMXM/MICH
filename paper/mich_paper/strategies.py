@@ -35,7 +35,7 @@ CATALOG: dict[str, tuple[str, str]] = {
 # the settings a person may set (same list as the options page); everything else keeps citronix's own value.
 # (low, high) inclusive. Bools have no bounds.
 BOUNDS: dict[str, tuple[float, float] | None] = {
-    "target_dte": (7, 120), "sma_window": (5, 400), "risk_budget_pct": (0.001, 0.05), "use_delta_selection": None,
+    "target_dte": (20, 60), "sma_window": (5, 400), "risk_budget_pct": (0.001, 0.05), "use_delta_selection": None,
     "target_put_delta": (0.02, 0.5), "target_call_delta": (0.02, 0.5),
     "lookback": (120, 900),  # 900 + 40 warm-up sessions must fit the ~960 daily bars we fetch
     "refit_interval": (5, 252), "min_train_sessions": (20, 400), "entropy_window": (20, 250),
@@ -99,15 +99,19 @@ def normalise_settings(key: str, given: dict | None) -> dict[str, Any]:
             continue
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ValueError(f"settings.{k}: must be a number")
-        if isinstance(d, int):
-            if float(v) != int(v):
-                raise ValueError(f"settings.{k}: must be a whole number")
-            v = int(v)
-        else:
-            v = float(v)
+        try:
+            fv = float(v)
+        except OverflowError:
+            raise ValueError(f"settings.{k}: out of range") from None
         lo, hi = BOUNDS[k]  # type: ignore[misc]
-        if not (lo <= v <= hi):
+        if fv != fv or fv in (float("inf"), float("-inf")) or not (lo <= fv <= hi):
             raise ValueError(f"settings.{k}: must be between {lo} and {hi}")
+        if isinstance(d, int):
+            if fv != int(fv):
+                raise ValueError(f"settings.{k}: must be a whole number")
+            v = int(fv)
+        else:
+            v = fv
         out[k] = v
     return out
 

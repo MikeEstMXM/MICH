@@ -16,7 +16,7 @@ from .alpaca import AlpacaClient
 from .config import Settings
 
 ET = ZoneInfo("America/New_York")
-RETRY_STATUSES = {"error", "no_data"}
+RETRY_STATUSES = {"error", "no_data", "open_orders", "aborted", "market_closed"}
 
 
 def _t(hhmm: str) -> time:

@@ -39,8 +39,6 @@ h1, h2, h3, h4, p { margin: 0; }
 /* App bar (ds/components/app-bar): the design system draws it; here only the content-column alignment, the
    build/results switch (buttons, not links) and the share button's visibility. */
 .appbar { --appbar-gutter: var(--space-4); --appbar-max: 608px; /* the .view column: 640px less its padding */ }
-/* The DS draws the name link 30px tall; pad it to the 44px tap target without moving the name (margin-top stays 10px). */
-.appbar-title { padding: 7px var(--space-3); }
 .appbar-tabs button {
   min-width: 44px; padding: 10px 2px; font-size: 17px; line-height: 24px; color: var(--ink-muted);
   transition: color var(--duration-fast) var(--ease-out);

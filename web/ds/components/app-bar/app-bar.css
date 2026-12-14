@@ -65,17 +65,22 @@
 .appbar-home:hover { color: var(--accent); }
 
 /* The app's name: Lekton in spaced capitals, centred, with the thread 8px under it.
-   The block is pushed down by the thread's height + gap so the name itself sits on the bar's centre. */
+   The block is pushed down by the thread's height + gap so the name itself sits on the bar's centre.
+   Name + gap + thread is 30px; 7px of padding above and below makes the link a 44px target without
+   moving the name (the padding is symmetric, so the centring maths is unchanged). */
 .appbar-title {
   grid-column: 2;
   justify-self: center;
-  min-width: 0;
+  box-sizing: border-box;
+  min-width: 44px;
   max-width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-2);
   margin-top: 10px;
+  padding-block: 7px; /* no side padding: it would eat the room that keeps the name centred */
+  border-radius: var(--radius-sm);
   color: var(--ink);
   text-decoration: none;
   transition: color var(--duration-fast) var(--ease-out);
@@ -143,6 +148,9 @@ a.appbar-title:hover { color: var(--accent); }
   padding: var(--space-1) 0 var(--space-1);
   margin: 0;
   list-style: none;
+  /* The row spans all three columns; without this its width feeds the side columns and pushes the
+     name up to 17px off centre on narrow phones (320-360px). */
+  contain: inline-size;
 }
 .appbar-tabs a {
   display: inline-block;

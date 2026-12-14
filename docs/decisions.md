@@ -206,6 +206,12 @@ Left open on purpose, and said plainly:
   over their shared years. All strategies use the same share/cash accounting, so strategy-vs-benchmark is like for like inside citronix, but SPY numbers here do not match the stock side's SPY.
   Citronix is not edited; the benchmark could instead be computed in MICH from adjusted SPY prices if the owner wants it comparable.
 - The SMA-based strategies' sub-period runs have no trend signal for their first 50 sessions (see above).
+- **"Failed to update prerender cache for /options/meta ... mkdir /app/.next/server/route-cache" in the web log is not the API proxy being cached.**
+  The proxy (`app/api/[...path]/route.ts`) is `force-dynamic` and fetches with `cache: "no-store"` (tests pin both); the API answers options with
+  `private, no-store`. Real `/api/options/meta` requests never log it (checked in the deployed image on a read-only rootfs). The line comes from a
+  *probe*: `GET /api/%2e%2e/options/meta` (an encoded dot-segment) resolves to `/options/meta`, matches no route, and Next serves its prerendered
+  404 page with `s-maxage=31536000` and tries to store it on disk. It is only the public 404 page, no user data, and the failed write is harmless.
+  Silencing it would need a writable `/app/.next/server/route-cache` (a tmpfs in compose) or a middleware that 404s encoded dot-segments; neither is worth it.
 
 ## Dead ends
 

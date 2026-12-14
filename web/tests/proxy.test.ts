@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { GET } from "../app/api/[...path]/route";
+import { GET, dynamic } from "../app/api/[...path]/route";
 
 const call = (path: string[], url: string, headers: Record<string, string> = {}) =>
   GET(new NextRequest(url, { headers }), { params: Promise.resolve({ path }) });
@@ -65,5 +65,18 @@ describe("API proxy: public routes are unchanged", () => {
     stubApi();
     for (const n of ["meta", "range", "symbols", "securities", "backtest"]) expect((await call([n], "http://x/api/" + n)).status).toBe(200);
     expect((await call(["result"], "http://x/api/result")).status).toBe(404);
+  });
+});
+
+describe("API proxy: never cached by Next", () => {
+  // Per-user data behind Access must not be prerendered or stored by Next (the container's root filesystem is read-only).
+  it("is a dynamic route", () => {
+    expect(dynamic).toBe("force-dynamic");
+  });
+
+  it("fetches the API with cache: no-store", async () => {
+    const m = stubApi();
+    await call(["options", "meta"], "http://x/api/options/meta", { "cf-access-jwt-assertion": "t" });
+    expect((m.mock.calls[0] as unknown[])[1]).toMatchObject({ cache: "no-store" });
   });
 });

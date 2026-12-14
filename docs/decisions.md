@@ -156,6 +156,28 @@ Left open on purpose, and said plainly:
   against advisories newer than the lock files.
 - Delisting at the last printed price may overstate or understate what holders really got.
 
+## Options section (private, citronix pre-run)
+
+- **Pre-run on the host, not on request.** The full run is ~6 min on 4 cores (a single HMM run over 14 years is ~1 min); citronix needs numpy/scipy/pandas
+  and 1.1 GB of data. The script runs in citronix's own venv and writes JSON; the API container stays stdlib + DuckDB + PyJWT and mounts the results read-only.
+- **Citronix main, unmodified, clean tree required.** The manifest records the commit. Same commit + same script/metrics code = rerun is a no-op (`--force` overrides);
+  result files carry no timestamp, so a forced rerun is byte-identical (checked).
+- **Separate run per period, not slices of one run.** Warm-up check (boss's question): the HMM governor (`CitronRegimeGovernor._resolve_point_in_time_spots`) preloads up to
+  `lookback + 40` = 859 sessions *before* the first session from the data store (strictly earlier dates, no look-ahead): measured 859 for a 2020 start, 0 for a 2010 start
+  (no earlier data exists). So 2016-2023, 2020 and 2022 start with a trained model; 2010 cold-starts inherently. The SMA-based strategies (TREND_PUT_SPREAD 50, CONDITIONAL_BXMC 50)
+  only see sessions inside the run, so a sub-period starts without a trend signal for its first 50 sessions: that is also what citronix's own CLI does for any `--start`, so it was kept.
+- **Stats by MICH's metrics, on NAV scaled to $10,000** (citronix starts at 100,000; the scale does not change a stat). First point = NAV after the first session, like MICH.
+- **CAGR on ~1-year periods.** MICH blanks CAGR under 1 year (`metrics.py`, public simulator: untouched). 2020 and 2022 are 0.997 years, so for `years >= 0.95` the same
+  formula is applied in the script and `stats.*.cagr_under_year` is `true`, so the web page can show the number. A 100-session run still gets `null`.
+- **Manifest is the authority for the API.** Names are matched against its lists; file names must match a strict pattern and `<strategy>__<period>.json`; no symlinks; size and sha256 checked
+  (a half-rewritten set answers 503). Re-read on change, no restart after a rerun.
+- **JWT check copied from courses-annotations** (`mich_api/access.py`): fails closed, 24 h stale-key grace, one forced key refetch per 30 s. 403 for a valid token of another person.
+  Unconfigured (no `CF_ACCESS_*`) = 503, never open. Partial configuration raises at start-up.
+- **Dead end / risk:** the live compose puts the API on an `internal: true` network (no outbound route), so it cannot fetch Cloudflare's signing keys. The options routes would answer 503
+  until the API gets an egress network (see `deploy/compose.example.yaml`). The task text says the API is on the shared `web` network; the compose in `~/docker-stack/mich-sim` shows it is not.
+- Params shown as display text per the design spec (sentence-case labels, units in words); plumbing (seed, iterations, bins, sub-window) is left out. Strikes that are hard-coded in citronix
+  (95/110, 80% put leg, 108% call, 40% overwrite) are not constructor params, so they are only in the strategy `description`.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

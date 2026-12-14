@@ -88,6 +88,22 @@ Strategies get the tag too: `ctx.in_index(id, "sp500")`, `ctx.index_members("sp5
 Coverage today: 99.81% of member-days have a bar (99.3% in 2016, 99.99% in 2026; was 96.07% before the 48 NYSE names were pulled on 2026-12-01); some membership spells still lack bars
 (a few, mostly with reused tickers: STI, SKYD/PARA, FTI, TE, SNDK, have none): a `u=sp500` run cannot hold those.
 
+## Options section (private)
+
+SPY options strategies from the owner's citronix fork (`MikeEstMXM/citronix-f1`, main), shown in MICH's interface. **Not public**: the
+paths `/options` and `/api/options/*` sit behind a Cloudflare Access app and the API checks the Access token itself.
+
+- **Pre-run, host-side.** `~/code/MikeEstMXM/citronix-f1/.venv/bin/python api/scripts/run_options.py` (about 6 min on 4 cores; `--force` to rerun
+  the same commit, `--jobs N`, `--out`, `--citronix`) runs 10 strategies + the SPY buy-and-hold benchmark over 5 periods and writes
+  `~/data/mich/options-results/` (`<STRATEGY>__<period>.json` + `manifest.json`). citronix needs its own venv (`cd ~/code/MikeEstMXM/citronix-f1 && uv sync --frozen --python 3.12 --no-dev`)
+  and is never edited; the script refuses a dirty tree or a branch other than main. The API container never sees citronix or its 1.1 GB of data.
+  Stats are computed by MICH's own `mich_engine.metrics` from citronix's daily NAV; series are dollars from $10,000 at each period's first session.
+- **API:** `GET /api/options/meta` (strategies, periods, labels, params, per-period `summary` of CAGR and max drawdown for every strategy and SPY) and
+  `GET /api/options/result?strategy=&period=`. Both need a valid `Cf-Access-Jwt-Assertion` (401 without, 403 for another person, 503 if the keys cannot be fetched
+  or the settings are absent). Env: `MICH_OPTIONS_DIR` (default `/data/mich/options-results`, mount read-only), `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS`.
+  The container must be able to reach `https://<team>/cdn-cgi/access/certs`. The web proxy forwards the token header for these two routes only.
+- Undo: delete the results dir; revert the commits.
+
 ## Deploy
 
 Not deployed from here. See `deploy/compose.example.yaml` and "Deploying" in `CLAUDE.md`. In short: build `api/` and
@@ -106,7 +122,9 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_RUN_RATE_BURST` / `_PER_MIN` | api | `10` / `20` | Per-visitor run limit |
 | `MICH_GLOBAL_RUN_BURST` / `_PER_MIN` | api | `30` / `240` | Whole-site cap on fresh computations |
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
+| `MICH_OPTIONS_DIR` | api | `/data/mich/options-results` | Pre-run options results (mount read-only; optional) |
+| `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` | api | unset | Cloudflare Access check for `/api/options/*`; all three or none (none = those routes answer 503) |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 
-There are no secrets. Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the
+There are no secrets (the Access AUD tag and team domain are identifiers, not credentials). Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the
 next restart because the catalogue cache is keyed on the data files.

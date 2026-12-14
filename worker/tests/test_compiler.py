@@ -411,3 +411,43 @@ def test_compiled_class_carries_the_spec_and_a_plain_description():
 def test_invalid_specs_do_not_compile():
     with pytest.raises(sp.SpecError):
         compile_spec({"version": 1, "core": {"spy_pct": 100}, "legs": [leg("sell", "call", qty={"per_100_shares": 2})]})
+
+
+# ---- found by the independent review ---------------------------------------------------------------------------------------------
+def sold_calls(w):
+    first = next(r for r in w.log if r[2])
+    return first[3] // 100, -sum(q for (_, q, _, _) in first[2].values() if q < 0)
+
+
+def test_rounding_each_leg_separately_never_sells_more_calls_than_there_is_cover(store):
+    # 3 blocks, two calls of 0.5: each rounds to 2 contracts, together 4 > 3 blocks. The extra one is not sold.
+    legs = [leg("sell", "call", {"pct_of_spot": 105}, qty={"per_100_shares": 0.5}), leg("sell", "call", {"pct_of_spot": 110}, qty={"per_100_shares": 0.5})]
+    w = Watch(compile_spec(spec(*legs)))
+    run(store, None, capital=100_000.0, strategy=w())
+    blocks, sold = sold_calls(w)
+    assert blocks == 3 and sold == 3
+
+
+def test_a_package_that_costs_far_more_than_the_account_is_not_traded(store):
+    # five blocks' worth of deep in-the-money puts per 100 shares: about 5 x 10% of the account in premium
+    w = Watch(compile_spec(spec(leg("buy", "put", {"pct_of_spot": 110}, qty={"per_100_shares": 5}))))
+    _, res = run(store, None, capital=100_000.0, strategy=w())
+    assert all(not r[2] for r in w.log) and min(r[4] for r in w.log) >= -1.0
+
+
+def test_a_one_sided_market_is_bought_at_the_ask_not_at_half_of_it():
+    def put_entry(tweak):
+        st = make(120, path=lambda i: 300.0)
+        st.tweak = tweak
+        w = Watch(compile_spec(spec(leg("buy", "put", {"pct_of_spot": 95}), no_quote="skip", slippage=0)))
+        run(st, None, strategy=w())
+        return list(next(r for r in w.log if r[2])[2].values())[0][3]
+
+    def no_put_bids(d, df):
+        df = df.copy()
+        m = df["option_type"] == "put"
+        df.loc[m, "bid"] = 0.0
+        df.loc[m, "last"] = 0.0
+        return df
+    normal, one_sided = put_entry(None), put_entry(no_put_bids)
+    assert one_sided >= 0.95 * normal      # half the ask would be about half of the normal mid

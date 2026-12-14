@@ -125,7 +125,9 @@ def test_strikes_snap_to_the_listed_grid():
 
 def test_facts():
     assert pv.facts(spec(when={"iv": {"side": "above", "pct": 30}})) == [{"leg": None, "text": "No legs to switch", "blocking": False}]
-    assert pv.facts(spec(leg("buy", "put"))) == []
+    assert pv.facts(spec(leg("buy", "put", {"pct_of_spot": 95}))) == []
+    deep = pv.facts(spec(leg("buy", "put", {"pct_of_spot": 110})), SPOT)       # a deep in-the-money put costs about 10% of capital a cycle
+    assert len(deep) == 1 and deep[0]["leg"] is None and not deep[0]["blocking"] and "not traded" in deep[0]["text"]
 
 
 # ---- minimum capital -----------------------------------------------------------------------------------------------------------

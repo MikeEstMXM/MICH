@@ -56,9 +56,11 @@ class Job:
 
 
 class Jobs:
-    def __init__(self, cache: Cache, run: Callable[[dict, str, str, float], dict], timeout_s: float = 900.0, max_queue: int = 30,
-                 keep: int = 300) -> None:
+    def __init__(self, cache: Cache, run: Callable[[dict, str, str, float], dict], timeout_s: float = 240.0, max_queue: int = 30,
+                 keep: int = 300, max_prerun: int | None = None) -> None:
         self.cache, self._run, self.timeout_s, self.max_queue, self.keep = cache, run, timeout_s, max_queue, keep
+        # pre-runs may use only part of the queue, so a person's own Run always finds room (the API leaves a refused pre-run pending and retries)
+        self.max_prerun = max_prerun if max_prerun is not None else max(1, (max_queue * 2) // 3)
         self._lock = threading.Condition()
         self._queue: list[Job] = []
         self._jobs: dict[str, Job] = {}
@@ -96,7 +98,7 @@ class Jobs:
                 job.summary, job.seconds = summary_of(hit["core"]), hit.get("run_seconds")
                 self._remember(job)
                 return job
-            if len(self._queue) >= self.max_queue:
+            if len(self._queue) >= self.max_queue or (priority == "prerun" and sum(1 for j in self._queue if j.priority == "prerun") >= self.max_prerun):
                 raise QueueFull()
             self._queue.append(job)
             self._remember(job)
@@ -108,6 +110,18 @@ class Jobs:
         if len(self._jobs) > self.keep:
             for jid in [j.id for j in sorted(self._jobs.values(), key=lambda x: x.queued_at) if j.status in ("done", "failed")][:len(self._jobs) - self.keep]:
                 self._jobs.pop(jid, None)
+
+    def cancel(self, job_id: str) -> str:
+        """Drop a job that has not started (a deleted or overwritten strategy's pre-run). -> cancelled | running | finished | unknown."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return "unknown"
+            if job.status == "queued" and job in self._queue:
+                self._queue.remove(job)
+                job.status, job.finished_at, job.error = "failed", time.time(), "cancelled"
+                return "cancelled"
+            return "running" if job.status == "running" else "finished"
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:

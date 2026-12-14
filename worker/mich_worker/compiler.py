@@ -34,6 +34,7 @@ from mich_composer.spec import spec_hash, validate
 
 WINDOW_LO, WINDOW_HI = 2 / 3, 11 / 6   # listed expiries considered: 2/3 .. 11/6 of the target (20..55 days for 30, as the built-ins)
 TICK_TOL = 1e-4
+DEBIT_LIMIT = 0.05   # a package may cost at most the cash on hand plus this share of the account
 
 
 def expiry_window(dte: int) -> tuple[int, int]:
@@ -97,6 +98,7 @@ def _quote(row: pd.Series, side: str, policy: str) -> dict | None:
     """(bid, ask, mid) the matcher is shown for one leg, or None if the leg cannot be priced.
 
     skip:             the side we trade must be quoted (ask for a buy, bid for a sell), else the package is not traded (partial covered call).
+                      A one-sided market is traded at the quoted side (a put with no bid is bought at its ask, not at half of it).
     use_last:         a missing side is priced at the last trade with the other side made 10% away; never traded = not priced (collar 95/110).
     use_last_or_zero: a missing side is priced at the last trade, or zero, and the other side stays as quoted: a call with no bid is
                       sold at about half its ask (put-spread collar). Whether the matcher then fills is up to its own checks.
@@ -112,15 +114,15 @@ def _quote(row: pd.Series, side: str, policy: str) -> dict | None:
             if policy != "use_last" or last <= 0:
                 return None
             ask, bid = last, last * 0.90
-        elif bid <= 0 and policy == "use_last":
-            bid = ask * 0.90
+        elif bid <= 0:
+            bid = ask * 0.90 if policy == "use_last" else ask
     else:
         if bid <= 0:
             if policy != "use_last" or last <= 0:
                 return None
             bid, ask = last, last * 1.10
-        elif ask <= 0 and policy == "use_last":
-            ask = bid * 1.10
+        elif ask <= 0:
+            ask = bid * 1.10 if policy == "use_last" else bid
     return {"bid": bid, "ask": ask, "mid": (bid + ask) / 2}
 
 
@@ -237,6 +239,10 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             bid, ask = float(q.get("bid", 0.0)), float(q.get("ask", 0.0))
             if (short and ask <= 0) or (not short and bid <= 0):
                 return
+            if short and bid <= 0:
+                bid = ask   # a one-sided market: buy back at the ask, not at half of it
+            elif not short and ask <= 0:
+                ask = bid
             qt = {occ: {"bid": bid, "ask": ask, "mid": (bid + ask) / 2}}
             m = ExecutionMatcher(slippage_factor=SLIP)
             res = m.match_order([{"option_id": occ, "side": "buy" if short else "sell", "ratio_quantity": 1}], quantity=n,
@@ -260,6 +266,20 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
                 self.cash -= add * spot
 
         # ---- entries ----
+        @staticmethod
+        def _cap_cover(active: list[int], counts: dict[int, int], blocks: int) -> None:
+            """Rounding each leg separately can add up to more sold contracts than the cover allows (two 0.5 calls on 3 blocks round to 2 + 2).
+            Sold calls are limited to the blocks held plus bought calls held to expiry, sold puts to bought puts held to expiry: trim the biggest."""
+            def trim(sold: list[int], allowed: int) -> None:
+                while sum(counts[i] for i in sold) > allowed:
+                    biggest = max(sold, key=lambda i: counts[i])
+                    counts[biggest] -= 1
+            for kind, base in (("call", blocks), ("put", 0)):
+                sold = [i for i in active if LEGS[i]["side"] == "sell" and LEGS[i]["type"] == kind and counts[i] > 0]
+                held = sum(counts[i] for i in active if LEGS[i]["side"] == "buy" and LEGS[i]["type"] == kind and LEGS[i]["exit"]["type"] == "expiry" and counts[i] > 0)
+                if sold:
+                    trim(sold, base + held)
+
         def _sma_ok(self, spots: list[float], spot: float) -> bool:
             s = WHEN.get("spy_vs_sma")
             if not s:
@@ -329,6 +349,7 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
                 per_cycle = nav * LEGS[i]["qty"]["risk_budget_pct"] / 100.0 * DTE / 365.0
                 cost = quotes[str(rows[i]["occ_symbol"])]["ask"] * 100.0
                 counts[i] = int(per_cycle // cost) if cost > 0 else 0
+            self._cap_cover(active, counts, blocks)
             for i in [j for j in active if counts[j] <= 0]:
                 active.remove(i)
                 counts.pop(i)
@@ -345,6 +366,8 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
                 legs_order, quantity=g, limit_price=9999.0 if direction == "debit" else -9999.0, direction=direction, current_quotes=quotes)
             if not res["filled"]:
                 return
+            if direction == "debit" and g * 100 * res["fill_price"] > max(0.0, self.cash) + DEBIT_LIMIT * (self.cash + self.shares * spot):
+                return   # a cycle that would cost more than the cash at hand plus 5% of the account is not traded (no unlimited borrowing)
             if direction == "debit":
                 self.cash -= g * 100 * res["fill_price"]
             else:

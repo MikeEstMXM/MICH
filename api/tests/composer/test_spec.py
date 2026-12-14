@@ -239,3 +239,36 @@ def test_dates():
         with pytest.raises(sp.SpecError) as e:
             sp.check_dates(a, b)
         assert f in fields(e.value), (a, b, e.value.errors)
+
+
+# ---- found by the independent review ---------------------------------------------------------------------------------------------
+def test_a_json_integer_too_big_for_a_float_is_a_refusal_not_a_crash():
+    s = spec(leg("buy", "put", {"pct_of_spot": 95}))
+    s["core"]["spy_pct"] = 10 ** 400
+    assert "core.spy_pct" in fields(bad(s))
+    s = spec(leg("buy", "put", {"pct_of_spot": 95}))
+    s["dte"] = 10 ** 400
+    assert "dte" in fields(bad(s))
+
+
+def test_names_are_normalised_and_invisible_characters_refused():
+    assert sp.validate(spec(name="\uff21\uff22\uff23"))["name"] == "ABC"                  # full-width letters fold to plain ones
+    for sneaky in ("a\u200bb", "a\u202eb", "a\x7fb", "a\x00b"):                           # zero-width, bidi override, DEL, NUL
+        assert "name" in fields(bad(spec(name=sneaky))), repr(sneaky)
+
+
+def test_only_cover_that_is_held_to_expiry_counts():
+    early = leg("buy", "call", {"pct_of_spot": 120}, exit_={"type": "take_profit_pct", "pct": 50})
+    short = leg("sell", "call", {"pct_of_spot": 105}, qty={"per_100_shares": 2})
+    assert "legs[1].qty.per_100_shares" in fields(bad(spec(early, short)))               # the bought call could close while the sold one stays
+    held = leg("buy", "call", {"pct_of_spot": 120})
+    assert sp.validate(spec(held, short))
+    bp = leg("buy", "put", {"pct_of_spot": 95}, exit_={"type": "close_at_dte", "dte": 10})
+    sput = leg("sell", "put", {"pct_of_spot": 80})
+    assert "legs[1].qty.per_100_shares" in fields(bad(spec(bp, sput)))
+
+
+def test_an_exit_that_could_never_fire_is_refused():
+    assert "legs[0].exit.pct" in fields(bad(spec(leg("sell", "call", {"pct_of_spot": 110}, exit_={"type": "take_profit_pct", "pct": 100}))))
+    assert "legs[0].exit.pct" in fields(bad(spec(leg("buy", "put", {"pct_of_spot": 95}, exit_={"type": "stop_loss_pct", "pct": 100}))))
+    assert sp.validate(spec(leg("sell", "call", {"pct_of_spot": 110}, exit_={"type": "take_profit_pct", "pct": 99})))

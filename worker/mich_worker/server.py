@@ -30,6 +30,7 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
     class Handler(BaseHTTPRequestHandler):
         server_version = "mich-options-worker"
         protocol_version = "HTTP/1.1"
+        timeout = 15   # a client that stalls does not hold a thread for ever
 
         def log_message(self, fmt, *args):   # quiet: one line per request goes to the logger, not stderr
             log.debug("%s %s", self.address_string(), fmt % args)
@@ -40,13 +41,32 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
 
         def _err(self, status: int, code: str, message: str, **extra) -> None:
+            if status in (411, 413):
+                self.close_connection = True   # the body was not read: it must not be parsed as the next request
             self._send(status, {"error": {"code": code, "message": message, **extra}})
 
+        def _guard(self, fn) -> None:
+            try:
+                fn()
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+            except Exception:  # noqa: BLE001  (a bug must answer 500, not hang up)
+                log.exception("request failed")
+                try:
+                    self._err(500, "internal_error", "the worker failed on that request")
+                except OSError:
+                    self.close_connection = True
+
         def do_GET(self) -> None:   # noqa: N802
+            self._guard(self._get)
+
+        def _get(self) -> None:
             u = urlparse(self.path)
             q = {k: v[-1] for k, v in parse_qs(u.query).items()}
             if u.path == "/healthz":
@@ -74,6 +94,19 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
             self._err(404, "not_found", "not found")
 
         def do_POST(self) -> None:   # noqa: N802
+            self._guard(self._post)
+
+        def do_DELETE(self) -> None:   # noqa: N802
+            self._guard(self._delete)
+
+        def _delete(self) -> None:
+            m = JOB_RE.match(urlparse(self.path).path)
+            if not m:
+                return self._err(404, "not_found", "not found")
+            out = jobs.cancel(m.group(1))
+            self._send(404 if out == "unknown" else 200, {"error": {"code": "unknown_job", "message": "no such job"}} if out == "unknown" else {"cancelled": out == "cancelled", "state": out})
+
+        def _post(self) -> None:
             if urlparse(self.path).path != "/jobs":
                 return self._err(404, "not_found", "not found")
             try:
@@ -88,6 +121,8 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
                     raise ValueError
             except ValueError:
                 return self._err(422, "invalid_body", "the body must be {spec, from, to, ref?}")
+            if not isinstance(body.get("priority", "user"), str):
+                return self._err(422, "invalid_body", "priority must be user or prerun")
             ref = body.get("ref")
             if ref is not None and not (isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", ref)):
                 return self._err(422, "invalid_body", "ref must be a short plain string")

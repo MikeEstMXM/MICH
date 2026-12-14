@@ -60,7 +60,8 @@ class FakeRunner:
 class Worker:
     def __init__(self, tmp_path):
         self.runner = FakeRunner()
-        self.cache = Cache(tmp_path / "wcache", "c" * 40, "t1")
+        self.cache_dir = tmp_path / "wcache"
+        self.cache = Cache(self.cache_dir, "c" * 40, "t1")
         self.jobs = Jobs(self.cache, self.runner, timeout_s=5, max_queue=30)
         self.jobs.start()
         self.srv = make_server("127.0.0.1", 0, self.jobs, lambda: {"status": "ok"})
@@ -430,3 +431,34 @@ def test_a_users_run_goes_ahead_of_the_pre_runs(client, H, worker):
     order = [c[0] for c in worker.runner.calls]
     assert order[0] == "A" and order[1] == "mine"   # the running pre-run finishes, then the person's own run, then the other pre-runs
     all_done(client, H, 2)
+
+
+# ---- found by the independent review ---------------------------------------------------------------------------------------------
+def test_ids_with_a_trailing_newline_are_refused_not_a_500(client, H):
+    assert client.get("/api/options/run/0123456789abcdef%0A", headers=H()).status_code in (404, 422)
+    assert client.delete("/api/options/strategies/MINE_0123ABCD%0A", headers=H()).status_code in (404, 405, 422)
+    r = save(client, H, name="bad\x7fname", spec=PSC)
+    assert r.status_code == 422 and r.json()["error"]["field"] == "name"
+
+
+def test_a_result_the_worker_lost_is_run_again(client, H, worker):
+    sid = save(client, H).json()["id"]
+    all_done(client, H)
+    n = len(worker.runner.calls)
+    for f in worker.cache_dir.rglob("*.json"):       # the worker's cache is wiped
+        f.unlink()
+    r = client.get("/api/options/result", params={"strategy": sid, "period": "2020"}, headers=H())
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_ready"
+    all_done(client, H)
+    assert len(worker.runner.calls) > n and client.get("/api/options/result", params={"strategy": sid, "period": "2020"}, headers=H()).status_code == 200
+
+
+def test_overwriting_a_strategy_drops_the_old_pre_runs_that_have_not_started(client, H, worker):
+    worker.runner.gate = threading.Event()
+    sid = save(client, H).json()["id"]
+    assert wait(lambda: worker.runner.calls)
+    save(client, H, name="Changed", spec=PSC, id=sid)
+    worker.runner.gate.set()
+    all_done(client, H)
+    names = [c for c in worker.runner.calls]
+    assert len(names) <= 1 + 5 + 1       # the one running when it was overwritten, then the five for the new spec (the old waiting four were dropped)

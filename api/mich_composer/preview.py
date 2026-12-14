@@ -20,7 +20,8 @@ PRICE_DRIFT = 0.03       # SPY may be 3% higher by the time the first orders go 
 ENTRY_RESERVE = 0.02     # a new book keeps 2% of its cash out of the strategy's sight (the cushion for later rolls)
 CASH_RESERVE = 25.0      # a book never plans below this
 MAX_BLOCKS = 5000
-STRIKE_GRID = 1.0        # SPY lists whole-dollar strikes around the money
+STRIKE_GRID = 1.0        # whole dollars: the real chains list 0.5 to 10 dollar steps depending on the year, so a strike here is 'about'
+DEBIT_LIMIT = 0.05       # the compiler skips a cycle that costs more than the cash at hand plus 5% of the account
 
 
 def _ncdf(x: float) -> float:
@@ -124,12 +125,29 @@ def legs_today(spec: dict, spot: float) -> list[dict]:
     return out
 
 
-def facts(spec: dict) -> list[dict]:
+def facts(spec: dict, spot: float = 100.0) -> list[dict]:
     """Things worth knowing that do not stop a run."""
     s = validate(spec)
     out = []
     if s["when"] and not s["legs"]:
         out.append({"leg": None, "text": "No legs to switch", "blocking": False})
+    legs = _legs_priced(s, float(spot))
+    for i, a in enumerate(legs):
+        for j in range(i):
+            b = legs[j]
+            if a["type"] == b["type"] and a["K"] == b["K"]:
+                out.append({"leg": i, "text": f"Same contract as leg {j + 1} today: that cycle would not trade", "blocking": False})
+    f = s["core"]["spy_pct"] / 100.0
+    cost = 0.0   # net premium paid in one cycle, as a fraction of capital (negative = a credit)
+    for l in legs:
+        sgn = 1 if l["side"] == "buy" else -1
+        if "per_100_shares" in l["qty"]:
+            cost += sgn * (f / float(spot)) * l["qty"]["per_100_shares"] * l["prem"]
+        else:
+            cost += _budget_frac(l, s["dte"])
+    if cost > DEBIT_LIMIT:
+        out.append({"leg": None, "text": f"Costs about {100 * cost:.1f}% of capital a cycle; a cycle over {100 * DEBIT_LIMIT:g}% of the account is not traded",
+                    "blocking": False})
     return out
 
 

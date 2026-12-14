@@ -37,7 +37,7 @@ log = logging.getLogger("mich.api")
 PAPER_POSTS = frozenset({"/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit"})
 # ... and the composer's: run, preview and saving a strategy (POST), deleting one (DELETE). Same checks: Access JWT + owner, JSON, same site.
 COMPOSER_POSTS = frozenset({"/api/options/preview", "/api/options/run", "/api/options/strategies"})
-COMPOSER_DELETE = re.compile(r"^/api/options/strategies/MINE_[0-9A-F]{8}$")
+COMPOSER_DELETE = re.compile(r"/api/options/strategies/MINE_[0-9A-F]{8}")
 
 
 def create_app(settings: Settings | None = None, access_verifier: Verifier | None = None, composer: Composer | None = None) -> FastAPI:
@@ -98,7 +98,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
             resp = JSONResponse(ApiError(414, "too_long", "query string too long").body(), status_code=414)
         elif request.method not in ("GET", "HEAD") and not (
                 (request.method == "POST" and (request.url.path in PAPER_POSTS or request.url.path in COMPOSER_POSTS))
-                or (request.method == "DELETE" and COMPOSER_DELETE.match(request.url.path))):
+                or (request.method == "DELETE" and COMPOSER_DELETE.fullmatch(request.url.path))):
             resp = JSONResponse(ApiError(405, "method_not_allowed", "read-only API").body(), status_code=405,
                                 headers={"Allow": "GET, HEAD"})
         else:

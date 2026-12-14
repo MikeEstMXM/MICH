@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -29,8 +30,8 @@ PER_100 = (0.05, 5.0)
 RISK_BUDGET_PCT = (0.1, 5.0)   # percent of capital a bought leg may spend on premium in a year
 SMA_DAYS = (5, 400)
 IV_PCT = (5.0, 150.0)
-TAKE_PROFIT_PCT = (1.0, 1000.0)   # of the premium for a sold option (so at most 100), of the cost for a bought one
-STOP_LOSS_PCT = (1.0, 500.0)      # of the premium for a sold option, of the cost for a bought one (so at most 100)
+TAKE_PROFIT_PCT = (1.0, 1000.0)   # of the premium for a sold option (at most 99: 100 would need the option to be worth nothing), of the cost for a bought one
+STOP_LOSS_PCT = (1.0, 500.0)      # of the premium for a sold option, of the cost for a bought one (at most 99, for the same reason)
 SLIPPAGE = (0.0, 1.0)
 SIDES = ("buy", "sell")
 TYPES = ("put", "call")
@@ -44,6 +45,17 @@ DATA_FIRST = "2010-01-04"   # the options data this is backtested on
 DATA_LAST = "2023-12-29"
 MIN_RANGE_DAYS = 30
 MAX_ERRORS = 12
+
+
+def clean_name(name: Any) -> str | None:
+    """A title as stored: NFKC-normalised and trimmed. None if it is not text, is too long, or holds control or invisible formatting
+    characters (zero-width, bidi overrides), so two names that look the same cannot both exist."""
+    if not isinstance(name, str):
+        return None
+    name = unicodedata.normalize("NFKC", name).strip()
+    if len(name) > NAME_MAX or any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") for c in name):
+        return None
+    return name
 
 
 class SpecError(ValueError):
@@ -71,7 +83,12 @@ class _Errs:
 
 # ---- small helpers ----------------------------------------------------------------------------------------------------
 def _is_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:   # a JSON integer too big for a float
+        return False
 
 
 def _tidy(v: float) -> int | float:
@@ -91,7 +108,7 @@ def _number(e: _Errs, path: str, v: Any, lo: float, hi: float, unit: str = "") -
 
 
 def _whole(e: _Errs, path: str, v: Any, lo: int, hi: int, unit: str = "") -> int | None:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v != int(v):
+    if not _is_num(v) or v != int(v):
         e.add(path, "must be a whole number")
         return None
     if not (lo <= v <= hi):
@@ -132,11 +149,11 @@ def validate(spec: Any) -> dict:
     if "version" in spec and (isinstance(v, bool) or v != SCHEMA_VERSION):
         e.add("version", f"must be {SCHEMA_VERSION} (the only version there is)")
 
-    name = spec.get("name", "")
-    if not isinstance(name, str) or len(name) > NAME_MAX or any(ord(c) < 32 or ord(c) == 127 for c in name):
-        e.add("name", f"must be text of at most {NAME_MAX} characters")
+    name = clean_name(spec.get("name", ""))
+    if name is None:
+        e.add("name", f"must be plain text of at most {NAME_MAX} characters")
         name = ""
-    out["name"] = name.strip()
+    out["name"] = name
 
     core_pct = _core(e, spec.get("core"), out)
     dte = _whole(e, "dte", spec.get("dte", DEFAULT_DTE), *DTE, " days (one expiry for the whole strategy)")
@@ -241,9 +258,9 @@ def _exit(e: _Errs, p: str, x: Any, dte: int | None, side: str | None) -> dict |
         _only_keys(e, p, x, {"type", "pct"}, {"pct"})
         lo, hi = TAKE_PROFIT_PCT if kind == "take_profit_pct" else STOP_LOSS_PCT
         if kind == "take_profit_pct" and side == "sell":
-            hi = 100.0   # a sold option cannot earn more than the whole premium
+            hi = 99.0    # a sold option cannot earn more than the whole premium, and "all of it" never triggers (it is never worth exactly nothing)
         if kind == "stop_loss_pct" and side == "buy":
-            hi = 100.0   # a bought option cannot lose more than the whole cost
+            hi = 99.0    # a bought option cannot lose more than the whole cost; "all of it" never triggers
         v = _number(e, f"{p}.pct", x.get("pct"), lo, hi, " (percent)") if "pct" in x else None
         return None if v is None else {"type": kind, "pct": _tidy(v)}
     return None
@@ -302,17 +319,18 @@ def _cross_checks(e: _Errs, core_pct: float, legs: list[dict]) -> None:
             e.add(f"legs[{i}].qty", "Sized per 100 shares · none held")
     else:
         # no naked calls: paper level 3 does not allow them, and a backtest of one would be a fiction. A sold call is covered by
-        # the shares held (1 contract per 100) plus bought calls (same expiry, so a call spread is limited whatever the strikes).
+        # the shares held (1 contract per 100) plus bought calls held to expiry (same expiry, so a call spread is limited whatever
+        # the strikes). A bought leg that can exit early does not count: it could close while the sold one stays open.
         sold = [(i, l) for i, l in per100 if l["side"] == "sell" and l["type"] == "call"]
-        bought = sum(l["qty"].get("per_100_shares", 0) for l in legs if l["side"] == "buy" and l["type"] == "call" and "per_100_shares" in l["qty"])
+        bought = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "buy" and l["type"] == "call" and l["exit"]["type"] == "expiry")
         if sold and sum(l["qty"]["per_100_shares"] for _, l in sold) > 1.0 + bought + 1e-9:
             e.add(f"legs[{sold[-1][0]}].qty.per_100_shares", "Needs 100 shares per short call")
-    # a sold put sized by shares needs a bought put of at least the same size (a spread), or it is a naked short put
+    # a sold put sized by shares needs a bought put (held to expiry) of at least the same size, or it is a naked short put
     sp_ = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "sell" and l["type"] == "put")
-    bp = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "buy" and l["type"] == "put")
+    bp = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "buy" and l["type"] == "put" and l["exit"]["type"] == "expiry")
     if sp_ > bp + 1e-9:
         idx = [i for i, l in per100 if l["side"] == "sell" and l["type"] == "put"][-1]
-        e.add(f"legs[{idx}].qty.per_100_shares", "A sold put needs a bought put of at least the same size (no naked short puts)")
+        e.add(f"legs[{idx}].qty.per_100_shares", "A sold put needs a bought put of at least the same size, held to expiry (no naked short puts)")
     seen: dict[tuple, int] = {}
     for i, l in enumerate(legs):
         s = l["strike"]

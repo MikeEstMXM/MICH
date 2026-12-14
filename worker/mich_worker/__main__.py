@@ -44,7 +44,7 @@ def main(argv: list[str]) -> int:
     commit, version = citronix_commit(), code_version()
     cache = Cache(Path(os.environ.get("MICH_WORKER_CACHE", "/cache")), commit, version)
     runner = RunnerHandle(env={k: v for k, v in os.environ.items() if k.startswith(("OMP_", "OPENBLAS_", "MKL_", "CITRONIX_"))})
-    timeout = float(os.environ.get("MICH_WORKER_JOB_TIMEOUT_S", "900"))
+    timeout = float(os.environ.get("MICH_WORKER_JOB_TIMEOUT_S", "240"))
     jobs = Jobs(cache, runner.run, timeout_s=timeout, max_queue=int(os.environ.get("MICH_WORKER_MAX_QUEUE", "30")))
     started = time.time()
     log.info("citronix %s, code %s, cache %s, timeout %ss: starting the runner", commit[:12], version, cache.dir, int(timeout))

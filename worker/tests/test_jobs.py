@@ -247,3 +247,44 @@ def test_http_queue_full_is_429(server):
         assert call(base, "POST", "/jobs", {"spec": spec(f"q{i}", 90 + i), "from": "2012-01-03", "to": "2012-12-31"})[0] == 202
     assert call(base, "POST", "/jobs", {"spec": spec("over", 80), "from": "2012-01-03", "to": "2012-12-31"})[0] == 429
     runner.gate.set()
+
+
+# ---- found by the independent review ---------------------------------------------------------------------------------------------
+def test_pre_runs_cannot_fill_the_queue_so_a_persons_own_run_always_finds_room(parts):
+    jobs, runner = parts                      # max_queue 3 -> pre-runs may hold 2 places
+    runner.gate = threading.Event()
+    jobs.submit(spec("run", 95), "2012-01-03", "2012-12-31")
+    assert wait_for(lambda: runner.calls)
+    for i in range(2):
+        jobs.submit(spec(f"p{i}", 90 + i), "2012-01-03", "2012-12-31", priority="prerun")
+    with pytest.raises(QueueFull):
+        jobs.submit(spec("p3", 80), "2012-01-03", "2012-12-31", priority="prerun")
+    mine = jobs.submit(spec("mine", 70), "2012-01-03", "2012-12-31")       # still room
+    assert mine.status == "queued"
+    runner.gate.set()
+
+
+def test_a_job_that_has_not_started_can_be_cancelled(parts):
+    jobs, runner = parts
+    runner.gate = threading.Event()
+    first = jobs.submit(spec("run", 95), "2012-01-03", "2012-12-31")
+    assert wait_for(lambda: runner.calls)
+    waiting = jobs.submit(spec("w", 90), "2012-01-03", "2012-12-31", priority="prerun")
+    assert jobs.cancel(waiting.id) == "cancelled" and waiting.status == "failed"
+    assert jobs.cancel(first.id) == "running" and jobs.cancel("nope") == "unknown"
+    runner.gate.set()
+    assert wait_for(lambda: first.status == "done")
+    assert len(runner.calls) == 1 and jobs.cancel(first.id) == "finished"
+
+
+def test_http_delete_cancels_and_a_stalled_or_oversized_request_does_not_poison_the_connection(server):
+    base, jobs, runner = server
+    runner.gate = threading.Event()
+    jobs.submit(spec("run", 95), "2012-01-03", "2012-12-31")
+    assert wait_for(lambda: runner.calls)
+    st, out = call(base, "POST", "/jobs", {"spec": spec("w", 90), "from": "2012-01-03", "to": "2012-12-31", "priority": "prerun"})
+    assert st == 202
+    assert call(base, "DELETE", f"/jobs/{out['job']['id']}") == (200, {"cancelled": True, "state": "cancelled"})
+    assert call(base, "DELETE", "/jobs/0123456789abcdef")[0] == 404
+    assert call(base, "POST", "/jobs", {"spec": spec(), "from": "2012-01-03", "to": "2012-12-31", "priority": 5})[0] == 422
+    runner.gate.set()

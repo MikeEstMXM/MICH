@@ -27,7 +27,7 @@ equal hash, whatever the spelling or title.
 | field | meaning | bounds | default |
 |---|---|---|---|
 | `version` | schema version | `1` | required |
-| `name` | title (not part of the hash) | text, at most 40 characters | `""` |
+| `name` | title (not part of the hash); Unicode-normalised (NFKC) and trimmed; control, zero-width and direction characters are refused | text, at most 40 characters | `""` |
 | `core.spy_pct` | percent of capital held in SPY shares; the rest sits in cash at the T-bill rate | 0-100 | required |
 | `dte` | days to expiry: **one setting for the whole strategy**, so every leg shares one expiry and "payoff at expiry" is one curve | whole days, 7-180 | 30 |
 | `legs` | 0 to 4 legs, opened together each cycle | at most 4 | `[]` |
@@ -52,8 +52,11 @@ equal hash, whatever the spelling or title.
   down to 0, so 5 blocks x 0.1 is no contract at all). A leg that rounds to zero is not opened. `risk_budget_pct` is the percent of capital a
   *bought* leg may spend on premium **in a year**; each cycle gets `capital x pct x dte/365`, divided by the contract's ask, rounded down.
   A budget that cannot buy one contract buys none.
+  Rounding is per leg, so the compiler then trims sold calls to the cover (blocks held + bought calls held to expiry) and sold puts to the bought puts: two 0.5 calls on 3 blocks sell 3 contracts, not 2+2.
+  The backtest starts with $100,000, so the number of blocks follows SPY's price in the year (3 blocks at $300): a ratio of 0.2 sells nothing when there are fewer than 3 blocks.
+  A package that would cost more than the cash on hand plus 5% of the account is not traded that cycle (no unlimited borrowing; the preview says when a strategy does that).
 * **Exit.** `expiry`: held to expiry and settled in cash. `close_at_dte`: closed at the first session with that many days or fewer left.
-  `take_profit_pct`: a sold option is bought back once `pct`% of its premium is earned (at most 100), a bought one sold once it is up `pct`%.
+  `take_profit_pct`: a sold option is bought back once `pct`% of its premium is earned (at most 99), a bought one sold once it is up `pct`%.
   `stop_loss_pct`: a sold option bought back once the loss reaches `pct`% of its premium, a bought one sold once it is down `pct`% (at most
   100). Early closes trade at the natural side (ask to buy back, bid to sell) with the spec's slippage and the engine's fees, using the day's
   mid to decide. A leg that exits early is **not** opened again until its cycle's original expiry.
@@ -74,20 +77,20 @@ Each is a 422 naming the field (`legs[1].qty.per_100_shares`), the leg index, an
 
 1. At most 4 legs; `core.spy_pct` 0 with no legs ("nothing to run").
 2. **No naked calls.** Sold calls sized per 100 shares need cover: 1 contract per 100 for the shares held (core > 0) plus the per-100 size of
-   bought calls (same expiry, so a call spread is limited whatever the strikes). `Needs 100 shares per short call`. Paper level 3 does not
+   bought calls (same expiry, so a call spread is limited whatever the strikes), **only counting bought legs held to expiry** (one that can exit early could close while the sold one stays). `Needs 100 shares per short call`. Paper level 3 does not
    allow naked calls, so neither does this.
-3. **No naked puts by share count.** Sold puts sized per 100 shares must not exceed bought puts per 100 (a spread).
+3. **No naked puts by share count.** Sold puts sized per 100 shares must not exceed bought puts per 100 held to expiry (a spread).
 4. `per_100_shares` with `spy_pct` 0 (no shares to size against): `Sized per 100 shares · none held`.
 5. `risk_budget_pct` on a sold leg: sold legs are sized per 100 shares.
 6. Duplicate legs, and a leg that cancels another (the same put or call bought and sold): `Cancels leg 1` (legs are numbered from 1 in messages,
    from 0 in `legs[n]` paths).
-7. `exit.pct` above 100 for a sold option's take profit or a bought option's stop loss (they cannot go further); `close_at_dte` not less than `dte`.
+7. `exit.pct` above 99 for a sold option's take profit or a bought option's stop loss ("all of it" can never trigger); `close_at_dte` not less than `dte`.
 
 ## `execution.no_quote`
 
 The three built-ins differ when the contract they trade has no quote, and the composer must be able to say each of them:
 
-* `skip` (default, cautious): a package with a leg that has no quote on the side you trade (no ask to buy, no bid to sell) is not traded.
+* `skip` (default, cautious): a package with a leg that has no quote on the side you trade (no ask to buy, no bid to sell) is not traded. A one-sided market is traded at the side that is quoted (a bought put with no bid costs its ask, not half of it).
   The partial covered call.
 * `use_last`: the missing side is priced at the last trade with the other side made 10% away; if the option never traded it is not priced.
   The collar 95/110.

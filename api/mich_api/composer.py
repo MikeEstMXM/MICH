@@ -17,6 +17,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import http.client
 import urllib.error
 import urllib.request
 from contextlib import closing
@@ -36,8 +37,8 @@ log = logging.getLogger("mich.api")
 
 MAX_SAVED = 50
 MAX_BODY = 16 * 1024
-ID_RE = re.compile(r"^MINE_[0-9A-F]{8}$")
-JOB_RE = re.compile(r"^[0-9a-f]{16}$")
+ID_RE = re.compile(r"MINE_[0-9A-F]{8}")
+JOB_RE = re.compile(r"[0-9a-f]{16}")
 RECONCILE_EVERY_S = 2.0
 WORKER_TIMEOUT_S = 5.0
 FINAL = ("done", "failed")
@@ -103,7 +104,7 @@ class WorkerClient:
                 return e.code, json.loads(e.read(1_000_000))
             except (ValueError, OSError):
                 raise unavailable("The composer worker gave an unreadable answer.") from None
-        except (urllib.error.URLError, OSError, ValueError, TimeoutError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TimeoutError):
             raise unavailable("The composer worker cannot be reached.") from None
 
     def health(self) -> dict | None:
@@ -174,7 +175,7 @@ class Composer:
         pay = pv.payoff(spec, S0)
         return {"spec": spec, "spec_hash": sp.spec_hash(spec), "sentence": describe(spec), "code_line": code_line(spec), "params": params(spec),
                 "spot": spot, "spot_as_of": as_of, "curve": pay["curve"], "reference": pay["reference"], "legs": pv.legs_today(spec, S0),
-                "min_capital": mc, "facts": pv.facts(spec), "notes": pay["notes"], "assumptions": pv.ASSUMPTIONS,
+                "min_capital": mc, "facts": pv.facts(spec, S0), "notes": pay["notes"], "assumptions": pv.ASSUMPTIONS,
                 "basis": "P&L as a fraction of capital at expiry, net of estimated premiums; SPY move as a fraction"}
 
     @staticmethod
@@ -217,7 +218,7 @@ class Composer:
         raise unavailable("The composer worker could not take the job.")
 
     def get_run(self, job_id: str) -> dict:
-        if not JOB_RE.match(job_id or ""):
+        if not JOB_RE.fullmatch(job_id or ""):
             raise bad("invalid_job", "not a job id", "id")
         code, out = self.worker.call("GET", f"/jobs/{job_id}?result=1", timeout=20)
         if code == 404:
@@ -229,7 +230,7 @@ class Composer:
             spec = out["job"].get("spec") or sp.validate({"version": 1, "core": {"spy_pct": 100}})
             ref = out["job"].get("ref")
             key, label = "CUSTOM", spec.get("name") or "Custom strategy"
-            if ref and ID_RE.match(ref):
+            if ref and ID_RE.fullmatch(ref):
                 row = self._row(ref)
                 if row:
                     key, label = ref, row["name"]
@@ -244,7 +245,7 @@ class Composer:
             return db.execute("select * from strategies where id=?", (sid,)).fetchone()
 
     def get_spec(self, sid: Any) -> dict:
-        if not isinstance(sid, str) or not ID_RE.match(sid):
+        if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
             raise bad("invalid_strategy", "not a saved strategy id", "strategy")
         row = self._row(sid)
         if row is None:
@@ -253,56 +254,82 @@ class Composer:
 
     def save(self, body: object) -> tuple[int, dict]:
         """Create a saved strategy (201), or overwrite the one named by `id` (200): there is no save-as. A changed spec drops its old
-        results and queues the five periods again; a rename alone keeps them."""
+        results and queues the five periods again; a rename alone keeps them. One transaction: checks and writes cannot interleave."""
         b = only_keys(body, {"id", "name", "spec"})
         spec = parse_spec(b.get("spec"))
-        name = b.get("name", spec["name"])
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > sp.NAME_MAX or any(ord(c) < 32 for c in name):
-            raise bad("invalid_name", f"give it a name of 1 to {sp.NAME_MAX} characters", "name")
-        name = name.strip()
+        name = sp.clean_name(b.get("name", spec["name"]))
+        if not name:
+            raise bad("invalid_name", f"give it a plain name of 1 to {sp.NAME_MAX} characters", "name")
         spec = {**spec, "name": name}
         h = sp.spec_hash(spec)
         sid = b.get("id")
-        if sid is not None and (not isinstance(sid, str) or not ID_RE.match(sid)):
+        if sid is not None and (not isinstance(sid, str) or not ID_RE.fullmatch(sid)):
             raise bad("invalid_strategy", "not a saved strategy id", "id")
         periods = self._periods()
+        stale: list[str] = []
         with closing(self._db()) as db:
-            old = db.execute("select * from strategies where id=?", (sid,)).fetchone() if sid else None
-            if sid and old is None:
-                raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
-            if old is None and db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
-                raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
-            same = db.execute("select id, name from strategies where spec_hash=? and id is not ?", (h, sid)).fetchone()
-            if same:
-                raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
-            clash = db.execute("select id from strategies where name_key=? and id is not ?", (name.casefold(), sid)).fetchone()
-            if clash:
-                raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.", extra={"id": clash["id"]})
-            text = json.dumps(spec, separators=(",", ":"))
-            if old is None:
-                for _ in range(20):
-                    sid = "MINE_" + secrets.token_hex(4).upper()
-                    if not db.execute("select 1 from strategies where id=?", (sid,)).fetchone():
-                        break
-                db.execute("insert into strategies(id,name,name_key,spec,spec_hash,created_at) values (?,?,?,?,?,?)", (sid, name, name.casefold(), text, h, _now()))
-                fresh = True
-            else:
-                db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
-                fresh = old["spec_hash"] != h
+            db.execute("begin immediate")
+            try:
+                old = db.execute("select * from strategies where id=?", (sid,)).fetchone() if sid else None
+                if sid and old is None:
+                    raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+                if old is None and db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
+                    raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
+                same = db.execute("select id, name from strategies where spec_hash=? and id is not ?", (h, sid)).fetchone()
+                if same:
+                    raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
+                clash = db.execute("select id from strategies where name_key=? and id is not ?", (name.casefold(), sid)).fetchone()
+                if clash:
+                    raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.", extra={"id": clash["id"]})
+                text = json.dumps(spec, separators=(",", ":"))
+                if old is None:
+                    for _ in range(20):
+                        sid = "MINE_" + secrets.token_hex(4).upper()
+                        if not db.execute("select 1 from strategies where id=?", (sid,)).fetchone():
+                            break
+                    db.execute("insert into strategies(id,name,name_key,spec,spec_hash,created_at) values (?,?,?,?,?,?)", (sid, name, name.casefold(), text, h, _now()))
+                    fresh = True
+                else:
+                    db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
+                    fresh = old["spec_hash"] != h
+                    if fresh:
+                        stale = self._open_jobs(db, sid)
+                        db.execute("delete from runs where strategy_id=?", (sid,))
                 if fresh:
-                    db.execute("delete from runs where strategy_id=?", (sid,))
-            if fresh:
-                for per in periods:
-                    db.execute("insert into runs(strategy_id,period,status,updated_at) values (?,?,?,?)", (sid, per["id"], "pending", _now()))
+                    for per in periods:
+                        db.execute("insert into runs(strategy_id,period,status,updated_at) values (?,?,?,?)", (sid, per["id"], "pending", _now()))
+                db.execute("commit")
+            except sqlite3.IntegrityError:
+                db.execute("rollback")
+                raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.") from None
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("rollback")
+                raise
+        self._cancel(stale)
         self.reconcile(force=True)
         return (201 if old is None else 200), self.one(sid)
 
+    @staticmethod
+    def _open_jobs(db: sqlite3.Connection, sid: str) -> list[str]:
+        return [r["job_id"] for r in db.execute("select job_id from runs where strategy_id=? and status in ('queued','running') and job_id is not null", (sid,))]
+
+    def _cancel(self, job_ids: list[str]) -> None:
+        """Best effort: tell the worker to drop pre-runs nobody wants any more (a deleted or overwritten strategy)."""
+        for j in job_ids:
+            try:
+                self.worker.call("DELETE", f"/jobs/{j}", timeout=2)
+            except ApiError:
+                return
+
     def delete(self, sid: str) -> dict:
-        if not ID_RE.match(sid or ""):
+        if not ID_RE.fullmatch(sid or ""):
             raise bad("invalid_strategy", "not a saved strategy id", "id")
         with closing(self._db()) as db:
+            stale = self._open_jobs(db, sid)
             if db.execute("delete from strategies where id=?", (sid,)).rowcount == 0:
                 raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+        self._cancel(stale)
         return {"deleted": sid}
 
     def _runs_of(self, db: sqlite3.Connection, sid: str) -> dict:
@@ -342,7 +369,7 @@ class Composer:
             return
         try:
             with closing(self._db()) as db:
-                todo = db.execute("select r.*, s.spec from runs r join strategies s on s.id=r.strategy_id where r.status not in ('done','failed')").fetchall()
+                todo = db.execute("select r.*, s.spec, s.spec_hash as shash from runs r join strategies s on s.id=r.strategy_id where r.status not in ('done','failed')").fetchall()
                 for r in todo:
                     per = periods.get(r["period"])
                     if per is None:
@@ -362,7 +389,8 @@ class Composer:
             if code == 200:
                 job = out["job"]
             elif code == 404:   # the worker restarted and forgot it
-                db.execute("update runs set status='pending', job_id=null, updated_at=? where strategy_id=? and period=?", (_now(), r["strategy_id"], r["period"]))
+                db.execute("update runs set status='pending', job_id=null, updated_at=? where strategy_id=? and period=? and (select spec_hash from strategies where id=?)=?",
+                           (_now(), r["strategy_id"], r["period"], r["strategy_id"], r["shash"]))
                 return
             else:
                 return
@@ -373,13 +401,16 @@ class Composer:
             elif code == 429:
                 return   # queue full: stay pending
             else:
-                db.execute("update runs set status='failed', error=?, updated_at=? where strategy_id=? and period=?",
-                           ((out.get("error") or {}).get("message", "the worker refused the job")[:300], _now(), r["strategy_id"], r["period"]))
+                db.execute("update runs set status='failed', error=?, updated_at=? where strategy_id=? and period=? and (select spec_hash from strategies where id=?)=?",
+                           (short_error((out.get("error") or {}).get("message", "the worker refused the job")), _now(), r["strategy_id"], r["period"], r["strategy_id"], r["shash"]))
                 return
         st = job["status"]
         s = job.get("summary") or {}
-        db.execute("update runs set status=?, job_id=?, cagr=?, max_dd=?, end_value=?, error=?, updated_at=? where strategy_id=? and period=?",
-                   (st, job["id"], s.get("cagr"), s.get("max_dd"), s.get("end_value"), job.get("error"), _now(), r["strategy_id"], r["period"]))
+        # only if the strategy still has the spec this job was for (a save may have overwritten it while we were talking to the worker)
+        db.execute("update runs set status=?, job_id=?, cagr=?, max_dd=?, end_value=?, error=?, updated_at=? where strategy_id=? and period=? "
+                   "and (select spec_hash from strategies where id=?)=?",
+                   (st, job["id"], s.get("cagr"), s.get("max_dd"), s.get("end_value"), short_error(job.get("error")), _now(), r["strategy_id"], r["period"],
+                    r["strategy_id"], r["shash"]))
 
     # -- what /api/options/meta and /result add --
     def meta_extra(self) -> dict:
@@ -416,8 +447,11 @@ class Composer:
         if run is None or run["status"] != "done":
             raise ApiError(404, "not_ready", "This period has not been run yet.", extra={"status": run["status"] if run else "missing"})
         code, out = self.worker.call("GET", f"/results/{row['spec_hash']}?from={per['from']}&to={per['to']}", timeout=20)
-        if code == 404:
-            raise ApiError(404, "not_ready", "The stored result is gone; it will be run again.", extra={"status": "pending"})
+        if code == 404:   # the worker's cache lost it (wiped, or a new code version): queue the run again
+            with closing(self._db()) as db:
+                db.execute("update runs set status='pending', job_id=null, updated_at=? where strategy_id=? and period=? and status='done'", (_now(), sid, period_id))
+            self._last_reconcile = 0.0
+            raise ApiError(404, "not_ready", "The stored result is gone; it is being run again.", extra={"status": "pending"})
         if code != 200:
             raise unavailable("The composer worker could not answer.")
         spec = json.loads(row["spec"])

@@ -94,7 +94,8 @@ class RunnerHandle:
         self.error: str | None = None
 
     def alive(self) -> bool:
-        return self.proc is not None and self.proc.is_alive()
+        proc = self.proc   # another thread may be replacing it
+        return proc is not None and proc.is_alive()
 
     def start(self) -> None:
         self.stop()

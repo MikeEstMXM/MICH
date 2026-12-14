@@ -1,0 +1,148 @@
+"""The process that actually runs backtests.
+
+It is a separate, long-lived child process of the worker: it builds citronix's data store once (about 6 s), then runs jobs one at a
+time on request. The worker's parent talks to it over a pipe and kills it when a job exceeds its timeout (a Python thread cannot be
+interrupted, a process can), then starts a fresh one. The parent never imports citronix.
+
+`run_core` is the whole job: spec + dates -> the strategy run and the SPY benchmark run through citronix's own engine (the settings
+of `scripts/run_options.py`: 100,000 start, 4.5% cash rate), converted by MICH's own `mich_composer.shape` into the result shape.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+ENGINE = {"initial_capital": 100_000.0, "risk_free_rate": 0.045}   # what citronix's CLI and scripts/run_options.py pass
+
+
+def build_store():
+    from options_backtester.runner import historical_engine as he
+    store = he.HistoricalDataStore()
+    if not store._rates:
+        raise RuntimeError("DGS3MO.csv (the T-bill rates next to options_data/) was not found: mount the whole fixtures/ directory")
+    if store.end_date.year > 2023:
+        raise RuntimeError(f"the options data reaches {store.end_date}: 2024+ options data is synthetic and must not be used")
+    return store
+
+
+class Core:
+    """Runs jobs against one data store. Keeps the benchmark run of each period (it does not depend on the spec)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+        self._bench: dict[tuple[str, str], dict] = {}
+
+    def _engine(self):
+        from options_backtester.runner import historical_engine as he
+        return he.HistoricalBacktestEngine(data_store=self.store, **ENGINE)
+
+    def info(self) -> dict:
+        return {"first": self.store.start_date.isoformat(), "last": self.store.end_date.isoformat(), "sessions": self.store.total_sessions}
+
+    def run_core(self, spec: dict, d_from: str, d_to: str) -> dict:
+        from options_backtester.runner import historical_engine as he
+        from mich_composer.shape import convert_core
+        from mich_worker.compiler import compile_spec
+        cls = compile_spec(spec)
+        eng = self._engine()
+        run = eng.run_strategy(cls(), d_from, d_to)
+        key = (d_from, d_to)
+        if key not in self._bench:
+            self._bench[key] = self._engine().run_strategy(he.SPYBuyHoldStrategy(), d_from, d_to)
+        bench = self._bench[key]
+        return convert_core(run, bench, f"{cls.__name__} {d_from}..{d_to}")
+
+
+def child_main(conn, env: dict[str, str]) -> None:   # pragma: no cover  (runs in the child process; tests drive it through RunnerHandle)
+    import os
+    import sys
+    import traceback
+    os.environ.update(env)
+    sys.dont_write_bytecode = True
+    try:
+        core = Core(build_store())
+        conn.send({"ready": True, **core.info()})
+    except BaseException as e:  # noqa: BLE001
+        conn.send({"ready": False, "error": f"{type(e).__name__}: {e}"})
+        return
+    while True:
+        try:
+            msg = conn.recv()
+        except EOFError:
+            return
+        if msg is None:
+            return
+        t = time.time()
+        try:
+            out = core.run_core(msg["spec"], msg["from"], msg["to"])
+            conn.send({"ok": True, "core": out, "seconds": round(time.time() - t, 2)})
+        except BaseException as e:  # noqa: BLE001
+            traceback.print_exc()
+            conn.send({"ok": False, "error": f"{type(e).__name__}: {e}"[:500], "seconds": round(time.time() - t, 2)})
+
+
+class RunnerHandle:
+    """The parent's view of the child: start it, send a job, wait with a timeout, replace it when it dies or is killed."""
+
+    def __init__(self, env: dict[str, str], start_timeout: float = 300.0) -> None:
+        import multiprocessing
+        self._ctx = multiprocessing.get_context("spawn")
+        self.env, self.start_timeout = env, start_timeout
+        self.proc = None
+        self.conn = None
+        self.info: dict[str, Any] = {}
+        self.error: str | None = None
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.is_alive()
+
+    def start(self) -> None:
+        self.stop()
+        parent, child = self._ctx.Pipe()
+        self.proc = self._ctx.Process(target=child_main, args=(child, self.env), daemon=True)
+        self.proc.start()
+        child.close()
+        self.conn = parent
+        self.info, self.error = {}, None
+        if not parent.poll(self.start_timeout):
+            self.error = "the runner did not start in time"
+            self.stop()
+            return
+        try:
+            msg = parent.recv()
+        except (EOFError, OSError):
+            self.error = "the runner exited while starting"
+            self.stop()
+            return
+        if msg.get("ready"):
+            self.info = {k: v for k, v in msg.items() if k != "ready"}
+        else:
+            self.error = msg.get("error", "the runner failed to start")
+            self.stop()
+
+    def stop(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+        if self.proc is not None and self.proc.is_alive():
+            self.proc.kill()   # only the child this handle started, by its own process object
+            self.proc.join(5)
+        self.proc, self.conn = None, None
+
+    def run(self, spec: dict, d_from: str, d_to: str, timeout: float) -> dict:
+        """-> {ok, core|error, seconds}. A timeout kills the child (and the next job starts a new one)."""
+        if not self.alive():
+            self.start()
+        if not self.alive() or self.conn is None:
+            return {"ok": False, "error": self.error or "the runner is not available", "seconds": 0.0}
+        try:
+            self.conn.send({"spec": spec, "from": d_from, "to": d_to})
+            if not self.conn.poll(timeout):
+                self.stop()
+                return {"ok": False, "error": f"timed out after {int(timeout)} s", "seconds": float(timeout), "timeout": True}
+            return self.conn.recv()
+        except (EOFError, OSError, BrokenPipeError):
+            self.stop()
+            return {"ok": False, "error": "the runner stopped unexpectedly", "seconds": 0.0}

@@ -1,0 +1,413 @@
+"""The composer's API side: previews, saved strategies (SQLite), and the hand-off to the options worker.
+
+The API never imports citronix. Everything that needs a backtest goes to `mich-options-worker` over an internal HTTP link
+(`MICH_WORKER_URL`); everything else (validation, the plain-words description, the payoff curve, the minimum capital) is the pure
+`mich_composer` package, run right here.
+
+Saved strategies live in `MICH_COMPOSER_DIR/composer.db`. Each save queues the five standard periods on the worker; the worker's
+answers are picked up lazily (`reconcile`, on any read) rather than by a background thread, so the API holds no state that a restart
+could lose: the database says what is done, queued or still to send.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from mich_composer import preview as pv
+from mich_composer import spec as sp
+from mich_composer.describe import describe, params
+from mich_composer.shape import wrap
+from mich_composer.templates import templates
+
+from .errors import ApiError, bad
+
+log = logging.getLogger("mich.api")
+
+MAX_SAVED = 50
+MAX_BODY = 16 * 1024
+ID_RE = re.compile(r"^MINE_[0-9A-F]{8}$")
+JOB_RE = re.compile(r"^[0-9a-f]{16}$")
+RECONCILE_EVERY_S = 2.0
+WORKER_TIMEOUT_S = 5.0
+FINAL = ("done", "failed")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def unavailable(msg: str = "The strategy composer is not available right now.") -> ApiError:
+    return ApiError(503, "composer_unavailable", msg, headers={"Retry-After": "30"})
+
+
+def spec_error(e: sp.SpecError) -> ApiError:
+    first = e.errors[0]
+    return bad("invalid_spec", f"{first['field']}: {first['message']}" if first["field"] else first["message"], first["field"] or None, errors=e.errors)
+
+
+def parse_spec(spec: Any) -> dict:
+    try:
+        return sp.validate(spec)
+    except sp.SpecError as e:
+        raise spec_error(e) from None
+
+
+def parse_dates(body: dict) -> tuple[str, str]:
+    try:
+        return sp.check_dates(body.get("from"), body.get("to"))
+    except sp.SpecError as e:
+        raise spec_error(e) from None
+
+
+def only_keys(body: object, allowed: set[str]) -> dict:
+    if not isinstance(body, dict):
+        raise bad("invalid_body", "the body must be a JSON object")
+    extra = set(body) - allowed
+    if extra:
+        raise bad("unknown_field", f"unknown field '{sorted(extra)[0]}'", sorted(extra)[0])
+    return body
+
+
+# ---- the worker link ----------------------------------------------------------------------------------------------------
+class WorkerClient:
+    def __init__(self, base_url: str | None, timeout: float = WORKER_TIMEOUT_S) -> None:
+        self.base = base_url.rstrip("/") if base_url else None
+        self.timeout = timeout
+        self._health: tuple[float, dict | None] = (0.0, None)
+
+    def call(self, method: str, path: str, body: dict | None = None, timeout: float | None = None) -> tuple[int, dict]:
+        """-> (status, json). Raises 503 `composer_unavailable` when the worker cannot be reached or answers garbage."""
+        if not self.base:
+            raise unavailable()
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:   # noqa: S310  (our own internal URL)
+                return r.status, json.loads(r.read(60_000_000))
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read(1_000_000))
+            except (ValueError, OSError):
+                raise unavailable("The composer worker gave an unreadable answer.") from None
+        except (urllib.error.URLError, OSError, ValueError, TimeoutError):
+            raise unavailable("The composer worker cannot be reached.") from None
+
+    def health(self) -> dict | None:
+        """The worker's /healthz, cached for 15 s; None = down or not configured."""
+        t, h = self._health
+        if time.monotonic() - t < 15:
+            return h
+        try:
+            code, body = self.call("GET", "/healthz", timeout=1.5)
+            h = body if code == 200 else None
+        except ApiError:
+            h = None
+        self._health = (time.monotonic(), h)
+        return h
+
+
+# ---- saved strategies ---------------------------------------------------------------------------------------------------
+SCHEMA_SQL = """
+create table if not exists strategies (
+  id text primary key, name text not null, name_key text not null unique, spec text not null, spec_hash text not null, created_at text not null);
+create table if not exists runs (
+  strategy_id text not null references strategies(id) on delete cascade, period text not null, status text not null, job_id text,
+  cagr real, max_dd real, end_value real, error text, updated_at text not null, primary key (strategy_id, period));
+"""
+
+
+class Composer:
+    def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[], tuple[float, str]]):
+        self.dir = Path(directory) if directory else None
+        self.worker, self._periods, self._spot = worker, periods, spot
+        self._lock = threading.Lock()
+        self._last_reconcile = 0.0
+        self._sent: list[float] = []
+        self._ready = False
+
+    # -- database --
+    def _db(self) -> sqlite3.Connection:
+        if self.dir is None:
+            raise unavailable("Saved strategies are not configured.")
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(self.dir / "composer.db", timeout=5, isolation_level=None)
+            con.row_factory = sqlite3.Row
+            con.execute("pragma foreign_keys=on")
+            if not self._ready:
+                con.execute("pragma journal_mode=wal")
+                con.executescript(SCHEMA_SQL)
+                self._ready = True
+            return con
+        except (sqlite3.Error, OSError):
+            log.exception("composer database")
+            raise unavailable("Saved strategies cannot be read right now.") from None
+
+    @property
+    def configured(self) -> bool:
+        return self.dir is not None
+
+    # -- preview and templates (no worker, no database) --
+    def preview(self, spec_in: Any) -> dict:
+        spec = parse_spec(spec_in)
+        spot, as_of = self._spot()
+        mc = pv.min_capital(spec, spot)
+        mc["spot_as_of"] = as_of
+        return {"spec": spec, "spec_hash": sp.spec_hash(spec), "description": describe(spec), "params": params(spec),
+                "payoff": pv.payoff(spec, spot), "min_capital": mc}
+
+    @staticmethod
+    def templates() -> dict:
+        return {"templates": templates(), "limits": limits()}
+
+    # -- throttle for runs (the worker has its own queue cap; this keeps one tab from filling it) --
+    def _throttle(self, n: int = 1) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._sent = [t for t in self._sent if now - t < 60]
+            if len(self._sent) + n > 20:
+                raise ApiError(429, "rate_limited", "Too many runs in a minute.", headers={"Retry-After": "15"})
+            self._sent.extend([now] * n)
+
+    # -- runs --
+    def start_run(self, body: object) -> tuple[int, dict]:
+        b = only_keys(body, {"spec", "strategy", "from", "to"})
+        if ("spec" in b) == ("strategy" in b):
+            raise bad("invalid_body", "give either spec or strategy (the id of a saved one)")
+        if "strategy" in b:
+            spec = self.get_spec(b["strategy"])
+        else:
+            spec = parse_spec(b["spec"])
+        d_from, d_to = parse_dates(b)
+        self._throttle()
+        code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": d_from, "to": d_to,
+                                                       **({"ref": b["strategy"]} if "strategy" in b else {})})
+        return self._passthrough(code, out, 202)
+
+    @staticmethod
+    def _passthrough(code: int, out: dict, ok_status: int) -> tuple[int, dict]:
+        if code in (200, 202) and "job" in out:
+            return (200 if code == 200 else ok_status), {"job": public_job(out["job"])}
+        err = out.get("error") or {}
+        if code == 422:
+            raise ApiError(422, err.get("code", "invalid_spec"), err.get("message", "invalid"), extra={k: v for k, v in err.items() if k == "errors"})
+        if code == 429:
+            raise ApiError(429, "queue_full", "The backtest queue is full. Try again in a few minutes.", headers={"Retry-After": "60"})
+        raise unavailable("The composer worker could not take the job.")
+
+    def get_run(self, job_id: str) -> dict:
+        if not JOB_RE.match(job_id or ""):
+            raise bad("invalid_job", "not a job id", "id")
+        code, out = self.worker.call("GET", f"/jobs/{job_id}?result=1", timeout=20)
+        if code == 404:
+            raise ApiError(404, "unknown_job", "No such run. It may have been lost when the worker restarted; start it again.")
+        if code != 200 or "job" not in out:
+            raise unavailable("The composer worker could not answer.")
+        job = public_job(out["job"])
+        res: dict = {"job": job}
+        if "result" in out:
+            spec = out["job"].get("spec") or sp.validate({"version": 1, "core": {"spy_pct": 100}})
+            ref = out["job"].get("ref")
+            key, label = "CUSTOM", spec.get("name") or "Custom strategy"
+            if ref and ID_RE.match(ref):
+                row = self._row(ref)
+                if row:
+                    key, label = ref, row["name"]
+            rng = out["result"]["range"]
+            period = {"id": "custom", "label": f"{rng['from']} \u2013 {rng['to']}"}
+            res["result"] = wrap({"key": key, "label": label, "description": describe(spec), "params": params(spec)}, period, out["result"])
+        return res
+
+    # -- saved strategies --
+    def _row(self, sid: str) -> sqlite3.Row | None:
+        with closing(self._db()) as db:
+            return db.execute("select * from strategies where id=?", (sid,)).fetchone()
+
+    def get_spec(self, sid: Any) -> dict:
+        if not isinstance(sid, str) or not ID_RE.match(sid):
+            raise bad("invalid_strategy", "not a saved strategy id", "strategy")
+        row = self._row(sid)
+        if row is None:
+            raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+        return json.loads(row["spec"])
+
+    def save(self, body: object) -> dict:
+        b = only_keys(body, {"name", "spec"})
+        spec = parse_spec(b.get("spec"))
+        name = b.get("name", spec["name"])
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > sp.NAME_MAX or any(ord(c) < 32 for c in name):
+            raise bad("invalid_name", f"give it a name of 1 to {sp.NAME_MAX} characters", "name")
+        name = name.strip()
+        spec = {**spec, "name": name}
+        h = sp.spec_hash(spec)
+        with closing(self._db()) as db:
+            if db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
+                raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
+            same = db.execute("select id, name from strategies where spec_hash=?", (h,)).fetchone()
+            if same:
+                raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
+            sid = ""
+            for _ in range(20):
+                sid = "MINE_" + secrets.token_hex(4).upper()
+                if not db.execute("select 1 from strategies where id=?", (sid,)).fetchone():
+                    break
+            try:
+                db.execute("insert into strategies(id,name,name_key,spec,spec_hash,created_at) values (?,?,?,?,?,?)",
+                           (sid, name, name.casefold(), json.dumps(spec, separators=(",", ":")), h, _now()))
+            except sqlite3.IntegrityError:
+                raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.") from None
+            for per in self._periods():
+                db.execute("insert into runs(strategy_id,period,status,updated_at) values (?,?,?,?)", (sid, per["id"], "pending", _now()))
+        self._last_reconcile = 0.0
+        self.reconcile(force=True)
+        return self.one(sid)
+
+    def delete(self, sid: str) -> dict:
+        if not ID_RE.match(sid or ""):
+            raise bad("invalid_strategy", "not a saved strategy id", "id")
+        with closing(self._db()) as db:
+            if db.execute("delete from strategies where id=?", (sid,)).rowcount == 0:
+                raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+        return {"deleted": sid}
+
+    def _runs_of(self, db: sqlite3.Connection, sid: str) -> dict:
+        return {r["period"]: {"status": r["status"], "cagr": r["cagr"], "max_dd": r["max_dd"], "error": r["error"]}
+                for r in db.execute("select * from runs where strategy_id=?", (sid,))}
+
+    def _entry(self, db: sqlite3.Connection, r: sqlite3.Row) -> dict:
+        spec = json.loads(r["spec"])
+        return {"id": r["id"], "key": r["id"], "name": r["name"], "label": r["name"], "description": describe(spec), "params": params(spec),
+                "spec": spec, "spec_hash": r["spec_hash"], "created_at": r["created_at"], "mine": True, "runs": self._runs_of(db, r["id"])}
+
+    def one(self, sid: str) -> dict:
+        with closing(self._db()) as db:
+            r = db.execute("select * from strategies where id=?", (sid,)).fetchone()
+            return self._entry(db, r)
+
+    def listing(self) -> dict:
+        self.reconcile()
+        with closing(self._db()) as db:
+            rows = db.execute("select * from strategies order by created_at, id").fetchall()
+            return {"strategies": [self._entry(db, r) for r in rows], "limits": limits()}
+
+    # -- keeping the pre-runs moving --
+    def reconcile(self, force: bool = False) -> None:
+        """Send what is still to send, pick up what finished. Cheap when there is nothing open; never raises (a down worker is retried)."""
+        if self.dir is None or not self.worker.base:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if not force and now - self._last_reconcile < RECONCILE_EVERY_S:
+                return
+            self._last_reconcile = now
+        try:
+            periods = {p["id"]: p for p in self._periods()}
+        except ApiError:
+            return
+        try:
+            with closing(self._db()) as db:
+                todo = db.execute("select r.*, s.spec from runs r join strategies s on s.id=r.strategy_id where r.status not in ('done','failed')").fetchall()
+                for r in todo:
+                    per = periods.get(r["period"])
+                    if per is None:
+                        continue
+                    spec = json.loads(r["spec"])
+                    try:
+                        self._advance(db, r, spec, per)
+                    except ApiError:
+                        return   # the worker is down: leave everything as it is and try again on the next read
+        except ApiError:
+            return
+
+    def _advance(self, db: sqlite3.Connection, r: sqlite3.Row, spec: dict, per: dict) -> None:
+        job = None
+        if r["status"] in ("queued", "running") and r["job_id"]:
+            code, out = self.worker.call("GET", f"/jobs/{r['job_id']}")
+            if code == 200:
+                job = out["job"]
+            elif code == 404:   # the worker restarted and forgot it
+                db.execute("update runs set status='pending', job_id=null, updated_at=? where strategy_id=? and period=?", (_now(), r["strategy_id"], r["period"]))
+                return
+            else:
+                return
+        else:
+            code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": per["from"], "to": per["to"], "ref": r["strategy_id"]})
+            if code in (200, 202) and "job" in out:
+                job = out["job"]
+            elif code == 429:
+                return   # queue full: stay pending
+            else:
+                db.execute("update runs set status='failed', error=?, updated_at=? where strategy_id=? and period=?",
+                           ((out.get("error") or {}).get("message", "the worker refused the job")[:300], _now(), r["strategy_id"], r["period"]))
+                return
+        st = job["status"]
+        s = job.get("summary") or {}
+        db.execute("update runs set status=?, job_id=?, cagr=?, max_dd=?, end_value=?, error=?, updated_at=? where strategy_id=? and period=?",
+                   (st, job["id"], s.get("cagr"), s.get("max_dd"), s.get("end_value"), job.get("error"), _now(), r["strategy_id"], r["period"]))
+
+    # -- what /api/options/meta and /result add --
+    def meta_extra(self) -> dict:
+        """{strategies: [...], summary: {period: {id: {cagr, max_dd}}}, results: [{strategy, period}]} for the saved strategies."""
+        if not self.configured:
+            return {"strategies": [], "summary": {}, "results": []}
+        self.reconcile()
+        with closing(self._db()) as db:
+            rows = db.execute("select * from strategies order by created_at, id").fetchall()
+            out_s, summary, results = [], {}, []
+            for r in rows:
+                e = self._entry(db, r)
+                out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True,
+                              "spec_hash": e["spec_hash"], "created_at": e["created_at"],
+                              "runs": {p: v["status"] for p, v in e["runs"].items()}})
+                for p, v in e["runs"].items():
+                    if v["status"] == "done":
+                        summary.setdefault(p, {})[e["key"]] = {"cagr": v["cagr"], "max_dd": v["max_dd"]}
+                        results.append({"strategy": e["key"], "period": p})
+            return {"strategies": out_s, "summary": summary, "results": results}
+
+    def result(self, sid: str, period_id: str) -> bytes:
+        """A saved strategy's standard-period result, in the same bytes shape as a built-in's."""
+        if not self.configured:
+            raise bad("invalid_strategy", "strategy must be one of the listed strategies", "strategy")
+        row = self._row(sid)
+        if row is None:
+            raise bad("invalid_strategy", "strategy must be one of the listed strategies", "strategy")
+        per = {p["id"]: p for p in self._periods()}.get(period_id)
+        if per is None:
+            raise bad("invalid_period", "period must be one of the listed periods", "period")
+        with closing(self._db()) as db:
+            run = db.execute("select status from runs where strategy_id=? and period=?", (sid, period_id)).fetchone()
+        if run is None or run["status"] != "done":
+            raise ApiError(404, "not_ready", "This period has not been run yet.", extra={"status": run["status"] if run else "missing"})
+        code, out = self.worker.call("GET", f"/results/{row['spec_hash']}?from={per['from']}&to={per['to']}", timeout=20)
+        if code == 404:
+            raise ApiError(404, "not_ready", "The stored result is gone; it will be run again.", extra={"status": "pending"})
+        if code != 200:
+            raise unavailable("The composer worker could not answer.")
+        spec = json.loads(row["spec"])
+        body = wrap({"key": sid, "label": row["name"], "description": describe(spec), "params": params(spec)},
+                    {"id": period_id, "label": per["label"]}, out["result"])
+        return json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def public_job(j: dict) -> dict:
+    return {k: j.get(k) for k in ("id", "status", "cached", "ahead", "queued_s", "run_s", "eta_s", "error", "summary", "from", "to")}
+
+
+def limits() -> dict:
+    return {"max_legs": sp.MAX_LEGS, "max_saved": MAX_SAVED, "date_min": sp.DATA_FIRST, "date_max": sp.DATA_LAST, "min_range_days": sp.MIN_RANGE_DAYS,
+            "name_max": sp.NAME_MAX, "core_pct": [0, 100], "pct_of_spot": list(sp.PCT_OF_SPOT), "delta": list(sp.DELTA), "dte": list(sp.DTE),
+            "per_100_shares": list(sp.PER_100), "risk_budget_pct": list(sp.RISK_BUDGET_PCT), "sma_days": list(sp.SMA_DAYS), "iv_pct": list(sp.IV_PCT),
+            "take_profit_pct": list(sp.TAKE_PROFIT_PCT), "stop_loss_pct": list(sp.STOP_LOSS_PCT), "slippage": list(sp.SLIPPAGE)}

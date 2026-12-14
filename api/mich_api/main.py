@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from urllib.parse import urlparse
 import time
@@ -15,9 +16,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from mich_composer import spec as sp_spec
+
 from . import service as svc
 from .access import HEADER as ACCESS_HEADER, AuthError, Verifier
 from .catalog import load_catalog
+from .composer import MAX_BODY as COMPOSER_MAX_BODY, Composer, WorkerClient
 from .config import Settings
 from .errors import ApiError, bad
 from .indexes import IndexData
@@ -31,9 +35,12 @@ log = logging.getLogger("mich.api")
 
 # The only state-changing routes: the private paper-trading commands (each one checks the Access JWT and the owner's email).
 PAPER_POSTS = frozenset({"/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit"})
+# ... and the composer's: run, preview and saving a strategy (POST), deleting one (DELETE). Same checks: Access JWT + owner, JSON, same site.
+COMPOSER_POSTS = frozenset({"/api/options/preview", "/api/options/run", "/api/options/strategies"})
+COMPOSER_DELETE = re.compile(r"^/api/options/strategies/MINE_[0-9A-F]{8}$")
 
 
-def create_app(settings: Settings | None = None, access_verifier: Verifier | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, access_verifier: Verifier | None = None, composer: Composer | None = None) -> FastAPI:
     cfg = settings or Settings()
     state: dict = {}
 
@@ -62,6 +69,19 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     options = OptionsStore(cfg.options_dir)
     paper = PaperBridge(cfg.paper_dir)
 
+    def spy_spot() -> tuple[float, str]:
+        """SPY's latest real close from the bars (the preview's 'today's price'), looked up at most once an hour."""
+        got = state.get("spy")
+        if got and time.monotonic() - got[0] < 3600:
+            return got[1]
+        last = state["service"].store.last_close("SPY", "raw")
+        if last is None:
+            raise ApiError(503, "price_unavailable", "SPY's latest price is not in the data.")
+        state["spy"] = (time.monotonic(), (round(last[0], 2), last[1].isoformat()))
+        return state["spy"][1]
+
+    comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spy_spot)
+
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
 
@@ -76,7 +96,9 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     async def guard(request: Request, call_next):
         if len(request.url.query) > svc.MAX_QUERY_LEN:
             resp = JSONResponse(ApiError(414, "too_long", "query string too long").body(), status_code=414)
-        elif request.method not in ("GET", "HEAD") and not (request.method == "POST" and request.url.path in PAPER_POSTS):
+        elif request.method not in ("GET", "HEAD") and not (
+                (request.method == "POST" and (request.url.path in PAPER_POSTS or request.url.path in COMPOSER_POSTS))
+                or (request.method == "DELETE" and COMPOSER_DELETE.match(request.url.path))):
             resp = JSONResponse(ApiError(405, "method_not_allowed", "read-only API").body(), status_code=405,
                                 headers={"Allow": "GET, HEAD"})
         else:
@@ -232,7 +254,14 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         extra = set(_single(request))
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
-        return JSONResponse(options.meta(), headers=private)
+        meta = options.meta()
+        if comp.configured:
+            extra = comp.meta_extra()
+            meta = {**meta, "strategies": meta["strategies"] + extra["strategies"], "results": meta["results"] + extra["results"],
+                    "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}}
+        meta = {**meta, "composer": {"enabled": comp.configured and bool(comp.worker.base), "worker_up": comp.worker.health() is not None,
+                                     "date_min": sp_spec.DATA_FIRST, "date_max": sp_spec.DATA_LAST}}
+        return JSONResponse(meta, headers=private)
 
     @app.get("/api/options/result")
     def options_result(request: Request):
@@ -241,15 +270,14 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         extra = set(q) - {"strategy", "period"}
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        if (q.get("strategy") or "").startswith("MINE_"):
+            return Response(comp.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
         return Response(options.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
 
     # -- paper trading: the API hands commands to the trader (a spool directory) and shows its snapshot. No keys here. ----
-    async def paper_body(request: Request) -> object:
-        """JSON body of a state-changing request. The Access cookie rides along on cross-site form posts, so a POST must be
-        application/json (a cross-site page cannot send that without a CORS preflight we never allow) and, when the browser says
-        where it came from, from this site."""
-        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/json":
-            raise ApiError(415, "unsupported_media_type", "Send application/json.")
+    def check_same_site(request: Request) -> None:
+        """The Access cookie rides along on cross-site requests, so a state-changing one must come from this site: when the browser says
+        where it came from, it must be our host."""
         origin = request.headers.get("origin")
         if origin:
             hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")} - {None}
@@ -257,15 +285,25 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
                 raise ApiError(403, "forbidden", "Cross-site request refused.")
         if request.headers.get("sec-fetch-site") == "cross-site":
             raise ApiError(403, "forbidden", "Cross-site request refused.")
-        if (request.headers.get("content-length") or "0").isdigit() and int(request.headers["content-length"]) > MAX_BODY:
+
+    async def json_body(request: Request, max_body: int) -> object:
+        """JSON body of a state-changing request. A POST must be application/json (a cross-site page cannot send that without a CORS
+        preflight we never allow) and, when the browser says where it came from, from this site."""
+        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/json":
+            raise ApiError(415, "unsupported_media_type", "Send application/json.")
+        check_same_site(request)
+        if (request.headers.get("content-length") or "0").isdigit() and int(request.headers["content-length"]) > max_body:
             raise bad("body_too_large", "the body is too large")
         raw = await request.body()
-        if len(raw) > MAX_BODY:
+        if len(raw) > max_body:
             raise bad("body_too_large", "the body is too large")
         try:
             return json.loads(raw or b"{}")
         except ValueError:
             raise bad("invalid_body", "the body is not valid JSON") from None
+
+    async def paper_body(request: Request) -> object:
+        return await json_body(request, MAX_BODY)
 
     def paper_reply(res: dict) -> JSONResponse:
         status = res.get("status")
@@ -306,5 +344,58 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         body = await paper_body(request)
         cmd = parse_reinit(body, paper.live_state())
         return paper_reply(await run_in_threadpool(paper.submit, cmd, email))
+
+    # -- strategy composer: owner only, like the paper routes. Preview and templates need no worker; runs and saves do. ------------
+    async def composer_body(request: Request) -> object:
+        return await json_body(request, COMPOSER_MAX_BODY)
+
+    @app.get("/api/options/templates")
+    def composer_templates(request: Request):
+        signed_in(request)
+        if set(_single(request)):
+            raise bad("unknown_parameter", "this route takes no parameters")
+        return JSONResponse(comp.templates(), headers=private)
+
+    @app.post("/api/options/preview")
+    async def composer_preview(request: Request):
+        signed_in(request)
+        body = await composer_body(request)
+        spec = body.get("spec") if isinstance(body, dict) and set(body) == {"spec"} else None
+        if spec is None:
+            raise bad("invalid_body", "the body must be {\"spec\": {...}}")
+        return JSONResponse(await run_in_threadpool(comp.preview, spec), headers=private)
+
+    @app.post("/api/options/run")
+    async def composer_run(request: Request):
+        signed_in(request)
+        body = await composer_body(request)
+        status, out = await run_in_threadpool(comp.start_run, body)
+        return JSONResponse(out, status_code=status, headers=private)
+
+    @app.get("/api/options/run/{job_id}")
+    def composer_run_status(request: Request, job_id: str):
+        signed_in(request)
+        if set(_single(request)):
+            raise bad("unknown_parameter", "this route takes no parameters")
+        return JSONResponse(comp.get_run(job_id), headers=private)
+
+    @app.get("/api/options/strategies")
+    def composer_list(request: Request):
+        signed_in(request)
+        if set(_single(request)):
+            raise bad("unknown_parameter", "this route takes no parameters")
+        return JSONResponse(comp.listing(), headers=private)
+
+    @app.post("/api/options/strategies")
+    async def composer_save(request: Request):
+        signed_in(request)
+        body = await composer_body(request)
+        return JSONResponse(await run_in_threadpool(comp.save, body), status_code=201, headers=private)
+
+    @app.delete("/api/options/strategies/{sid}")
+    def composer_delete(request: Request, sid: str):
+        signed_in(request)
+        check_same_site(request)
+        return JSONResponse(comp.delete(sid), headers=private)
 
     return app

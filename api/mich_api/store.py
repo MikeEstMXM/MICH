@@ -74,5 +74,14 @@ class BarStore:
                         bad.add(s.id)
         return out, bad
 
+    def last_close(self, symbol: str, adjustment: str = "raw") -> tuple[float, date] | None:
+        """(close, date) of the latest bar of one symbol; raw = the real price the market quoted that day. None if there is none."""
+        files = self._files(adjustment, {symbol})
+        if not files:
+            return None
+        row = self._cursor().execute("select close, date from read_parquet(?, hive_partitioning=false) where symbol = ? order by date desc limit 1",
+                                     [files, symbol]).fetchone()
+        return (float(row[0]), row[1]) if row else None
+
     def close(self) -> None:
         self._con.close()

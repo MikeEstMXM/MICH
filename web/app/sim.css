@@ -109,7 +109,8 @@ body[data-view="results"] .builder { display: none; }
 .btn:active { transform: scale(.98); }
 .btn-primary { background: var(--accent-fill); color: var(--on-accent); min-height: 52px; font-size: 17px; }
 .btn-primary:hover { background: color-mix(in srgb, var(--accent-fill) 88%, var(--surface)); }
-.btn-primary[disabled] { opacity: .4; cursor: not-allowed; transform: none; }
+/* Disabled: a quiet hairline-coloured block, not a faded fill. Fading the Dusk amber over navy turned it muddy brown. */
+.btn-primary[disabled], .btn-primary[disabled]:hover { background: var(--border); color: var(--ink-muted); cursor: not-allowed; transform: none; }
 .btn-secondary { background: var(--surface-raised); color: var(--ink); border: 1px solid var(--border); }
 .btn-secondary:hover { border-color: color-mix(in srgb, var(--ink) 30%, var(--border)); }
 .btn-block { width: 100%; }

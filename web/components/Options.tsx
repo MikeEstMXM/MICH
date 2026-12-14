@@ -1,0 +1,188 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { OptionsMeta, OptionsResult, Selection } from "@/lib/options";
+import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, shortPeriod, hasResult } from "@/lib/options";
+import { useTheme } from "@/lib/useTheme";
+import { Icon } from "./Icon";
+import { OptionsResults } from "./OptionsResults";
+import { PeriodSwitch, StrategyList } from "./OptionsPicker";
+import { SignOff } from "./SignOff";
+
+const SAVED = "mich-options";
+const SLOW_MS = 250; // a result that takes longer than this gets the skeleton; until then the previous one stays
+type Failure = "signin" | "offline";
+
+function Panel({ kind, onRetry }: { kind: Failure; onRetry: () => void }) {
+  return kind === "signin" ? (
+    <div className="state-panel" role="alert"><h2>Signed out</h2>
+      <div className="actions"><button className="btn btn-secondary" onClick={() => location.reload()}>Sign in</button></div></div>
+  ) : (
+    <div className="state-panel err" role="alert"><Icon name="wifi-off" size={24} /><h2>Can&rsquo;t reach MICH</h2>
+      <p>Check your connection, then try again.</p><div className="actions"><button className="btn btn-secondary" onClick={onRetry}><Icon name="refresh-double" />Try again</button></div></div>
+  );
+}
+
+function Skeleton() {
+  return (
+    <div aria-busy="true" style={{ marginTop: "var(--space-6)" }}>
+      <div className="skel" style={{ height: 20, width: "60%" }} />
+      <div className="skel" style={{ height: 48, width: "45%", marginTop: "var(--space-2)" }} />
+      <div className="skel" style={{ height: "var(--sim-chart-h)", marginTop: "var(--space-6)" }} />
+      <div className="stats">{[0, 1, 2, 3].map((i) => <div className="stat" key={i}><div className="skel" style={{ height: 14, width: "60%" }} /><div className="skel" style={{ height: 26, width: "70%", marginTop: 8 }} /></div>)}</div>
+    </div>
+  );
+}
+
+function readSaved(): { s?: unknown; p?: unknown } | null {
+  try { return JSON.parse(localStorage.getItem(SAVED) ?? "null"); } catch { return null; }
+}
+
+export function Options() {
+  const [meta, setMeta] = useState<OptionsMeta | null>(null);
+  const [fail, setFail] = useState<Failure | null>(null);
+  const [sel, setSel] = useState<Selection | null>(null);
+  const [shown, setShown] = useState<{ key: string; data: OptionsResult } | null>(null);
+  const [slow, setSlow] = useState(false);
+  const [resFail, setResFail] = useState<Failure | null>(null);
+  const [log, setLog] = useState(false);
+  const [sheet, setSheet] = useState(false);
+  const [wide, setWide] = useState(false);
+  const [theme, flipTheme] = useTheme();
+  const cache = useRef(new Map<string, OptionsResult>());
+  const titleBtn = useRef<HTMLButtonElement>(null);
+  const sheetRoot = useRef<HTMLDivElement>(null);
+
+  // ---- first load: the list of strategies and periods -------------------------------------------------------------
+  const boot = useCallback(async () => {
+    setFail(null);
+    try {
+      const m = await getOptionsMeta();
+      setMeta(m);
+      const q = new URLSearchParams(location.search);
+      setSel(resolveSelection(m, { s: q.get("s"), p: q.get("p") }, readSaved()));
+    } catch (e) { setFail(e instanceof OptionsError ? e.kind : "offline"); }
+  }, []);
+  useEffect(() => { void boot(); }, [boot]);
+
+  // ---- a result: from memory if seen, else fetched; the previous one stays up until the new one is in --------------
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!meta || !sel) return;
+    const key = `${sel.s}|${sel.p}`;
+    setResFail(null);
+    const hit = cache.current.get(key);
+    if (hit) { setShown({ key, data: hit }); setSlow(false); return; }
+    if (!hasResult(meta, sel.s, sel.p)) return;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    getOptionsResult(sel, ctl.signal).then((data) => {
+      cache.current.set(key, data);
+      setShown({ key, data }); setSlow(false);
+    }).catch((e) => {
+      if ((e as Error).name === "AbortError") return;
+      setResFail(e instanceof OptionsError ? e.kind : "offline"); setSlow(false);
+    }).finally(() => clearTimeout(timer));
+    return () => { ctl.abort(); clearTimeout(timer); setSlow(false); };
+  }, [meta, sel, retry]);
+
+  // ---- URL and saved pick follow the selection (not while the sheet is open: Back is closing it) -------------------
+  useEffect(() => {
+    if (!sel || sheet) return;
+    history.replaceState(history.state, "", `?${new URLSearchParams({ s: sel.s, p: sel.p }).toString()}`);
+    try { localStorage.setItem(SAVED, JSON.stringify(sel)); } catch { /* private mode */ }
+  }, [sel, sheet]);
+
+  // ---- the sheet (phone only): Esc and the back gesture close it, focus stays inside and returns to the title ----------
+  useEffect(() => {
+    const mq = matchMedia("(min-width: 960px)");
+    const on = () => setWide(mq.matches);
+    on(); mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const open = sheet && !wide;
+  useEffect(() => {
+    document.body.dataset.view = "results";
+    document.body.classList.toggle("search-open", open);
+    return () => { document.body.classList.remove("search-open"); };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    sheetRoot.current?.querySelector<HTMLElement>("[aria-current=true], .strat-row")?.focus();
+    const onPop = () => { setSheet(false); titleBtn.current?.focus(); };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [open]);
+  const openSheet = () => { history.pushState({ sheet: true }, "", location.href); setSheet(true); };
+  const closeSheet = () => { if (history.state?.sheet) history.back(); else setSheet(false); };
+  const onSheetKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); closeSheet(); }
+    else if (e.key === "Tab") {
+      const f = sheetRoot.current?.querySelectorAll<HTMLElement>("button:not([disabled])");
+      if (!f?.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  };
+
+  const pickS = (s: string) => { if (meta && sel) setSel(pickStrategy(meta, sel, s)); if (sheet) closeSheet(); };
+  const pickP = (p: string) => { if (sel) setSel({ s: sel.s, p }); };
+
+  const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
+  const failure = fail ?? null;
+
+  return (
+    <>
+      <header className="appbar appbar--sticky">
+        <a className="appbar-home" href="https://g1zoolu.com">
+          <img src="/ds/dusk-logo.svg" alt="" width={24} height={24} />
+          <span>home</span>
+        </a>
+        <a className="appbar-title" href="/">
+          <span className="appbar-name">MICH</span>
+          <i className="thread" aria-hidden="true" />
+        </a>
+        <div className="appbar-actions">
+          <span className="appbar-label">options</span>
+          <button className="appbar-icon" onClick={flipTheme} aria-label={theme === "dark" ? "Switch to Day" : "Switch to Dusk"}><Icon name={theme === "dark" ? "sun-light" : "half-moon"} size={24} /></button>
+        </div>
+      </header>
+      <div className="app">
+        {meta && sel && !failure && (
+          <aside className="view builder picker" aria-label="Choose a strategy">
+            <div className="field"><span className="label">Period</span><PeriodSwitch meta={meta} sel={sel} onPick={pickP} /></div>
+            <div className="field"><StrategyList meta={meta} sel={sel} firstColumn="Strategy" onPick={pickS} /></div>
+          </aside>
+        )}
+        <section className="view results" aria-label="Results" aria-live="polite">
+          {failure && <Panel kind={failure} onRetry={() => void boot()} />}
+          {!failure && !meta && <div className="loading-line" style={{ marginTop: "var(--space-8)" }}><span className="loading-disc" aria-hidden="true" />Loading&hellip;</div>}
+          {meta && sel && strategy && (
+            <>
+              <div className="opt-head">
+                {wide ? (
+                  <div className="strat-title"><span className="nm">{strategy.label}</span><span className="code">{strategy.key}</span></div>
+                ) : (
+                  <button ref={titleBtn} className="strat-title" aria-haspopup="dialog" onClick={openSheet}>
+                    <span className="nm">{strategy.label}</span><Icon name="nav-arrow-down" /><span className="code">{strategy.key}</span>
+                  </button>
+                )}
+                <PeriodSwitch meta={meta} sel={sel} onPick={pickP} />
+              </div>
+              {resFail ? <Panel kind={resFail} onRetry={() => setRetry((n) => n + 1)} />
+                : slow || !shown ? (slow ? <Skeleton /> : null)
+                : <OptionsResults result={shown.data} strategy={meta.strategies.find((x) => x.key === shown.data.strategy.key) ?? strategy} log={log} setLog={setLog} />}
+            </>
+          )}
+        </section>
+        <SignOff />
+      </div>
+      {open && meta && sel && (
+        <div className="sheet" ref={sheetRoot} role="dialog" aria-modal="true" aria-label="Choose a strategy" onKeyDown={onSheetKey}>
+          <div className="sheet-head"><h2>Strategy</h2><button className="icon-btn" aria-label="Close" onClick={closeSheet}><Icon name="xmark" /></button></div>
+          <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={shortPeriod(sel.p)} onPick={pickS} /></div>
+        </div>
+      )}
+    </>
+  );
+}

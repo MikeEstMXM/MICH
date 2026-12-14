@@ -9,8 +9,9 @@ Private (owner only). Paper only: the code refuses any base URL but `paper-api.a
 `ALPACA_PAPER_TRADE=false`. Live keys must never be given to it.
 
 ## How a run works
-1. **Sync** (every run and every evening): same account? (number + created_at, and the last order still exists) → book the day's
-   account activities (assignment, exercise, expiry, liquidation, dividends; `lifecycle.py`) → settle our own orders → reconcile.
+1. **Sync** (every run and every evening): same account? (number + created_at, and the last order still exists) → settle our own orders
+   → book the day's account activities (assignment, exercise, expiry, liquidation, dividends; `lifecycle.py`) → reconcile. A run never
+   plans while an order of ours is still working at Alpaca (it cancels it first, or waits).
 2. **Reconcile**: Σ books' positions == Alpaca's positions, and Σ books' cash + unallocated cash == Alpaca cash (±$2 + 5¢ per fill:
    regulatory fees are not in the activities; the drift is moved to unallocated cash and logged). A mismatch sets `out_of_sync`, blocks
    Start and raises a `critical` event (a JSON file in `notify/`, plus `MICH_PAPER_NOTIFY_CMD` if set: the @ledger hook). A later
@@ -23,8 +24,8 @@ Private (owner only). Paper only: the code refuses any base URL but `paper-api.a
 5. **Net + send**, in phases, each waited for: **A** option closes, **B** shares, **C1** long option opens, **C2** short option opens
    (re-capped with what is really held). One order per symbol, limit between mid and the touch (closes at the touch), shares at most
    0.10 % through the touch. `client_order_id = mich-<day>-<inst>-r<run>-<phase>-<n>`, persisted before sending; `inst` is fixed per
-   initialisation so a re-init never reuses an id. 422/40010001 → fetch by cid, never a new id. Unfilled → cancel, re-quote once at the
-   touch (`...b`). 
+   initialisation so a re-init never reuses an id. 422/40010001 → fetch by cid, never a new id. Unfilled after 25 s → cancel, re-quote at the
+   touch (`...b`), then a hair through it, at most 1 % of the mid (`...c`); a quote that moved while the order waited is the usual reason.
 6. **Book** from the order's actual fills (also after the run: sync books late fills), pro rata to each book's request, whole units,
    largest remainder; every book gets the same price.
 
@@ -57,7 +58,7 @@ python -m mich_paper serve                       # the service
 ## Build, test, run
 ```
 ./build.sh --vendor && uv sync --python 3.12     # citronix at the pinned commit into vendor/
-PYTHONPATH=.:vendor/citronix uv run pytest -q    # 121 tests, fake Alpaca
+PYTHONPATH=.:vendor/citronix uv run pytest -q    # 108 tests, fake Alpaca
 ./build.sh                                       # vendors, then docker build (tag mich-paper-trader:local)
 MICH_PAPER_KEY_FILE=... PYTHONPATH=.:vendor/citronix uv run python scripts/e2e.py   # REAL paper account: Start, run, compare, Stop, flat
 ```

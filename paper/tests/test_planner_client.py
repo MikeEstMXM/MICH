@@ -226,3 +226,12 @@ def test_keys_from_env_file_and_live_key_refused(tmp_path):
         config.load_keys({}, str(f))
     with pytest.raises(config.ConfigError):
         config.load_keys({}, str(tmp_path / "missing.env"))
+
+
+def test_last_round_goes_a_hair_through_the_touch_but_never_far():
+    q = Quote(5.53, 5.70, 5.6)
+    assert option_limit("sell", q, 1.0, 0.25, through=True)[0] == 5.47      # 1 % of the mid (5.6 cents) below the bid
+    assert option_limit("buy", q, 1.0, 0.25, through=True)[0] == 5.76
+    big = Quote(100.0, 100.2, 100.1)
+    assert option_limit("sell", big, 1.0, 0.25, through=True)[0] == 98.99   # 1 % of the mid below the bid, within the 2 % cap
+    assert option_limit("sell", big, 1.0, 0.25)[0] == 100.0                 # not through the touch before the last round

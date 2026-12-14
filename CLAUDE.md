@@ -31,8 +31,9 @@ Data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`), **read-only**: `bars/adju
   `tests/api/test_real_data.py::test_adjusted_series_includes_dividends` pins this.
 - `all` is a moving target (each new split or dividend rewrites history), so the same run can differ slightly after a
   data refresh. Raw is the master and is used only to show real prices next to the maths.
-- **The calendar file runs to 2026-12-31 but bars stop at the last session (2026-11-27).** The app takes its sessions
-  from the calendar only up to the last bar. Never use the calendar's last row as "today".
+- **The calendar file runs to the end of next year but bars stop at the last completed session** (2026-12-11 as of 2026-12-14;
+  it moves every day, see "Daily data update"). The app takes its sessions from the calendar only up to the last bar. Never use the
+  calendar's last row as "today".
 - Three symbols (JTAI, LDTC, PRSR) have negative adjusted prices; the API refuses to simulate them (`bad_data`).
   113 symbols have adjusted prices above 1e6 from compounded reverse splits; their returns are consistent with the
   series (checked on BINI) but they were not validated one by one.
@@ -51,20 +52,39 @@ Built by `histdata/sp500` (`cd histdata/sp500 && uv run python -m mich_sp500 bui
   ('bars'|'asof'), from_date, to_date (inclusive, null = still a member), company_name, issuer_cik, flags`. `asof` rows are members for
   which we hold no bars; the API ignores them.
 - `index_membership_daily.parquet`: the tag. One row per (symbol, date) that is a member and has a raw bar. Join on (symbol, date).
-- Member on `added_date` through the day before `removed_date`. 722 spells, 502-507 members on every session 2016-01-04..2026-11-27.
-  96.07% of member-days (1,327,893 of 1,382,206) have a bar: 91.8% in 2016, 99.6% in 2026. 78 spells lack some bars, 51 all (AVB, CTRA,
-  K, IPG, HES, DFS, MRO, CMA, PXD ...): gap-filling is an owner decision, not done.
+- Member on `added_date` through the day before `removed_date`. 723 spells, 502-507 members on every session 2016-01-04..2026-12-11 (as of the
+  2026-12-12 build; both numbers move with the daily update).
+  99.81% of member-days (1,384,590 of 1,387,236) have a bar: 99.3% in 2016, 99.99% in 2026. 48 NYSE members were pulled on 2026-12-01 (with six
+  predecessor tickers; list in `histdata/bars/extra_symbols.csv`) and tied to their spells by `map_overrides.csv`; still without bars: STI, SKYD/PARA
+  2022-2025, FTI, ARNC before 2016-11, TE, SNDK (2,638 member-days; the rest of the gap is one-to-five-day stubs at spell edges, and the newest
+  spell without bars is TECH from 2026-12-02). Renamed companies are tagged on the successor ticker (FBIN, GAP, BFH, DINO).
 - **Never join on the as-of ticker.** Bars are not stitched across renames or reused tickers (IR before 2020-03-03 is Gardner Denver,
   Ingersoll-Rand plc sits under TT; KORS has no bars, CPRI holds its history). The tag follows the researcher's symbol map. IR's bars are one
   continuous series, so IR is tagged from 2020-03-03 only. Corrections to the map live in `histdata/sp500/map_overrides.csv` (PARA's
   bars are not Paramount: that spell is tagged on VIAC 2019-12..2022-02 and untagged otherwise); `validate` flags penny / zero-volume mappings.
 - Membership dates come from Wikipedia + fja05680 (community sources), 4 events checked against S&P releases: confidence moderate.
 - Pending announced changes are data (`histdata/sp500/pending_changes.csv`), applied when the build date reaches the effective date.
-  SN replaces AES from 2026-12-02: the first build (2026-12-01) did not apply it; **rebuild on or after 2026-12-02 and restart the API**.
+  SN replaced AES on 2026-12-02: the daily update applied it on its own on the first run of that New York date (no manual rebuild).
+  A new index change = one row in that CSV (README of `histdata/sp500`); the daily run warns when Wikipedia's list differs from ours.
 - In the API: `u=sp500` (engine: `RunConfig.members_only`) lets a run **buy** a stock only on sessions where it is a member (checked on the
   fill day); skipped buys are `order_rejected` events, the cash waits until the stock joins; sales are never blocked, a holding that leaves the
   index is kept, the benchmark is never limited. Strategies see the tag: `ctx.in_index(id, "sp500")`, `ctx.index_members("sp500")`,
   `ctx.eligible(id)`. `/api/symbols` and `/api/securities` list each security's membership ranges, `/api/meta` the loaded indexes.
+
+## Daily data update
+
+`cd histdata/daily && uv run --frozen python -m mich_daily`. It runs from the systemd user timer `mich-daily.timer` at 07:00 UTC every day, through
+`~/sysop/scripts/mich-daily-run.sh` (owned by @system-manager), which **restarts the API container itself when new data arrived** (new bars or a changed
+member list). `mich-daily-watch` (Hermes cron) alerts on `failed`, more than 2 sessions behind, or a status file older than 36 h.
+About 3 min on a quiet day (mostly the universe refresh), ~7 min with a new session.
+It runs universe refresh, bars update (raw master + `all` kept in step), S&P 500 membership rebuild, and writes
+`~/data/mich/status/daily_update.json` (state ok|warn|failed, last_date, rows_added, warnings) plus one log line in
+`~/data/mich/nasdaq/logs/daily_update.log`; exit 1 = real failure. `warn` is normal on many days (e.g. Wikipedia's member list differs for a
+day or two after an index change).
+Idempotent: a re-run changes no file. So the data's last session is whatever the status file says, not a fixed date. Details:
+`histdata/daily/README.md`, `histdata/bars/README.md` ("Daily update").
+Traps: Alpaca re-adjusts `all` for every new dividend/split, so the update re-pulls full `all` history for symbols with a new action or a
+moved overlap-day close; never take "today" from the calendar; `raw` rows are never overwritten.
 
 ## Ticker reuse: how holdings are keyed
 

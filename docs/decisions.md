@@ -182,6 +182,23 @@ Left open on purpose, and said plainly:
 - Params shown as display text per the design spec (sentence-case labels, units in words); plumbing (seed, iterations, bins, sub-window) is left out. Strikes that are hard-coded in citronix
   (95/110, 80% put leg, 108% call, 40% overwrite) are not constructor params, so they are only in the strategy `description`.
 
+## Options page (web)
+
+- **Built to `~/boss/projects/mich-options/design/spec.md`** (mock + `options.css` copied as `web/app/options.css`, imported by the options page only, so `/` does not carry it).
+- **Shared parts, not a copy of Results.** `Headline`, `ChartBlock`, `StatsGrid` (`web/components/ResultParts.tsx`) were cut out of `Results.tsx`; both pages use them.
+  `ChartBlock` takes `benchDrawdown` (the second drawdown line and the `SPY −x.x%` readout) and `hint` (the drag hint); `/` passes neither, so it is unchanged.
+  The API's public `series.benchmark_drawdown` exists on `/` too, which is why the flag is explicit: a first version drew it there (caught in the browser, fixed).
+- **CAGR on a calendar year:** `StatsGrid minYears={0.95}` on the options page (1 on `/`): 2020 and 2022 show their CAGR.
+- **Own fetch client** (`web/lib/options.ts`), not `lib/api.ts`: that one turns 503 into "simulator is busy" and 401 into "server error"; here 401 = signed out, everything else = can't reach.
+  `redirect: "manual"`: when an Access session lapses Cloudflare answers a script's request with a redirect to the login host, which cannot be followed cross-origin; it comes back as an
+  opaque redirect and is treated like 401. Not tested against the real Access (no tunnel here): the 401 path and the opaque-redirect path are unit-tested.
+- **Phone sheet = history entry.** Opening the picker pushes a history entry so the back gesture closes it; closing by any other route calls `history.back()`. The URL is only rewritten while the
+  sheet is closed, otherwise the replace would land on the wrong entry. On ≥ 960 px there is no sheet (the title is plain text).
+- **Results are cached in memory per visit** (key `strategy|period`), the previous result stays up until the new one arrives, the skeleton only after 250 ms.
+- **Settings are the strategy's constructor params** as the API gives them (flat, in API order; the API's `group` is not shown). The mock's strike rows ("Put strike 95% of spot") are not
+  available: those are hard-coded in citronix. The delta settings of the 95/110 collar are dropped by the script when strikes-by-delta is off (they do nothing then).
+- Vitest compiles TSX through its own `oxc.jsx.runtime: automatic` (tsconfig keeps `jsx: preserve` for Next).
+
 ## Options section: known limits
 
 - **The `SPY_BUY_HOLD` benchmark is citronix's, not a total-return index.** It buys whole shares once; dividends go to cash that earns the 4.5% cash rate and is never reinvested (its description

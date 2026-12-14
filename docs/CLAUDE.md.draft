@@ -61,6 +61,10 @@ Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare 
   The script locks `<out>/.run.lock`, deletes only its own `<STRATEGY>__<period>.json` files and builds everything in memory before writing.
   `SPY_BUY_HOLD` is citronix's benchmark (whole shares, dividends held as 4.5% cash), start-date dependent: see decisions.md. The container needs outbound HTTPS to the team domain to fetch the keys.
 - The Next proxy forwards `Cf-Access-Jwt-Assertion` to the API for `options/meta` and `options/result` only; it opens no other path.
+- **Page** `/options` (`web/components/Options.tsx`, `OptionsPicker.tsx`, `OptionsResults.tsx`, `web/lib/options.ts`, `web/app/options.css`): the simulator's results screen with a strategy
+  picker instead of the builder (sheet on phones, left column >= 960 px; every strategy's CAGR and max drawdown for the period, SPY last = the comparison). Headline, charts, stats are
+  shared with `/` (`web/components/ResultParts.tsx`; `/` must stay unchanged: `ChartBlock benchDrawdown` and `hint` are the only differences). 401 or an Access redirect = "Signed out" + Sign in
+  (reload); other failures = "Can't reach MICH". No link to it from the public site, ever. Design spec: `~/boss/projects/mich-options/design/spec.md`.
 - No warnings, disclaimers or editorial in the options data or UI (owner decision). Citronix main carries a known defect (LIFE-P0-02) in two
   strategies, accepted by the owner until upstream merges develop; deliberately not flagged.
 ```

@@ -102,6 +102,12 @@ paths `/options` and `/api/options/*` sit behind a Cloudflare Access app and the
   `GET /api/options/result?strategy=&period=`. Both need a valid `Cf-Access-Jwt-Assertion` (401 without, 403 for another person, 503 if the keys cannot be fetched
   or the settings are absent). Env: `MICH_OPTIONS_DIR` (default `/data/mich/options-results`, mount read-only), `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS`.
   The container must be able to reach `https://<team>/cdn-cgi/access/certs`. The web proxy forwards the token header for these two routes only.
+- **Page:** `/options` (`web/components/Options.tsx`, styles `web/app/options.css`). The simulator's results screen with the builder swapped for a
+  strategy picker: strategy title (a sheet on phones, the left column from 960 px), period switch, headline, equity + drawdown charts (SPY's drawdown
+  as a thin second line), stats, then the strategy's Settings. The picker lists every strategy's CAGR and max drawdown for the chosen period, SPY last:
+  that is the comparison. State is in the URL (`?s=CODE&p=2010-2023`) and `localStorage` key `mich-options`. A 401 (or Access's login redirect) shows
+  "Signed out" with a Sign in button that reloads the page; any other failure shows "Can't reach MICH". Nothing on the public site links to it.
+  Headline, charts and stats are shared with `/` through `web/components/ResultParts.tsx`.
 - Undo: delete the results dir; revert the commits.
 
 ## Deploy

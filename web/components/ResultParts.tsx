@@ -63,7 +63,7 @@ export function ChartBlock({ amount, series, p, bench, seriesLabel, events, hint
       <EquityChart data={chart} log={log} cursor={cursor} setCursor={setCursor} label={chartLabel} />
       <div className="dd-head"><h2>Drawdown</h2><span className="now">
         <span className={ddNow < 0 ? "neg" : "muted"}>{ddNow < -0.0005 ? pctU(ddNow) + " from high" : "At a high"}</span>
-        {bddNow != null && <span className="vs">{bench} {bddNow < -0.0005 ? pctU(bddNow) : "0.0%"}</span>}
+        {bddNow != null && <>{" "}<span className="vs">{bench} {bddNow < -0.0005 ? pctU(bddNow) : "0.0%"}</span></>}
       </span></div>
       <DrawdownChart data={chart} cursor={cursor} setCursor={setCursor} />
       {hint && <p className="chart-hint">Drag across either chart to read a date.</p>}

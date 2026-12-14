@@ -107,7 +107,8 @@ export function Options() {
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    sheetRoot.current?.querySelector<HTMLElement>("[aria-current=true], .strat-row")?.focus();
+    const root = sheetRoot.current;
+    (root?.querySelector<HTMLElement>("[aria-current=true]") ?? root?.querySelector<HTMLElement>(".strat-row"))?.focus();
     const onPop = () => { setSheet(false); titleBtn.current?.focus(); };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);

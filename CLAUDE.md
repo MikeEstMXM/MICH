@@ -189,6 +189,30 @@ Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare 
 - No warnings, disclaimers or editorial in the options data or UI (owner decision). Citronix main carries a known defect (LIFE-P0-02) in two
   strategies, accepted by the owner until upstream merges develop; deliberately not flagged.
 
+## Paper trading (private: `paper/` trader + `mich_api/paper.py`)
+
+Branch `paper/v1`. Runs citronix strategies as **books** in the owner's Alpaca **paper** account. Read `paper/README.md` (how it runs) and `docs/decisions.md` > Paper trading (why).
+
+- **Two halves, no shared database.** `paper/mich_paper` (own `uv` project, python 3.12, container `mich-paper-trader`, owns `books.db`) and the API routes `GET /api/options/paper`,
+  `POST /api/options/paper/{start,stop,reinit}` (Access JWT + owner email, JSON + same-origin only). The API holds **no keys**; it writes `inbox/<id>.json` commands and reads `public/state.json` and
+  `public/commands/<id>.json`. The trader re-validates every command. Operator-only commands (`run`, `eod`, `minimums`) go through `cli/`, which the API container does not mount.
+- **citronix is vendored at the pinned commit** (`paper/CITRONIX_COMMIT` -> `paper/build.sh` -> `paper/vendor/citronix`, git-ignored). Only strategy classes are used. A weekly citronix sync (card 2A) must update the pin and
+  rebuild the image, and only restart the trader when no book is running.
+- **Tests:** `cd paper && ./build.sh --vendor && uv sync --python 3.12 && PYTHONPATH=.:vendor/citronix uv run pytest -q` (fake Alpaca in `tests/fake_alpaca.py`; the fake fills at/inside the quote, writes FILL activities, can inject
+  assignment/expiry/liquidation/reset). API: `cd api && uv run pytest -q tests/api/test_paper_api.py`. **Real run:** `paper/scripts/e2e.py` (market open 10:00-15:00 ET, flat account).
+- **Rules the tests pin:** keys only from env/mounted file; non-paper URL, `AK` key id and `ALPACA_PAPER_TRADE=false` refused; every order has a persisted deterministic `client_order_id` (never regenerated; 422/40010001 = fetch it, and
+  verify symbol/side/qty); books are booked from actual fills, split pro rata, same price; a book's short calls need its own shares; positions at/after expiry are closed explicitly; expiry/assignment/liquidation come from activities only;
+  `out_of_sync` blocks Start, `needs_reinit` blocks everything, re-init archives (never deletes) `books.db`.
+- **Test-account traps:** never test against the live `~/data/mich/paper`; e2e and live checks use a throwaway `MICH_PAPER_DIR`. Kill test servers by the PID/session you started. Paper charges about $0.05 per collar round trip that is not in the activities (the reconcile tolerance covers it).
+- **Web pages** (`web/components/Paper*.tsx`, `StartBlock.tsx`, `ConfirmPanel.tsx`, `OptionsBar.tsx`, `web/lib/paper.ts`, `web/app/paper.css`; tests `web/tests/paper.test.ts`, `proxy.test.ts`): Start block after Settings on `/options`,
+  `/options/paper` for the account and each running strategy. Spec: `~/boss/projects/mich-options/design/paper/spec.md`. Rules: no warnings, disclaimers or editorial text; formats from `lib/format.ts`, separators via `joinMeta`; the state
+  lines are plain text. Start sends `{strategy, amount}` only (the page's settings are display strings). The browser's POSTs go through the web proxy (`options/paper/{start,stop,reinit}` only: JSON, same origin, 4 KB). Only the API's
+  own `accepted`/`pending` answer counts as sent. A snapshot missing `trader`, `minimums.strategies`, `unallocated` or `status` is treated as offline (the Start block disappears, `/options` still works).
+- **Check the pages live:** the fake Access stack from the mich-sim-dev skill plus `MICH_PAPER_DIR=<scratch>` holding `public/state.json` (schema 1: the keys `paper/mich_paper/snapshot.py` writes, including top-level `strategies`; `generated_at`
+  must be under 10 minutes old or the trader counts as dead) and a tiny script answering `inbox/*.json` with `public/commands/<id>.json` `{status: accepted|refused}`. Keep `next start` stopped while building.
+- Reviews so far: three independent passes on the trader (decisions.md), one on the web. Repeat after large changes to the caps, cross or split in `engine.py`, or to `lib/paper.ts`.
+- Schedule (ET): decide 10:00, eod close+20 min, retries 15 min x3, nothing after 15:00. Minimums at SPY ~$700 (100-share block ~$70k, +2 % cushion): collars ~$73.9k, covered calls ~$147.8k, bull put spread ~$320k, risk-budget put spread ~$965k, TREND_PUT_SPREAD none (it opens its hedge only by rounding luck). These include a 2 % cash cushion and a 3 % SPY-rise buffer.
+
 ## Conventions and traps
 
 - Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference

@@ -16,6 +16,7 @@ services:
       MICH_INDEX_DIR: /data/mich/sp500     # optional: index membership (S&P 500). Without the mount the u=sp500 option is absent.
       # Private options section (/api/options/*). All four or none: without them those routes answer 503 and serve nothing.
       # MICH_OPTIONS_DIR: /data/mich/options-results
+      # MICH_PAPER_DIR: /data/mich/paper        # paper trading routes (/api/options/paper*); needs the two mounts below. Unset = those routes answer 503
       # CF_ACCESS_TEAM_DOMAIN: harmlab.cloudflareaccess.com   # CHANGE: the Access team domain, no scheme
       # CF_ACCESS_AUD: "<AUD tag of the Access app covering /api/options/*>"   # not a secret
       # ALLOWED_EMAILS: "you@example.com"                      # comma separated
@@ -31,6 +32,8 @@ services:
     volumes:
       - /home/mharm/data/mich/nasdaq:/data/mich/nasdaq:ro  # CHANGE if the data lives elsewhere. Read-only.
       - /home/mharm/data/mich/sp500:/data/mich/sp500:ro    # optional, built by histdata/sp500. Read-only.
+      # - /home/mharm/data/mich/paper/public:/data/mich/paper/public:ro         # paper trading: the trader's snapshot and command results
+      # - /home/mharm/data/mich/paper/inbox:/data/mich/paper/inbox              # paper trading: the ONLY writable mount of the API (command files); host dir writable by uid 10001
       # - /home/mharm/data/mich/options-results:/data/mich/options-results:ro   # options section: written on the host by api/scripts/run_options.py
     tmpfs:
       - /cache:uid=10001,size=64m,noexec,nosuid     # catalogue cache (rebuilt in ~16 s if empty)
@@ -80,6 +83,27 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+
+  # Paper trader (private, no inbound port, not on `web`). Build with paper/build.sh (vendors citronix at the pinned commit).
+  # Egress only to Alpaca: paper-api.alpaca.markets and data.alpaca.markets over https. Needs the keys file and the spool dir.
+  # mich-paper-trader:
+  #   image: mich-paper-trader:local
+  #   restart: unless-stopped
+  #   user: "10001:10001"                 # the spool dir on the host must be writable by this uid (the API's uid too)
+  #   environment:
+  #     MICH_PAPER_DIR: /data/mich/paper
+  #     # MICH_PAPER_NOTIFY_CMD: "/usr/local/bin/notify-ledger"   # optional hook: every warning/error/critical event as JSON on stdin; also written to notify/
+  #   volumes:
+  #     - /home/mharm/data/mich/paper:/data/mich/paper                                   # books.db, public/, inbox/, cli/, notify/, archive/ (restic backup)
+  #     - /home/mharm/sysop/secrets/alpaca-paper.env:/run/secrets/alpaca-paper.env:ro    # ALPACA_API_KEY, ALPACA_SECRET_KEY (paper); never in compose or git
+  #   read_only: true
+  #   tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+  #   cap_drop: [ALL]
+  #   security_opt: ["no-new-privileges:true"]
+  #   mem_limit: 1536m                      # pandas + scipy + the SPY chain (~2.5k rows) + one HMM fit
+  #   cpus: 1
+  #   pids_limit: 100
+  #   networks: [egress]
 
 networks:
   internal:

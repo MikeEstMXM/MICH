@@ -110,6 +110,19 @@ paths `/options` and `/api/options/*` sit behind a Cloudflare Access app and the
   Headline, charts and stats are shared with `/` through `web/components/ResultParts.tsx`.
 - Undo: delete the results dir; revert the commits.
 
+## Paper trading (private)
+
+`paper/` is the `mich-paper-trader` service: it runs citronix strategies as books in the owner's Alpaca **paper** account (see `paper/README.md`).
+The API side is `mich_api/paper.py`: `GET /api/options/paper` (books, NAV vs SPY since start, positions, recent fills, status, unallocated cash, per-strategy minimum allocations),
+`POST /api/options/paper/start` `{strategy, settings?, amount?}` (amount defaults to, and may not be below, the strategy's minimum, and may not exceed the unallocated cash),
+`POST /api/options/paper/stop` `{book}`, `POST /api/options/paper/reinit` `{confirm: "reinit"}` (only after an account reset or when out of sync). All need the Access JWT and an allowed email.
+The API holds no Alpaca keys: it writes command files into `$MICH_PAPER_DIR/inbox` and reads `$MICH_PAPER_DIR/public`; the trader validates and executes. Env: `MICH_PAPER_DIR` (unset = 503).
+
+Pages (private, same Access gate as `/options`): **Start paper trading** at the end of a strategy's results on `/options` (amount defaults to the strategy's minimum, never above the free cash; "Not available" for a strategy with
+no minimum) and **`/options/paper`**: the account (running strategies with return and SPY since start, unallocated cash), each running strategy (growth vs SPY, positions, recent trades, settings as started, Stop), and the
+out-of-sync / account-reset states with Re-initialise. Files: `web/components/Paper*.tsx`, `StartBlock.tsx`, `ConfirmPanel.tsx`, `OptionsBar.tsx`, `web/lib/paper.ts`, `web/app/paper.css`. The web proxy passes the three POSTs
+(JSON, same origin) and nothing else. Design and screenshots: `~/boss/projects/mich-options/design/paper/`.
+
 ## Deploy
 
 Not deployed from here. See `deploy/compose.example.yaml` and "Deploying" in `CLAUDE.md`. In short: build `api/` and
@@ -130,6 +143,7 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
 | `MICH_OPTIONS_DIR` | api | `/data/mich/options-results` | Pre-run options results (mount read-only; optional) |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` | api | unset | Cloudflare Access check for `/api/options/*`; all three or none (none = those routes answer 503) |
+| `MICH_PAPER_DIR` | api, paper trader | unset (api) / `/data/mich/paper` (trader) | Spool directory: the API mounts `inbox/` read-write and `public/` read-only; the trader mounts the whole directory |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 
 There are no secrets (the Access AUD tag and team domain are identifiers, not credentials). Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the

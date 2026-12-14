@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import type { OptionsResult, OptionsStrategy } from "@/lib/options";
 import { ChartBlock, Headline, StatsGrid } from "./ResultParts";
 
 const BENCH = "SPY";
 
-/** One strategy over one period: the simulator's headline, charts and stats, then the strategy's settings. */
-export function OptionsResults({ result, strategy, log, setLog }: { result: OptionsResult; strategy: OptionsStrategy; log: boolean; setLog: (v: boolean) => void }) {
+/** One strategy over one period: the simulator's headline, charts and stats, then the strategy's settings, then Start paper trading (the block passed in `start`). */
+export function OptionsResults({ result, strategy, log, setLog, start }: { result: OptionsResult; strategy: OptionsStrategy; log: boolean; setLog: (v: boolean) => void; start?: ReactNode }) {
   const p = result.stats.portfolio, b = result.stats.benchmark;
   return (
     <>
@@ -20,6 +21,7 @@ export function OptionsResults({ result, strategy, log, setLog }: { result: Opti
           </dl>
         </section>
       )}
+      {start}
     </>
   );
 }

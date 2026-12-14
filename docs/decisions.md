@@ -213,6 +213,78 @@ Left open on purpose, and said plainly:
   404 page with `s-maxage=31536000` and tries to store it on disk. It is only the public 404 page, no user data, and the failed write is harmless.
   Silencing it would need a writable `/app/.next/server/route-cache` (a tmpfs in compose) or a middleware that 404s encoded dot-segments; neither is worth it.
 
+## Paper trading (private, `paper/`, branch paper/v1)
+
+Why it is built this way, and what was found while building it. How it runs: `paper/README.md`.
+
+- **Code and REST execute; the MCP only inspects** (spike `~/boss/projects/mich-options/mcp-vs-code.md`, accepted by the owner). Only citronix's *strategy classes* are used, at the pinned
+  commit (`paper/CITRONIX_COMMIT`, vendored by `paper/build.sh` with `git archive`, so the image does not depend on the checkout). Not reused: `AlpacaPaperTradingEngine`, its data adapter, its
+  order routing (random client ids, no fills, assumed expiry, silent synthetic-chain fallback).
+- **Targets by diffing a strategy instance.** The strategies simulate their own fills, so each run loads the book into a fresh instance, calls `on_step` on the live chain and takes the *difference*
+  in shares and positions as the request. Everything the strategy does to its own cash is thrown away: a book's cash moves only by real fills. Expiry, assignment and exercise are never modelled
+  by us: they come from account activities. Positions at/after their expiry date are closed explicitly at the run (the strategy rolls on that date), never left to its model.
+- **Books keyed by an id**, not the strategy code: the same strategy can run twice with different settings (part 2C). Each book keeps the strategy code, the effective settings, the citronix commit.
+- **Net per symbol, send only the net, split back pro rata** to each book's request in whole units (largest remainder, ties by lower book id), every book at the same fill price. Later fills of
+  the same order are split on what each book still wants. An order that both reduces and then exceeds the account's position becomes two orders (close and open) because Alpaca needs the intent.
+- **Single-leg orders only.** Collars and spreads go out as separate legs, in phases (A option closes, B shares, C1 long opens, C2 short opens), each waited for, so a short call is never sent before
+  its shares are in the account and a short put never before its long put. The cost: a leg can fill and its partner not. The book is then not "entered": the next run unwinds and re-enters.
+- **Client order ids** `mich-<day>-<inst>-r<run>-<phase>-<n>[b]`, written to the DB before the order is sent. `inst` (4 hex chars, random at initialisation) exists because a real run showed that a
+  fresh database restarts run numbers at 1 and a same-day id was already taken at Alpaca: the 422 path fetched the *old* order and booked it. Now `inst` makes ids unique across re-inits, and a
+  duplicate id whose symbol/side/qty differ from what we meant to send is an `error` event and is not booked.
+- **Coverage = each book's own shares**, checked on the plan, on the netted account, and again before each phase with live positions (share sales are cut while short calls still need the shares;
+  new short calls are cut to what the book itself holds).
+- **Reconciliation tolerance.** Paper charges small fees that are not in the activities (observed: about 5 cents per round trip of one collar). Cash drift within $2 + 5 cents per fill is moved to
+  unallocated cash with an `info` event; larger, or any position difference, is `out_of_sync`. `out_of_sync` clears itself at the next reconcile that passes.
+- **Stop while out of sync** is allowed only if closing the book cannot strand another book's short calls (the others still covered by their own shares, Alpaca really holds what the book would
+  close, account coverage holds afterwards). Otherwise refused, with a `critical` event for @ledger.
+- **Reset detection:** account number or `created_at` changed, or the last order we sent no longer exists at Alpaca (history wiped). `needs_reinit` stops everything, including Stop. Re-init
+  (`POST /api/options/paper/reinit`, or `send reinit`) is only accepted in `needs_reinit` or `out_of_sync`, needs the account flat, copies `books.db` to `archive/` first and starts again with all cash unallocated.
+- **Hand-off by files, not a shared database** (why: no keys and no database file in the internet-facing container, no SQLite locking across containers, a compromised API can only drop small JSON
+  files into one directory). Details in `paper/mich_paper/commands.py`. The API also refuses cross-site POSTs (JSON content type + same Origin), since the Access cookie rides along on those.
+- **Schedule: 10:00 ET** (30 minutes after the open: the opening auction is over and SPY option quotes are two-sided and tight; 5.5 hours before Alpaca's 15:30 expiry-day cut-off for retries and
+  fills), **end-of-day mark close + 20 minutes** (SPY options trade to 16:15). SPY's close is stored with every NAV row, so "SPY since start" does not depend on another feed.
+- **Minimum allocation = what the strategy itself needs**, found by running it on a fresh book and searching the amount (geometric scan, then bisection; a strategy that only opens its hedge by rounding luck, TREND_PUT_SPREAD,
+  has no reliable minimum and cannot be started). It includes a 3 % SPY-rise buffer (a Start in the evening trades at the next 10:00; the real HMM-collar run bought 99 shares, not 100, and no hedge, when SPY ticked up after Start) and a 2 % cash cushion (`entry_reserve_pct`) that the strategy never sees: citronix strategies spend every dollar on shares, and a collar's put costs more than its call
+  pays, so a book funded at the bare minimum could open one collar and never afford the next roll (found in testing). Start also probes the chosen amount (some amounts open nothing) and accepts 0.5 % under the
+  minimum because it moves with SPY between the page and the click.
+- **A new book that cannot open a leg waits.** If, at the first run, the strategy would only buy shares (SPY moved), nothing is sent and the book says so; it enters at the first run where a leg opens.
+- **Order rounds.** 25 s per round (paper fills a marketable order in seconds; the indicative option quotes lag the market, and a short call sold at the displayed bid sat unfilled twice in the second real run while SPY fell):
+  mid-to-touch, then the touch, then a hair through it (at most 1 % of the mid, never 2 %). Orders of a run are all settled before the next phase and before the next run.
+- **Internal crosses.** Requests of two books that cancel on one symbol (one sells what the other buys) are booked between them at the mid and never sent; a mixed-sign net that only partly fills crosses the
+  opposite-side books in full. Books that end up long and short the same contract (opposite sides, net sent) exist: at an assignment or exercise Alpaca moves only the net, so such pairs stay in the books until the contract expires.
+- **Independent review (fresh subagent, 12 minutes, against the fake):** found one critical and four high problems, all reproduced then fixed with regression tests (`tests/test_review_fixes.py`): a failed run left orders working and the next run
+  doubled the position; fills of an unconfirmed order were booked twice (once as a foreign fill); the split raised on mixed-sign partial fills and wedged every later sync; a stopping book could sell shares its own calls needed because another
+  book held spare ones; plus medium/low items (stop vs working orders, one unreadable activity blocking all syncing, undeletable spool entries and FIFOs, non-finite settings, init event storm, key-id allow-list and redirects, double Start).
+- **Not observed yet (stated plainly):** the field layout of OPASN / OPEXP / OPEXC / OPTRD rows on this paper account (no such event has happened), whether paper simulates expiry-day liquidation, and
+  assignment. The handlers follow Alpaca's documented fields; a wrong guess ends in `out_of_sync`, not in silently wrong books. The first held expiry (the first collar expires 2027-01-15) is the real test.
+- **Dead ends:** an LLM or the MCP in the execution path (see the spike); one multi-leg order for a collar (legs get random ids, no way to cap per-leg coverage, closes via `close_position` cannot carry an id).
+- **Second and third independent reviews (fresh subagents, fake Alpaca).** Second: a cap that flipped an order's direction, Stop's share sale handed to another book while its calls were open, short-call/put caps not cumulative per phase,
+  an unknown submit outcome marked rejected, unreadable activities never retried, blocked/refused runs never retried, NaN amount, `stopped` orders treated as terminal. Third (of the second's fixes): an internal cross booked a short call before
+  its shares existed (a Stop plus a new entry on the same collar left the new book with a short call and no shares; the fuzz hit it in 6 of 400 seeds), a 429 after a 5xx on the same submit read as a definite refusal while the order was working,
+  put cover ignored the cash already securing existing shorts / shorts at higher strikes / the long's expiry (now `put_cash_needed`: greedy matching per strike and expiry), `done_stops_only` ended the day's trading, one activity without a
+  stamp stopped all ingestion, `sync_orders` kept polling every `done_for_day` order. All fixed with regression tests (`tests/test_review2.py`, `test_review3.py`, `test_fuzz_*.py`). Left as they are, on purpose: an immediate run (Start/Stop)
+  that ends `no_data`/`open_orders`/`error` is not retried until the next scheduled 10:00 run; strategy state is saved only at the end of a successful run (looks idempotent, not proven on the real strategies).
+
+## Paper pages (web, branch paper/v1)
+
+Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `CLAUDE.md` > Paper trading.
+
+- **Two pages, real links.** `backtest` and `paper` tabs on `/options` and `/options/paper` (`OptionsBar`); the tabs row shows on desktop too (`paper.css`). The app bar was re-vendored from design-system 825b991 and MICH's `.appbar-title` side padding dropped, as the spec asked.
+  `/` gets the same app-bar CSS and measured identical except the MICH link's tap target (76 -> 52 px wide, the name did not move). Nothing public links to either page.
+- **Start sends the strategy and the amount only.** The spec said to send the page's settings. The page's settings are display strings ("45 days"), not parameters, and the trader starts from citronix's defaults, which are what the
+  backtest ran. So the settings on the page are what starts, but the page does not echo them back. 2C (editable settings) will need to send real values.
+- **Default and floor = the strategy's minimum rounded up to $100** (to the next dollar when the $100 step would not fit the free cash); cap = free cash rounded down. TREND_PUT_SPREAD has no reliable minimum, so its Start reads "Not available".
+  The API's own check (0.5 % slack) and the trader's re-check still apply: the page only avoids sending what they would refuse.
+- **Stop while out of sync stays enabled** (the trader refuses it by itself only when it would strand another book's calls). **Re-initialise** is a button on the paper page, behind an inline confirm.
+- **Same Access handling as /options.** `fetch` with `redirect: "manual"`; an opaque redirect or 401 shows "Signed out"; anything else "Can't reach MICH". Paper API down: `/options` leaves the Start block out and works as before.
+  The POST proxy (`web/app/api/[...path]/route.ts`) passes only `options/paper/{start,stop,reinit}`: JSON content type, same origin (Origin/Host check, `Sec-Fetch-Site`), 4 KB body, token forwarded.
+- **Command answers.** Only the API's own `accepted`/`pending` counts as sent; a 200 from anything else is "down". After an accepted Stop the section reads "Stopping" until the book says so; after Re-initialise the button is replaced by a line until the state changes.
+  The page polls every 30 s while visible; a slow older answer never overwrites a newer one.
+- **Two books of the same strategy** (2C) are told apart by their start day in the list, the title and the Stop confirm. Trade rows merge the partial fills of one order by day, instrument, direction and source; two separate orders on one day in one direction also merge (known, rare).
+- **Web independent review** (fresh subagent, real browser at 390/1440, mock API): 14 findings, none critical. Fixed: "Started" toast on a refused Start, a non-JSON 200 read as success, `$1,234.56` pasted as 123,456, same-strategy books looking
+  identical, a partial snapshot crashing `/options`, non-OCC option legs vanishing from the table, midnight-UTC fills dated a day early, focus lost after a failed command, double submit within one task, stale refresh, malformed `#hash`, body-size check before reading.
+  Not changed: Return and SPY can be from different instants during the trading day (value is live, SPY is the last close); an unknown book status hides the book.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

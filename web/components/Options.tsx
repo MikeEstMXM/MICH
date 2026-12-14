@@ -2,25 +2,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OptionsMeta, OptionsResult, Selection } from "@/lib/options";
 import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, shortPeriod, hasResult } from "@/lib/options";
+import type { PaperState } from "@/lib/paper";
+import { getPaperState } from "@/lib/paper";
 import { useTheme } from "@/lib/useTheme";
 import { Icon } from "./Icon";
+import { OptionsBar } from "./OptionsBar";
+import { Loading, Panel, type Failure } from "./OptionsPanels";
 import { OptionsResults } from "./OptionsResults";
 import { PeriodSwitch, StrategyList } from "./OptionsPicker";
 import { SignOff } from "./SignOff";
+import { StartBlock } from "./StartBlock";
 
 const SAVED = "mich-options";
 const SLOW_MS = 250; // a result that takes longer than this gets the skeleton; until then the previous one stays
-type Failure = "signin" | "offline";
-
-function Panel({ kind, onRetry }: { kind: Failure; onRetry: () => void }) {
-  return kind === "signin" ? (
-    <div className="state-panel" role="alert"><h2>Signed out</h2>
-      <div className="actions"><button className="btn btn-secondary" onClick={() => location.reload()}>Sign in</button></div></div>
-  ) : (
-    <div className="state-panel err" role="alert"><Icon name="wifi-off" size={24} /><h2>Can&rsquo;t reach MICH</h2>
-      <p>Check your connection, then try again.</p><div className="actions"><button className="btn btn-secondary" onClick={onRetry}><Icon name="refresh-double" />Try again</button></div></div>
-  );
-}
 
 function Skeleton() {
   return (
@@ -48,6 +42,8 @@ export function Options() {
   const [sheet, setSheet] = useState(false);
   const [wide, setWide] = useState(false);
   const [theme, flipTheme] = useTheme();
+  const [paper, setPaper] = useState<PaperState | null>(null); // null until it arrives, and when the paper API is down: no Start block then
+  const [toast, setToast] = useState<string | null>(null);
   const cache = useRef(new Map<string, OptionsResult>());
   const titleBtn = useRef<HTMLButtonElement>(null);
   const sheetRoot = useRef<HTMLDivElement>(null);
@@ -63,6 +59,17 @@ export function Options() {
     } catch (e) { setFail(e instanceof OptionsError ? e.kind : "offline"); }
   }, []);
   useEffect(() => { void boot(); }, [boot]);
+
+  // ---- paper trading state for the Start block: once per visit (after meta, nothing waits for it), again after a Start --------------
+  const loadPaper = useCallback(async () => {
+    try { setPaper(await getPaperState()); } catch (e) {
+      if (e instanceof OptionsError && e.kind === "signin") setFail("signin");
+      else setPaper(null); // paper API down or unconfigured: the backtest still works, the block is left out
+    }
+  }, []);
+  useEffect(() => { if (meta) void loadPaper(); }, [meta, loadPaper]);
+  const startedSoon = useCallback(() => { void loadPaper(); setTimeout(() => void loadPaper(), 3000); setTimeout(() => void loadPaper(), 10000); setToast("Started"); }, [loadPaper]);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 2200); return () => clearTimeout(t); }, [toast]);
 
   // ---- a result: from memory if seen, else fetched; the previous one stays up until the new one is in --------------
   const [retry, setRetry] = useState(0);
@@ -113,6 +120,7 @@ export function Options() {
   const wasOpen = useRef(false);
   useEffect(() => {
     document.body.dataset.view = "results";
+    document.body.classList.add("opt-page");
     document.body.classList.toggle("search-open", open);
     if (open) {
       const root = sheetRoot.current;
@@ -147,20 +155,7 @@ export function Options() {
 
   return (
     <>
-      <header className="appbar appbar--sticky">
-        <a className="appbar-home" href="https://g1zoolu.com">
-          <img src="/ds/dusk-logo.svg" alt="" width={24} height={24} />
-          <span>home</span>
-        </a>
-        <a className="appbar-title" href="/">
-          <span className="appbar-name">MICH</span>
-          <i className="thread" aria-hidden="true" />
-        </a>
-        <div className="appbar-actions">
-          <span className="appbar-label">options</span>
-          <button className="appbar-icon" onClick={flipTheme} aria-label={theme === "dark" ? "Switch to Day" : "Switch to Dusk"}><Icon name={theme === "dark" ? "sun-light" : "half-moon"} size={24} /></button>
-        </div>
-      </header>
+      <OptionsBar current="backtest" theme={theme} flipTheme={flipTheme} />
       <div className="app">
         {meta && sel && !failure && (
           <aside className="view builder picker" aria-label="Choose a strategy">
@@ -170,7 +165,7 @@ export function Options() {
         )}
         <section className="view results" aria-label="Results" aria-live="polite">
           {failure && <Panel kind={failure} onRetry={() => void boot()} />}
-          {!failure && !meta && <div className="loading-line" style={{ marginTop: "var(--space-8)" }}><span className="loading-disc" aria-hidden="true" />Loading&hellip;</div>}
+          {!failure && !meta && <Loading />}
           {!failure && meta && sel && strategy && (
             <>
               <div className="opt-head">
@@ -185,7 +180,8 @@ export function Options() {
               </div>
               {resFail ? <Panel kind={resFail} onRetry={() => setRetry((n) => n + 1)} />
                 : slow || !shown ? (slow ? <Skeleton /> : null)
-                : <OptionsResults result={shown.data} strategy={meta.strategies.find((x) => x.key === shown.data.strategy.key) ?? strategy} log={log} setLog={setLog} />}
+                : <OptionsResults result={shown.data} strategy={meta.strategies.find((x) => x.key === shown.data.strategy.key) ?? strategy} log={log} setLog={setLog}
+                  start={<StartBlock key={shown.data.strategy.key} code={shown.data.strategy.key} label={shown.data.strategy.label} state={paper} onStarted={startedSoon} onRefresh={() => void loadPaper()} onSignedOut={() => setFail("signin")} />} />}
             </>
           )}
         </section>
@@ -197,6 +193,7 @@ export function Options() {
           <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={shortPeriod(sel.p)} onPick={pickS} /></div>
         </div>
       )}
+      {toast && <div className="toast show" role="status">{toast}</div>}
     </>
   );
 }

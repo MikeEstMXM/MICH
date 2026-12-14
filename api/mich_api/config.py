@@ -48,3 +48,5 @@ class Settings:
     # Without CF_ACCESS_* the routes answer 503 and never serve anything; the public routes do not depend on either.
     options_dir: Path = Path(os.environ.get("MICH_OPTIONS_DIR", "/data/mich/options-results"))
     access: AccessSettings | None = field(default_factory=_access_from_env)
+    # paper trading hand-off (/api/options/paper*): the trader's spool directory (public/ read-only, inbox/ writable). Unset = 503.
+    paper_dir: Path | None = field(default_factory=lambda: Path(os.environ["MICH_PAPER_DIR"]) if os.environ.get("MICH_PAPER_DIR") else None)

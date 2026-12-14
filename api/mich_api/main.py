@@ -1,14 +1,17 @@
 """The public, read-only HTTP surface. GET only; no endpoint writes anything or returns bulk bar data."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
+from urllib.parse import urlparse
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -19,11 +22,15 @@ from .config import Settings
 from .errors import ApiError, bad
 from .indexes import IndexData
 from .options import OptionsStore
+from .paper import MAX_BODY, PaperBridge, parse_reinit, parse_start, parse_stop
 from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
 from .store import BarStore
 
 log = logging.getLogger("mich.api")
+
+# The only state-changing routes: the private paper-trading commands (each one checks the Access JWT and the owner's email).
+PAPER_POSTS = frozenset({"/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit"})
 
 
 def create_app(settings: Settings | None = None, access_verifier: Verifier | None = None) -> FastAPI:
@@ -53,6 +60,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     in_flight = InFlight(1)
     verifier = access_verifier or (Verifier(cfg.access) if cfg.access else None)
     options = OptionsStore(cfg.options_dir)
+    paper = PaperBridge(cfg.paper_dir)
 
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
@@ -68,7 +76,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     async def guard(request: Request, call_next):
         if len(request.url.query) > svc.MAX_QUERY_LEN:
             resp = JSONResponse(ApiError(414, "too_long", "query string too long").body(), status_code=414)
-        elif request.method not in ("GET", "HEAD"):
+        elif request.method not in ("GET", "HEAD") and not (request.method == "POST" and request.url.path in PAPER_POSTS):
             resp = JSONResponse(ApiError(405, "method_not_allowed", "read-only API").body(), status_code=405,
                                 headers={"Allow": "GET, HEAD"})
         else:
@@ -234,5 +242,69 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
         return Response(options.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
+
+    # -- paper trading: the API hands commands to the trader (a spool directory) and shows its snapshot. No keys here. ----
+    async def paper_body(request: Request) -> object:
+        """JSON body of a state-changing request. The Access cookie rides along on cross-site form posts, so a POST must be
+        application/json (a cross-site page cannot send that without a CORS preflight we never allow) and, when the browser says
+        where it came from, from this site."""
+        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/json":
+            raise ApiError(415, "unsupported_media_type", "Send application/json.")
+        origin = request.headers.get("origin")
+        if origin:
+            hosts = {request.headers.get("host"), request.headers.get("x-forwarded-host")} - {None}
+            if urlparse(origin).netloc not in hosts:
+                raise ApiError(403, "forbidden", "Cross-site request refused.")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise ApiError(403, "forbidden", "Cross-site request refused.")
+        if (request.headers.get("content-length") or "0").isdigit() and int(request.headers["content-length"]) > MAX_BODY:
+            raise bad("body_too_large", "the body is too large")
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            raise bad("body_too_large", "the body is too large")
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError:
+            raise bad("invalid_body", "the body is not valid JSON") from None
+
+    def paper_reply(res: dict) -> JSONResponse:
+        status = res.get("status")
+        if status == "accepted":
+            return JSONResponse({"status": "accepted", "message": res.get("message"), **(res.get("result") or {})}, headers=private)
+        if status == "refused":
+            return JSONResponse({"error": {"code": "refused", "message": res.get("message", "refused")}}, status_code=422, headers=private)
+        if status == "pending":
+            return JSONResponse({"status": "pending", "message": res.get("message"), "command": res.get("id")}, status_code=202, headers=private)
+        return JSONResponse({"error": {"code": "trader_error", "message": res.get("message", "the trader could not do that")}},
+                            status_code=502, headers=private)
+
+    @app.get("/api/options/paper")
+    def paper_state(request: Request):
+        signed_in(request)
+        extra = set(_single(request))
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        return JSONResponse(paper.state(), headers=private)
+
+    @app.post("/api/options/paper/start")
+    async def paper_start(request: Request):
+        email = signed_in(request)
+        body = await paper_body(request)
+        cmd = parse_start(body, paper.live_state())
+        return paper_reply(await run_in_threadpool(paper.submit, cmd, email))
+
+    @app.post("/api/options/paper/stop")
+    async def paper_stop(request: Request):
+        email = signed_in(request)
+        body = await paper_body(request)
+        cmd = parse_stop(body, paper.live_state())
+        return paper_reply(await run_in_threadpool(paper.submit, cmd, email))
+
+    @app.post("/api/options/paper/reinit")
+    async def paper_reinit(request: Request):
+        email = signed_in(request)
+        body = await paper_body(request)
+        cmd = parse_reinit(body, paper.live_state())
+        return paper_reply(await run_in_threadpool(paper.submit, cmd, email))
 
     return app

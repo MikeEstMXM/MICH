@@ -33,7 +33,9 @@ export function useRunner(onDone: (r: Finished) => void, onSignedOut: () => void
     } catch (e) {
       if (c.signal.aborted || (e as Error).name === "AbortError") return;
       if (e instanceof ComposeError && e.kind === "signin") { out.current(); return; }
-      setRun({ status: "failed", error: e instanceof ComposeError ? (e.kind === "offline" ? "can't reach MICH" : e.message.replace(/\.$/, "").replace(/^./, (m) => m.toLowerCase())) : "the run failed" });
+      // the API's own words when it answered (a worker that is down, a full queue), "can't reach MICH" when nothing answered
+      const said = e instanceof ComposeError && (e.kind === "refused" || e.status > 0) ? e.message.replace(/\.$/, "").replace(/^./, (m) => m.toLowerCase()) : null;
+      setRun({ status: "failed", error: said ?? (e instanceof ComposeError ? "can't reach MICH" : "the run failed") });
     }
   }, []);
   return { run, start };

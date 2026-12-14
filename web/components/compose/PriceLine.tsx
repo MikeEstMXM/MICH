@@ -2,6 +2,7 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { STRIKE_MAX, STRIKE_MIN } from "@/lib/compose-draft";
 import { num } from "@/lib/format";
+import { codeLine } from "@/lib/meta";
 
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 /** Where a strike (a fraction of spot) sits on a 70%..130% line, as a percentage of its width. */
@@ -41,7 +42,7 @@ export function StrikeLine({ pct, label, sell, ghosts, spot, draggable, valueTex
       {[80, 90, 110, 120].map((p) => <span key={p} className="tl" style={{ left: `${(p - 70) / 0.6}%` }}>{p}</span>)}
       <span className="tl spot" style={{ left: "50%" }}>{spot ? `$${num(spot)}` : "SPY"}</span>
       {ghosts.map((g, i) => <span key={i} className="ghost" style={{ left: `${pos(g / 100)}%` }} />)}
-      <span className="hl" style={{ left: `${at}%` }}>{label}</span>
+      <span className="hl" style={{ left: `${at}%` }}>{codeLine(label)}</span>
       <span className={`handle${sell ? " sell" : ""}`} role="slider" tabIndex={0} aria-label="Strike" aria-valuemin={STRIKE_MIN} aria-valuemax={STRIKE_MAX} aria-valuenow={Math.round(pct)}
         aria-valuetext={valueText} aria-readonly={!draggable || undefined} style={{ left: `${at}%` }}
         onKeyDown={(e) => { const d = key(e); if (!d || !draggable) return; e.preventDefault(); onPct(clamp(Math.round(pct) + d, STRIKE_MIN, STRIKE_MAX)); }} />

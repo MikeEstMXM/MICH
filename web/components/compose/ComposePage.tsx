@@ -73,6 +73,7 @@ export function ComposePage() {
       const q = new URLSearchParams(location.search);
       const id = q.get("id"), key = q.get("t");
       const periods = m.periods.map((p) => p.id);
+      if (!periods.includes(DEFAULT_PERIOD) && periods[0]) setPeriod(periods[0]);
       const byId = id ? s.strategies.find((x) => x.id === id) : undefined;
       const tmpl = key ? t.templates.find((x) => x.id === key) : undefined;
       if (byId) { const draft = clone(byId.spec); setSpec(draft); setSaved({ id: byId.id, name: byId.name, hash: byId.spec_hash, base: draft }); setView("compose"); setKept(true); }
@@ -168,6 +169,7 @@ export function ComposePage() {
   const builtinSpecs = useMemo(() => Object.fromEntries(templates.filter((t) => t.builtin).map((t) => [t.builtin as string, t.spec])), [templates]);
   const { overlay, failed: overlayFailed } = useOverlay(overlayKey, result, meta, builtinSpecs);
   useEffect(() => { if (overlayFailed) { setOverlayKey(""); setToast("Can't load that overlay"); } }, [overlayFailed]);
+  useEffect(() => { if (overlayKey && meta && !meta.strategies.some((s) => s.key === overlayKey)) setOverlayKey(""); }, [overlayKey, meta]); // it was deleted
   const canOverlay = (key: string): boolean => {
     if (!result || !meta) return false;
     const s = meta.strategies.find((x) => x.key === key);
@@ -272,7 +274,7 @@ export function ComposePage() {
       <div className="app">
         <div className="cmp-work">
           <ComposeHead key={start_ ? "start" : "compose"} title={headTitle} code={shown?.code_line ?? ""} draft={!saved} start={start_}
-            sentence={shown?.sentence ?? null} amount={shown?.min_capital.amount} spot={shown?.spot} />
+            sentence={shown?.sentence ?? null} amount={shown?.min_capital.amount} spot={shown?.spot} stale={!start_ && !!refused} />
           <section className="cmp-shape cmp-col" id="shape" ref={shapeRef} aria-label="Payoff at expiry">
             <PayoffChart curve={curve} dte={dte} spot={shown?.spot ?? null} kinks={kinks} openLeg={openLeg} onDrag={dragStrike} label="Profit or loss at expiry against SPY's move" />
           </section>

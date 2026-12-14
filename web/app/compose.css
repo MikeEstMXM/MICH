@@ -212,6 +212,9 @@
 }
 @media (min-width: 1360px) { .cmp-col { padding-left: var(--space-16); } }
 
+/* A draft the API refuses: the sentence and minimum are the last good ones, at half strength. */
+.cmp-sentence.stale, .cmp-min.stale { opacity: .5; }
+
 /* ---------- Start from: phone shows only the list (the thumbs do the previewing); desktop previews on the right ---------- */
 @media (max-width: 959px) { .desk-only { display: none; } body.start-view .cmp-shape { display: none; } }
 /* Settings of a saved strategy on /options: Edit sits on the right of the heading, then its sentence. */

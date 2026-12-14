@@ -127,7 +127,7 @@ out-of-sync / account-reset states with Re-initialise. Files: `web/components/Pa
 
 Compose a SPY options strategy from blocks (core, up to four legs, optional conditions), preview it, backtest it on 2010-2023 and save it next to the
 built-ins. Spec: `docs/composer-spec.md`. Plan: `~/boss/projects/mich-options/composer-plan.md`; design: `~/boss/projects/mich-options/design/composer/spec.md`.
-Built so far: the spec, the compiler, the worker and the API (the screen `/options/compose` is the next card).
+Built: the spec, the compiler, the worker, the API and the screen `/options/compose` (web). Not deployed from here.
 
 - `api/mich_composer/` (stdlib only): the spec (`spec.py`), the sentence and code line (`describe.py`), the preview (`preview.py`: payoff curve, per-leg strike and premium today, minimum
   capital), the templates, and the result shape shared with the pre-run script (`shape.py`).
@@ -140,6 +140,12 @@ Built so far: the spec, the compiler, the worker and the API (the screen `/optio
   `/api/options/meta` as `mine` entries (key `MINE_XXXXXXXX`) with the five standard periods pre-run by the worker on save, and `/api/options/result?strategy=MINE_...&period=...` serves them.
   A person's own Run goes ahead of the save-time pre-runs in the worker queue.
 - Env: `MICH_COMPOSER_DIR` (API, writable, SQLite), `MICH_WORKER_URL` (API, e.g. `http://mich-options-worker:8080`). Unset = saved strategies and runs answer 503; preview and templates still work.
+- **The screen** `/options/compose` (a third tab next to backtest and paper; design and screenshots in `~/boss/projects/mich-options/design/composer/`): pick a template or Blank, then edit rows (Holding, up to four Legs, Only when,
+  Period). The shape of the payoff at expiry redraws as you change anything (drag a strike on the chart or on its price line) and the sentence under the title rewrites itself with the changed words underlined; the
+  minimum capital comes with it. Run shows the `/options` result with an optional overlay of another strategy; Save names it and puts it under **Mine** in the `/options` picker; a saved strategy's `/options` page has Edit.
+  Files: `web/components/compose/*` (the page and its parts), `web/lib/compose.ts` (API client), `web/lib/compose-draft.ts` (editing rules and words), `web/lib/overlay.ts`, `web/app/compose.css`. The web proxy passes
+  the composer's routes (GET templates, strategies, run/<id>; POST preview, run, strategies; DELETE strategies/MINE_XXXXXXXX), JSON and same origin only. The draft (the spec, period, saved id) is kept in this browser's
+  `localStorage` (`mich-compose-draft`).
 
 ## Deploy
 

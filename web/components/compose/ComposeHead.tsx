@@ -25,17 +25,20 @@ function Min({ amount, spot, className }: { amount: number | null | undefined; s
 }
 
 /** Title, sentence and minimum. On Start there is no code line, and on desktop the sentence and minimum follow the template under the pointer. */
-export function ComposeHead({ title, code, draft, sentence, amount, spot, start }: {
+export function ComposeHead({ title, code, draft, sentence, amount, spot, start, stale = false }: {
   title: string; code: string; draft: boolean; sentence: string | null; amount: number | null | undefined; spot: number | null | undefined; start: boolean;
+  /** the draft is one the API refuses: the sentence and minimum are the last good ones, shown at half strength */
+  stale?: boolean;
 }) {
+  const quiet = [start ? "desk-only" : "", stale ? "stale" : ""].filter(Boolean).join(" ");
   return (
     <header className="cmp-head cmp-col">
       <div className="strat-title">
         <span className="nm">{title}</span>
         {!start && <span className="code">{draft ? joinMeta([<span key="d" className="draft">draft</span>, codeLine(code)]) : codeLine(code)}</span>}
       </div>
-      {sentence != null && <Sentence text={sentence} className={start ? "desk-only" : ""} />}
-      {sentence != null && <Min amount={amount} spot={spot} className={start ? "desk-only" : ""} />}
+      {sentence != null && <Sentence text={sentence} className={quiet} />}
+      {sentence != null && <Min amount={amount} spot={spot} className={quiet} />}
     </header>
   );
 }

@@ -5,6 +5,7 @@ import { cls, num, pct } from "@/lib/format";
 import { joinMeta } from "@/lib/meta";
 
 const PAD_R = 52, PAD_B = 22, PAD_T = 22;
+const FLAT = MOVES.map(() => 0); // before the first preview: a flat line (one array, so the tween's inputs stay the same between renders)
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 
 /** A bend on the shape: where a leg's strike is (a fraction of spot), filled for a bought leg, a ring for a sold one. Only a % strike can be dragged. */
@@ -55,7 +56,7 @@ export function PayoffChart({ curve, dte, spot, kinks, openLeg, onDrag, onDragEn
   const [ref, { w, h }] = useSize();
   const [scrub, setScrub] = useState<number | null>(null); // SPY's move under the pointer, or null
   const [drag, setDrag] = useState<number | null>(null);
-  const target = curve ?? MOVES.map(() => 0);
+  const target = curve ?? FLAT;
   const tdom = domainFor(target);
   const { values, dom } = useTween(target, tdom, drag != null);
   const live = curve != null;

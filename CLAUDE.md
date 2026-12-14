@@ -189,6 +189,23 @@ Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare 
 - No warnings, disclaimers or editorial in the options data or UI (owner decision). Citronix main carries a known defect (LIFE-P0-02) in two
   strategies, accepted by the owner until upstream merges develop; deliberately not flagged.
 
+## Paper trading (private: `paper/` trader + `mich_api/paper.py`)
+
+Branch `paper/v1`. Runs citronix strategies as **books** in the owner's Alpaca **paper** account. Read `paper/README.md` (how it runs) and `docs/decisions.md` > Paper trading (why).
+
+- **Two halves, no shared database.** `paper/mich_paper` (own `uv` project, python 3.12, container `mich-paper-trader`, owns `books.db`) and the API routes `GET /api/options/paper`,
+  `POST /api/options/paper/{start,stop,reinit}` (Access JWT + owner email, JSON + same-origin only). The API holds **no keys**; it writes `inbox/<id>.json` commands and reads `public/state.json` and
+  `public/commands/<id>.json`. The trader re-validates every command. Operator-only commands (`run`, `eod`, `minimums`) go through `cli/`, which the API container does not mount.
+- **citronix is vendored at the pinned commit** (`paper/CITRONIX_COMMIT` -> `paper/build.sh` -> `paper/vendor/citronix`, git-ignored). Only strategy classes are used. A weekly citronix sync (card 2A) must update the pin and
+  rebuild the image, and only restart the trader when no book is running.
+- **Tests:** `cd paper && ./build.sh --vendor && uv sync --python 3.12 && PYTHONPATH=.:vendor/citronix uv run pytest -q` (fake Alpaca in `tests/fake_alpaca.py`; the fake fills at/inside the quote, writes FILL activities, can inject
+  assignment/expiry/liquidation/reset). API: `cd api && uv run pytest -q tests/api/test_paper_api.py`. **Real run:** `paper/scripts/e2e.py` (market open 10:00-15:00 ET, flat account).
+- **Rules the tests pin:** keys only from env/mounted file; non-paper URL, `AK` key id and `ALPACA_PAPER_TRADE=false` refused; every order has a persisted deterministic `client_order_id` (never regenerated; 422/40010001 = fetch it, and
+  verify symbol/side/qty); books are booked from actual fills, split pro rata, same price; a book's short calls need its own shares; positions at/after expiry are closed explicitly; expiry/assignment/liquidation come from activities only;
+  `out_of_sync` blocks Start, `needs_reinit` blocks everything, re-init archives (never deletes) `books.db`.
+- **Test-account traps:** never test against the live `~/data/mich/paper`; e2e and live checks use a throwaway `MICH_PAPER_DIR`. Kill test servers by the PID/session you started. Paper charges about $0.05 per collar round trip that is not in the activities (the reconcile tolerance covers it).
+- Schedule (ET): decide 10:00, eod close+20 min, retries 15 min x3, nothing after 15:00. Minimums at SPY ~$700 (100-share block ~$70k, +2 % cushion): collars ~$71.5k, covered calls ~$143k, bull put spread ~$330k, risk-budget put spread ~$1.05M.
+
 ## Conventions and traps
 
 - Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference

@@ -213,6 +213,44 @@ Left open on purpose, and said plainly:
   404 page with `s-maxage=31536000` and tries to store it on disk. It is only the public 404 page, no user data, and the failed write is harmless.
   Silencing it would need a writable `/app/.next/server/route-cache` (a tmpfs in compose) or a middleware that 404s encoded dot-segments; neither is worth it.
 
+## Paper trading (private, `paper/`, branch paper/v1)
+
+Why it is built this way, and what was found while building it. How it runs: `paper/README.md`.
+
+- **Code and REST execute; the MCP only inspects** (spike `~/boss/projects/mich-options/mcp-vs-code.md`, accepted by the owner). Only citronix's *strategy classes* are used, at the pinned
+  commit (`paper/CITRONIX_COMMIT`, vendored by `paper/build.sh` with `git archive`, so the image does not depend on the checkout). Not reused: `AlpacaPaperTradingEngine`, its data adapter, its
+  order routing (random client ids, no fills, assumed expiry, silent synthetic-chain fallback).
+- **Targets by diffing a strategy instance.** The strategies simulate their own fills, so each run loads the book into a fresh instance, calls `on_step` on the live chain and takes the *difference*
+  in shares and positions as the request. Everything the strategy does to its own cash is thrown away: a book's cash moves only by real fills. Expiry, assignment and exercise are never modelled
+  by us: they come from account activities. Positions at/after their expiry date are closed explicitly at the run (the strategy rolls on that date), never left to its model.
+- **Books keyed by an id**, not the strategy code: the same strategy can run twice with different settings (part 2C). Each book keeps the strategy code, the effective settings, the citronix commit.
+- **Net per symbol, send only the net, split back pro rata** to each book's request in whole units (largest remainder, ties by lower book id), every book at the same fill price. Later fills of
+  the same order are split on what each book still wants. An order that both reduces and then exceeds the account's position becomes two orders (close and open) because Alpaca needs the intent.
+- **Single-leg orders only.** Collars and spreads go out as separate legs, in phases (A option closes, B shares, C1 long opens, C2 short opens), each waited for, so a short call is never sent before
+  its shares are in the account and a short put never before its long put. The cost: a leg can fill and its partner not. The book is then not "entered": the next run unwinds and re-enters.
+- **Client order ids** `mich-<day>-<inst>-r<run>-<phase>-<n>[b]`, written to the DB before the order is sent. `inst` (4 hex chars, random at initialisation) exists because a real run showed that a
+  fresh database restarts run numbers at 1 and a same-day id was already taken at Alpaca: the 422 path fetched the *old* order and booked it. Now `inst` makes ids unique across re-inits, and a
+  duplicate id whose symbol/side/qty differ from what we meant to send is an `error` event and is not booked.
+- **Coverage = each book's own shares**, checked on the plan, on the netted account, and again before each phase with live positions (share sales are cut while short calls still need the shares;
+  new short calls are cut to what the book itself holds).
+- **Reconciliation tolerance.** Paper charges small fees that are not in the activities (observed: about 5 cents per round trip of one collar). Cash drift within $2 + 5 cents per fill is moved to
+  unallocated cash with an `info` event; larger, or any position difference, is `out_of_sync`. `out_of_sync` clears itself at the next reconcile that passes.
+- **Stop while out of sync** is allowed only if closing the book cannot strand another book's short calls (the others still covered by their own shares, Alpaca really holds what the book would
+  close, account coverage holds afterwards). Otherwise refused, with a `critical` event for @ledger.
+- **Reset detection:** account number or `created_at` changed, or the last order we sent no longer exists at Alpaca (history wiped). `needs_reinit` stops everything, including Stop. Re-init
+  (`POST /api/options/paper/reinit`, or `send reinit`) is only accepted in `needs_reinit` or `out_of_sync`, needs the account flat, copies `books.db` to `archive/` first and starts again with all cash unallocated.
+- **Hand-off by files, not a shared database** (why: no keys and no database file in the internet-facing container, no SQLite locking across containers, a compromised API can only drop small JSON
+  files into one directory). Details in `paper/mich_paper/commands.py`. The API also refuses cross-site POSTs (JSON content type + same Origin), since the Access cookie rides along on those.
+- **Schedule: 10:00 ET** (30 minutes after the open: the opening auction is over and SPY option quotes are two-sided and tight; 5.5 hours before Alpaca's 15:30 expiry-day cut-off for retries and
+  fills), **end-of-day mark close + 20 minutes** (SPY options trade to 16:15). SPY's close is stored with every NAV row, so "SPY since start" does not depend on another feed.
+- **Minimum allocation = what the strategy itself needs**, found by running it on a fresh book and searching the amount (geometric scan, bisection; a $250 grid for strategies that only open in
+  narrow windows). It includes a 2 % cash cushion (`entry_reserve_pct`) that the strategy never sees: citronix strategies spend every dollar on shares, and a collar's put costs more than its call
+  pays, so a book funded at the bare minimum could open one collar and never afford the next roll (found in testing). Start also probes the chosen amount (some amounts open nothing) and accepts 0.5 % under the
+  minimum because it moves with SPY between the page and the click.
+- **Not observed yet (stated plainly):** the field layout of OPASN / OPEXP / OPEXC / OPTRD rows on this paper account (no such event has happened), whether paper simulates expiry-day liquidation, and
+  assignment. The handlers follow Alpaca's documented fields; a wrong guess ends in `out_of_sync`, not in silently wrong books. The first held expiry (the first collar expires 2027-01-15) is the real test.
+- **Dead ends:** an LLM or the MCP in the execution path (see the spike); one multi-leg order for a collar (legs get random ids, no way to cap per-leg coverage, closes via `close_position` cannot carry an id).
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

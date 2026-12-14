@@ -9,7 +9,7 @@ export function OptionsResults({ result, strategy, log, setLog }: { result: Opti
   return (
     <>
       <Headline amount={result.amount} from={result.range.from} to={result.range.to} p={p} b={b} bench={BENCH} />
-      <ChartBlock amount={result.amount} series={result.series} p={p} bench={BENCH} seriesLabel="Strategy" events={[]} hint={false} benchDrawdown log={log} setLog={setLog}
+      <ChartBlock key={`${result.strategy.key}|${result.period.id}`} amount={result.amount} series={result.series} p={p} bench={BENCH} seriesLabel="Strategy" events={[]} hint={false} benchDrawdown log={log} setLog={setLog}
         chartLabel={`Growth of the strategy against ${BENCH}`} />
       <StatsGrid p={p} b={b} bench={BENCH} minYears={0.95} />
       {strategy.params.length > 0 && (

@@ -41,7 +41,10 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
   if (res.type === "opaqueredirect" || res.status === 401) throw new OptionsError("signin");
   if (!res.ok) throw new OptionsError("offline");
-  try { return (await res.json()) as T; } catch { throw new OptionsError("offline"); }
+  try { return (await res.json()) as T; } catch (e) {
+    if (signal?.aborted || (e as Error).name === "AbortError") throw e; // cancelled while the body was still arriving: not a failure
+    throw new OptionsError("offline");
+  }
 }
 
 export const getOptionsMeta = (signal?: AbortSignal) => getJson<OptionsMeta>("/api/options/meta", signal);

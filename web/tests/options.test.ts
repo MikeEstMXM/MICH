@@ -57,6 +57,13 @@ describe("api client", () => {
     answer({ status: 0, type: "opaqueredirect" });
     await expect(getOptionsMeta()).rejects.toMatchObject({ kind: "signin" });
   });
+  it("keeps a request cancelled while its body is arriving an abort, not a failure", async () => {
+    const ctl = new AbortController();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, type: "basic", json: async () => { ctl.abort(); throw new DOMException("aborted", "AbortError"); } })));
+    const err = await getOptionsResult({ s: "A", p: "2020" }, ctl.signal).catch((e) => e);
+    expect(err).not.toBeInstanceOf(OptionsError);
+    expect((err as Error).name).toBe("AbortError");
+  });
   it("reads anything else as offline", async () => {
     answer({ status: 503 });
     await expect(getOptionsMeta()).rejects.toBeInstanceOf(OptionsError);

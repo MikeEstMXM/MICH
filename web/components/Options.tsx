@@ -72,15 +72,19 @@ export function Options() {
     setResFail(null);
     const hit = cache.current.get(key);
     if (hit) { setShown({ key, data: hit }); setSlow(false); return; }
-    if (!hasResult(meta, sel.s, sel.p)) return;
+    if (!hasResult(meta, sel.s, sel.p)) { setShown(null); return; }
     const ctl = new AbortController();
     const timer = setTimeout(() => setSlow(true), SLOW_MS);
     getOptionsResult(sel, ctl.signal).then((data) => {
+      if (ctl.signal.aborted) return;
       cache.current.set(key, data);
       setShown({ key, data }); setSlow(false);
     }).catch((e) => {
-      if ((e as Error).name === "AbortError") return;
-      setResFail(e instanceof OptionsError ? e.kind : "offline"); setSlow(false);
+      if (ctl.signal.aborted || (e as Error).name === "AbortError") return;
+      const kind = e instanceof OptionsError ? e.kind : "offline";
+      if (kind === "signin") setFail("signin"); // the session lapsed mid-visit: the page is just the panel, as on a cold load
+      else setResFail(kind);
+      setSlow(false);
     }).finally(() => clearTimeout(timer));
     return () => { ctl.abort(); clearTimeout(timer); setSlow(false); };
   }, [meta, sel, retry]);
@@ -92,41 +96,50 @@ export function Options() {
     try { localStorage.setItem(SAVED, JSON.stringify(sel)); } catch { /* private mode */ }
   }, [sel, sheet]);
 
-  // ---- the sheet (phone only): Esc and the back gesture close it, focus stays inside and returns to the title ----------
+  // ---- the sheet (phone only): it is a history entry, so the back gesture closes it; Esc too; focus stays inside and returns to the title ----
   useEffect(() => {
     const mq = matchMedia("(min-width: 960px)");
     const on = () => setWide(mq.matches);
     on(); mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
+  useEffect(() => {
+    if (history.state?.sheet) history.replaceState({ ...history.state, sheet: false }, ""); // a reload keeps the entry's state
+    const onPop = () => setSheet(!!history.state?.sheet);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const open = sheet && !wide;
+  const wasOpen = useRef(false);
   useEffect(() => {
     document.body.dataset.view = "results";
     document.body.classList.toggle("search-open", open);
+    if (open) {
+      const root = sheetRoot.current;
+      (root?.querySelector<HTMLElement>("[aria-current=true]") ?? root?.querySelector<HTMLElement>(".strat-row"))?.focus();
+    } else if (wasOpen.current) titleBtn.current?.focus();
+    wasOpen.current = open;
     return () => { document.body.classList.remove("search-open"); };
   }, [open]);
+  const openSheet = () => { history.pushState({ sheet: true }, "", location.href); setSheet(true); };
+  const closeSheet = useCallback(() => { if (history.state?.sheet) history.back(); else setSheet(false); }, []);
+  useEffect(() => { if (wide && sheet) closeSheet(); }, [wide, sheet, closeSheet]); // resized past the phone layout with the sheet open
   useEffect(() => {
     if (!open) return;
-    const root = sheetRoot.current;
-    (root?.querySelector<HTMLElement>("[aria-current=true]") ?? root?.querySelector<HTMLElement>(".strat-row"))?.focus();
-    const onPop = () => { setSheet(false); titleBtn.current?.focus(); };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, [open]);
-  const openSheet = () => { history.pushState({ sheet: true }, "", location.href); setSheet(true); };
-  const closeSheet = () => { if (history.state?.sheet) history.back(); else setSheet(false); };
-  const onSheetKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") { e.preventDefault(); closeSheet(); }
-    else if (e.key === "Tab") {
-      const f = sheetRoot.current?.querySelectorAll<HTMLElement>("button:not([disabled])");
-      if (!f?.length) return;
-      const first = f[0], last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
-  };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); closeSheet(); return; }
+      if (e.key !== "Tab") return;
+      const root = sheetRoot.current;
+      const f = root?.querySelectorAll<HTMLElement>("button:not([disabled])");
+      if (!root || !f?.length) return;
+      const first = f[0], last = f[f.length - 1], at = document.activeElement;
+      if (!root.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === last)) { e.preventDefault(); (e.shiftKey && root.contains(at) ? last : first).focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, closeSheet]);
 
-  const pickS = (s: string) => { if (meta && sel) setSel(pickStrategy(meta, sel, s)); if (sheet) closeSheet(); };
+  const pickS = (s: string) => { if (meta && sel) setSel(pickStrategy(meta, sel, s)); if (open) closeSheet(); };
   const pickP = (p: string) => { if (sel) setSel({ s: sel.s, p }); };
 
   const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
@@ -158,7 +171,7 @@ export function Options() {
         <section className="view results" aria-label="Results" aria-live="polite">
           {failure && <Panel kind={failure} onRetry={() => void boot()} />}
           {!failure && !meta && <div className="loading-line" style={{ marginTop: "var(--space-8)" }}><span className="loading-disc" aria-hidden="true" />Loading&hellip;</div>}
-          {meta && sel && strategy && (
+          {!failure && meta && sel && strategy && (
             <>
               <div className="opt-head">
                 {wide ? (
@@ -179,7 +192,7 @@ export function Options() {
         <SignOff />
       </div>
       {open && meta && sel && (
-        <div className="sheet" ref={sheetRoot} role="dialog" aria-modal="true" aria-label="Choose a strategy" onKeyDown={onSheetKey}>
+        <div className="sheet" ref={sheetRoot} role="dialog" aria-modal="true" aria-label="Choose a strategy" tabIndex={-1}>
           <div className="sheet-head"><h2>Strategy</h2><button className="icon-btn" aria-label="Close" onClick={closeSheet}><Icon name="xmark" /></button></div>
           <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={shortPeriod(sel.p)} onPick={pickS} /></div>
         </div>

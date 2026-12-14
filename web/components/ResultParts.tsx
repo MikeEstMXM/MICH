@@ -36,7 +36,7 @@ export function ChartBlock({ amount, series, p, bench, seriesLabel, events, hint
 }) {
   const [cursor, setCursor] = useState<number | null>(null);
   const n = series.dates.length;
-  const k = cursor ?? n - 1;
+  const k = Math.min(cursor ?? n - 1, n - 1); // a cursor left over from a longer series must not point past the end
   const live = cursor != null;
   const chart = useMemo(() => ({
     dates: series.dates, portfolio: series.portfolio, benchmark: series.benchmark, drawdown: series.drawdown,

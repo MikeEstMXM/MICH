@@ -4,7 +4,7 @@ decide  10:00 ET   the run that trades. 30 minutes after the open the opening au
                    two-sided and tight; it leaves 5.5 hours to retry before Alpaca's 15:30 ET expiry-day cut-off.
 eod     close + 20 min   marks NAV (SPY and options have both closed; SPY options trade to 16:15), books the day's
                    activities, reconciles. On early-close days close is 13:00.
-A failed decide run (error, no data) is retried every 15 minutes, 3 attempts, none after 15:00 ET. Holidays and weekends have
+A decide run that did not trade (error, no data, blocked by a mismatch that may clear, refused by a coverage check) is retried every 15 minutes, 3 attempts, none after 15:00 ET. Holidays and weekends have
 no calendar row, so nothing is scheduled. A day with no live book costs one account check and nothing else.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from .alpaca import AlpacaClient
 from .config import Settings
 
 ET = ZoneInfo("America/New_York")
-RETRY_STATUSES = {"error", "no_data", "open_orders", "aborted", "market_closed"}
+RETRY_STATUSES = {"error", "no_data", "open_orders", "aborted", "market_closed", "blocked", "refused"}
 
 
 def _t(hhmm: str) -> time:

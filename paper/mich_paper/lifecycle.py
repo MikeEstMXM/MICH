@@ -58,8 +58,9 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
     counts: dict[str, int] = {}
     own_orders = {r["alpaca_id"]: r["id"] for r in store.q("SELECT id, alpaca_id FROM orders WHERE alpaca_id IS NOT NULL")}
     for a in sorted(activities, key=lambda x: (_dt(_ts(x)), x["id"])):
-        if store.one("SELECT 1 FROM activities WHERE id=?", a["id"]):
-            continue
+        seen = store.one("SELECT handled FROM activities WHERE id=?", a["id"])
+        if seen and seen["handled"] != "error":
+            continue   # (a row that could not be booked is tried again at every sync until it falls out of the overlap window)
         typ = a.get("activity_type", "?")
         ts = _ts(a)
         store.x("SAVEPOINT act")
@@ -72,8 +73,11 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
             how = "error"
             event("critical", "activity_unreadable", f"could not book account activity {typ} {a.get('id')}: {type(e).__name__}: {e}. "
                   "The books will not match Alpaca until this is looked at.", activity=a)
-        store.x("INSERT INTO activities(id,type,day,ts,payload,handled) VALUES(?,?,?,?,?,?)",
-                a["id"], typ, a.get("date") or ts[:10], ts, json.dumps(a, sort_keys=True), how)
+        if seen:
+            store.x("UPDATE activities SET handled=? WHERE id=?", how, a["id"])
+        else:
+            store.x("INSERT INTO activities(id,type,day,ts,payload,handled) VALUES(?,?,?,?,?,?)",
+                    a["id"], typ, a.get("date") or ts[:10], ts, json.dumps(a, sort_keys=True), how)
         counts[how] = counts.get(how, 0) + 1
     return counts
 

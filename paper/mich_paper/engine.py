@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import time
 from collections.abc import Callable
@@ -25,7 +26,7 @@ from .strategies import (CATALOG, BookView, Plan, citronix_commit, label_of, min
                          plan_book)
 
 ET = ZoneInfo("America/New_York")
-TERMINAL = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended", "unsent", "skipped"}
+TERMINAL = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "suspended", "unsent", "skipped"}
 
 
 class Refused(Exception):
@@ -163,15 +164,16 @@ class Trader:
 
     def sync_orders(self) -> None:
         """Pick up fills of our own orders that arrived after the run (partial fills, slow fills) and settle unsent ones."""
+        recent = (self.now() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for o in self.store.q("SELECT * FROM orders WHERE status NOT IN ('filled','canceled','expired','rejected','skipped','unsent') "
-                              "OR booked_qty != filled_qty ORDER BY id"):
+                              "OR booked_qty != filled_qty OR (status='unsent' AND created_at > ?) ORDER BY id", recent):   # an 'unsent' one may still turn up
             try:
                 if not o["alpaca_id"]:
                     try:
                         alp = self.client.get_order_by_cid(o["cid"])
                     except NotFound:
                         age = (self.now() - datetime.fromisoformat(o["created_at"].replace("Z", "+00:00"))).total_seconds()
-                        if age > 120:   # a younger one may only be slow to show up at Alpaca: ask again later, never resend
+                        if age > 120 and o["status"] != "unsent":   # a younger one may only be slow to show up at Alpaca: ask again later, never resend
                             self.store.x("UPDATE orders SET status='unsent', updated_at=? WHERE id=?", now_iso(), o["id"])
                         continue
                     self.store.x("UPDATE orders SET alpaca_id=? WHERE id=?", alp["id"], o["id"])
@@ -296,6 +298,10 @@ class Trader:
                 if alp is not None:
                     self._apply_order_state(order_id, alp)
                     return
+                # Not visible (yet): the request may still be in flight and arrive later. It stays 'planned' (counts as an open
+                # order, so no run plans on top of it); sync_orders asks again by cid and only gives up after two minutes.
+                self.event("warning", "order_unknown", f"{payload['client_order_id']}: no answer to the submit and not visible by id; sync will settle it")
+                return
             self.store.x("UPDATE orders SET status='rejected', error=?, updated_at=? WHERE id=?", str(e)[:300], now_iso(), order_id)
             self.event("warning", "order_rejected", f"{payload['symbol']} {payload['side']} {payload['qty']}: {e}", cid=payload["client_order_id"])
             return
@@ -365,15 +371,20 @@ class Trader:
         return quote_of(self.client.get_stock_snapshot(UNDERLYING))
 
     def _caps(self, phase: str, pieces: list[OrderPiece], run_summary: dict) -> list[OrderPiece]:
-        """Re-check, with what is actually booked and held right now, that a phase cannot break the coverage or cash rules."""
+        """Re-check, with what is actually booked and held right now, that a phase cannot break the coverage or cash rules.
+        The limits are cumulative per book across the pieces of one phase (two short calls share the same shares), and a piece
+        whose cut flips its direction is dropped, never sent the other way round."""
         s = self.store
         out: list[OrderPiece] = []
         alp = self._positions_now()
+        used_calls: dict[int, int] = {}      # short calls this phase already counts against a book's shares
+        used_long: dict[int, int] = {}       # short puts already covered by a book's long puts
+        used_cash: dict[int, float] = {}     # cash already earmarked for a book's cash-secured puts
+        acct_calls_used = 0
         for pc in pieces:
             req = dict(pc.requests)
-            qty = sum(req.values())
-            if phase == "B" and pc.symbol == UNDERLYING and qty < 0:
-                for book, r in list(req.items()):   # a book never sells shares its own short calls still need
+            if phase == "B" and pc.symbol == UNDERLYING:
+                for book, r in list(req.items()):   # a book never sells shares its own short calls still need, whatever the net does
                     if r < 0:
                         pos = s.positions(book)
                         own = max(0, pos.get(UNDERLYING, 0) - 100 * short_call_contracts(pos))
@@ -382,38 +393,54 @@ class Trader:
                             run_summary["notes"].append(f"book {book}: share sale cut to {own} (its short calls need the rest)")
                 req = {b: q for b, q in req.items() if q}
                 qty = sum(req.values())
-                if qty >= 0:
-                    continue
-                free = max(0, alp.get(UNDERLYING, 0) - 100 * short_call_contracts(alp))
-                if -qty > free:
-                    req = split_fill(req, -free) if free else {}
-                    run_summary["notes"].append(f"share sale cut from {-qty} to {free}: short calls still need the shares")
+                if qty < 0:
+                    free = max(0, alp.get(UNDERLYING, 0) - 100 * short_call_contracts(alp))
+                    if -qty > free:
+                        req = split_fill(req, -free) if free else {}
+                        run_summary["notes"].append(f"share sale cut from {-qty} to {free}: short calls still need the shares")
             elif phase == "C2" and parse_occ(pc.symbol):
                 p = parse_occ(pc.symbol)
                 capped: dict[int, int] = {}
                 for book, r in req.items():
+                    if r >= 0:
+                        capped[book] = r
+                        continue
                     pos = s.positions(book)
                     if p["type"] == "call":
-                        cap = max(0, pos.get(UNDERLYING, 0) // 100 - short_call_contracts(pos))
+                        cap = max(0, pos.get(UNDERLYING, 0) // 100 - short_call_contracts(pos) - used_calls.get(book, 0))
+                        take = min(-r, cap)
+                        used_calls[book] = used_calls.get(book, 0) + take
                     else:  # short put: covered by a long put at the same or a higher strike, or by its own cash
                         longs = sum(q for sym, q in pos.items() if (pp := parse_occ(sym)) and pp["type"] == "put" and q > 0
                                     and pp["strike"] >= p["strike"])
                         shorts = sum(-q for sym, q in pos.items() if (pp := parse_occ(sym)) and pp["type"] == "put" and q < 0
                                      and pp["strike"] <= p["strike"])
-                        cash = s.book(book)["cash"]
-                        cap = max(0, longs - shorts) + max(0, int((cash - self.cfg.cash_reserve) // (100 * p["strike"])))
-                    capped[book] = max(r, -cap) if r < 0 else r
+                        by_long = min(-r, max(0, longs - shorts - used_long.get(book, 0)))
+                        cash_left = s.book(book)["cash"] - self.cfg.cash_reserve - used_cash.get(book, 0.0)
+                        by_cash = min(-r - by_long, max(0, int(cash_left // (100 * p["strike"]))))
+                        take = by_long + by_cash
+                        used_long[book] = used_long.get(book, 0) + by_long
+                        used_cash[book] = used_cash.get(book, 0.0) + by_cash * 100 * p["strike"]
+                    capped[book] = -take
                 req = {b: q for b, q in capped.items() if q}
                 if p["type"] == "call":
-                    acct_free = max(0, alp.get(UNDERLYING, 0) // 100 - short_call_contracts(alp))
-                    tot = -sum(req.values())
+                    acct_free = max(0, alp.get(UNDERLYING, 0) // 100 - short_call_contracts(alp) - acct_calls_used)
+                    tot = -sum(q for q in req.values() if q < 0)
                     if tot > acct_free:
-                        req = split_fill(req, -acct_free) if acct_free else {}
-                if sum(req.values()) != sum(pc.requests.values()):
-                    run_summary["notes"].append(f"{pc.symbol}: short open cut from {-sum(pc.requests.values())} to {-sum(req.values())} (coverage)")
-            if sum(req.values()) == 0:
+                        shorts_only = {b: q for b, q in req.items() if q < 0}
+                        kept = split_fill(shorts_only, -acct_free) if acct_free else {}
+                        req = {**{b: q for b, q in req.items() if q > 0}, **kept}
+                    acct_calls_used += -sum(q for q in req.values() if q < 0)
+            net_qty = sum(req.values())
+            if net_qty == 0:
                 continue
-            out.append(OrderPiece(pc.symbol, pc.side, abs(sum(req.values())), pc.intent, req, pc.phase))
+            if (net_qty > 0) != (pc.side == "buy"):
+                # the cut changed what is left of the net: the other direction is a different order, not this one; next run re-plans it
+                run_summary["notes"].append(f"{pc.symbol}: after the coverage cut the net points the other way; not sent")
+                continue
+            if net_qty != sum(pc.requests.values()):
+                run_summary["notes"].append(f"{pc.symbol}: order cut from {abs(sum(pc.requests.values()))} to {abs(net_qty)} (coverage)")
+            out.append(OrderPiece(pc.symbol, pc.side, abs(net_qty), pc.intent, req, pc.phase))
         return out
 
     def _run_phase(self, run_id: int, day: str, phase: str, pieces: list[OrderPiece], summary: dict, *, round_no: int = 1) -> None:
@@ -621,9 +648,14 @@ class Trader:
         for sym, reqs in by_symbol.items():
             if len(reqs) < 2 or sum(reqs.values()) != 0:
                 continue
+            if sym == UNDERLYING and any(q < 0 and short_call_contracts(self.store.positions(book)) for book, q in reqs.items()):
+                # a seller whose short calls are still open (a stop whose calls could not be closed yet): its shares are not
+                # handed to another book here; they go through the net order, where the per-book coverage cut applies
+                summary["notes"].append(f"{sym}: not crossed, a selling book still has short calls")
+                continue
             q = Quote(market.spot - 0.01, market.spot + 0.01, market.spot) if sym == UNDERLYING else quotes(sym)
-            if q is None or q.mid <= 0:
-                summary["notes"].append(f"{sym}: requests cancel between books but there is no price to cross them at; left for the next run")
+            if q is None or not q.two_sided or q.mid <= 0:   # a one-sided quote falls back to the last trade: no price to cross at
+                summary["notes"].append(f"{sym}: requests cancel between books but there is no two-sided price to cross them at; left for the next run")
                 for book in reqs:
                     requests[book].pop(sym, None)
                 continue
@@ -683,6 +715,8 @@ class Trader:
             raise Refused("the books do not match Alpaca (out_of_sync); Start is blocked until they do")
         if strategy not in CATALOG:
             raise Refused(f"unknown strategy {strategy!r}")
+        if amount is not None and not (isinstance(amount, (int, float)) and not isinstance(amount, bool) and math.isfinite(amount) and amount > 0):
+            raise Refused("the amount must be a positive number")
         try:
             eff = normalise_settings(strategy, settings)
         except (ValueError, OverflowError) as e:

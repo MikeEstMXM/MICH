@@ -1,0 +1,219 @@
+/* MICH composer (/options/compose): the additions on top of sim.css, options.css and paper.css. Tokens only.
+   Ported from the design mock (design/composer/mock/compose.css); the three rules after the "Result" section are the build's. */
+
+/* ---------- Page frame ----------
+   Phone: one column. The work (title, sentence, shape, blocks, Run) sits in .cmp-work so the sticky shape lets go
+   when the result starts. Desktop: .cmp-work dissolves (display: contents) and the grid puts the blocks in the
+   left column (the builder/picker column) and title + shape + result on the right. */
+.compose-page .app { display: block; }
+.cmp-work { position: relative; }
+.cmp-col { padding-inline: var(--space-4); max-width: 640px; margin-inline: auto; }
+.cmp-head { padding-top: var(--space-4); }
+.cmp-blocks { padding-top: var(--space-2); }
+.compose-page .builder.cmp-blocks { display: block; } /* sim.css hides .builder on phone in data-view="results" */
+
+/* ---------- Title, sentence, minimum ---------- */
+.cmp-head .strat-title { min-height: 0; }
+.strat-title .code .draft { color: var(--ink-muted); }
+.cmp-sentence { margin-top: var(--space-3); font-size: 17px; line-height: 26px; max-width: 46ch; text-wrap: pretty; }
+/* The words that just changed: a short accent underline that fades. The one authored motion besides the shape. */
+.cmp-sentence mark { background: none; color: inherit; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 5px;
+  text-decoration-color: var(--accent); animation: chg 1.6s var(--ease-out) .25s forwards; }
+@keyframes chg { to { text-decoration-color: transparent; } }
+.cmp-min { margin-top: var(--space-2); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+
+/* ---------- The shape: payoff at expiry ---------- */
+.cmp-shape { margin-top: var(--space-4); }
+@media (min-width: 960px) { .cmp-shape { margin-top: var(--space-6); } }
+.cmp-shape .chart-top { min-height: 0; }
+.cmp-shape .legend .item .v { min-width: 0; }
+.chart.payoff { height: 136px; cursor: default; margin-top: var(--space-1); }
+.chart.payoff .pf-up { fill: var(--sim-tint-positive); }
+.chart.payoff .pf-down { fill: var(--sim-tint-negative); }
+.chart.payoff .spot { stroke: var(--ink-muted); stroke-width: 1; stroke-dasharray: 2 3; opacity: .6; }
+.chart.payoff .l2 { stroke-width: 1.25; }
+/* Strikes sit where the line bends. Filled = bought, ring = sold. The open leg's is bigger, with its strike above. */
+.chart .kink { fill: var(--data-1); stroke: var(--surface); stroke-width: 2; cursor: ew-resize; }
+.chart .kink.sell { fill: var(--surface); stroke: var(--data-1); stroke-width: 2; }
+.chart .kink-hit { fill: transparent; cursor: ew-resize; touch-action: none; }
+.chart .kink-line { stroke: var(--data-1); stroke-width: 1; opacity: .45; }
+.chart .kink-lbl { font-family: var(--font-mono); font-size: 13px; fill: var(--ink); }
+.chart .cursor-lbl { font-family: var(--font-mono); font-size: 13px; fill: var(--ink-muted); }
+
+/* Phone: the shape stays in view under the app bar while you edit, and lets go at the end of the composer. */
+@media (max-width: 959px) {
+  .cmp-shape { position: sticky; top: var(--cmp-bar-h, 116px); z-index: 12; background: var(--surface);
+    padding-top: var(--space-2); padding-bottom: var(--space-1); border-bottom: 1px solid transparent;
+    transition: border-color var(--duration-fast) var(--ease-out); }
+  .cmp-shape.stuck { border-bottom-color: var(--border); }
+  .cmp-shape .chart { margin-inline: calc(var(--space-4) * -1); }
+}
+
+/* ---------- Blocks: Holding, Legs, Only when ---------- */
+.cmp-sec { margin-top: var(--space-8); }
+.cmp-sec:first-child { margin-top: var(--space-6); }
+.cmp-sec .sec-head { margin-bottom: var(--space-2); }
+.cmp-sec .sec-head .count { font-size: 15px; }
+.cmp-list { list-style: none; margin: 0; padding: 0; background: var(--surface-raised); border-radius: var(--radius-md); box-shadow: 0 0 0 1px var(--border); overflow: hidden; }
+.cmp-list > li + li { border-top: 1px solid var(--border); }
+
+/* A row you tap to edit: what | where (the little price line) | value */
+.cmp-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 72px 56px; align-items: center; gap: 2px var(--space-3);
+  min-height: var(--sim-row-h); padding: var(--space-2) var(--space-4); text-align: left; transition: background var(--duration-fast) var(--ease-out); }
+.cmp-row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.cmp-row[aria-expanded="true"] { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.cmp-row[aria-expanded="true"] .nm { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 5px; }
+.cmp-row .who { min-width: 0; display: grid; gap: 2px; }
+.cmp-row .nm { font-size: 16px; line-height: 22px; }
+.cmp-row .sub { font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.cmp-row .val { font-family: var(--font-mono); font-size: 17px; line-height: 22px; text-align: right; white-space: nowrap; }
+.cmp-row.wide { grid-template-columns: minmax(0, 1fr) auto; }
+.cmp-row.quiet .nm { color: var(--ink-muted); }
+.cmp-row.quiet .i { color: var(--ink-muted); }
+.cmp-row.add { grid-template-columns: minmax(0, 1fr) auto; color: var(--accent); }
+.cmp-row.add .nm { color: inherit; }
+.cmp-row.add:hover { color: var(--ink); }
+/* The quiet fact under a leg: what the engine would refuse, said as a fact. Negative when it stops Run, muted when it doesn't. */
+.cmp-row .fact-line { grid-column: 1 / -1; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.cmp-row .fact-line.off { color: var(--negative); }
+
+/* The little price line in a row: spot is the tick in the middle, the strike is the dot (filled bought, ring sold). */
+.ptrack { position: relative; height: 22px; }
+.ptrack::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--border); }
+.ptrack .spot { position: absolute; left: 50%; top: 4px; bottom: 4px; border-left: 1px solid var(--ink-muted); opacity: .7; }
+.ptrack .dot { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: var(--radius-full); background: var(--data-1); transition: left var(--duration) var(--ease-out); }
+.ptrack .dot.sell { background: var(--surface-raised); box-shadow: inset 0 0 0 2px var(--data-1); }
+.ptrack .ghost { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: var(--radius-full); background: var(--ink-muted); opacity: .35; }
+/* Holding: the same track as a fill, 0–100% */
+.ptrack.fill .bar { position: absolute; left: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--data-1); transition: width var(--duration) var(--ease-out); }
+.ptrack.fill .spot { display: none; }
+
+/* ---------- The inline editor under a row ---------- */
+.cmp-edit { display: grid; gap: var(--space-4); padding: var(--space-3) var(--space-4) var(--space-3); border-top: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 2%, var(--surface-raised)); }
+.cmp-edit .pair { gap: var(--space-2); }
+.cmp-edit .field { gap: var(--space-1); }
+.cmp-edit .label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 32px; }
+.cmp-edit .label-row .seg.small button { min-height: 28px; padding: 0 var(--space-2); font-size: 14px; }
+.cmp-edit .seg.sans button { font-size: 15px; }
+.cmp-edit .seg button { white-space: nowrap; }
+@media (max-width: 359px) { .cmp-edit .seg.sans button { font-size: 13px; padding: 0 2px; } }
+.cmp-edit-foot { display: flex; justify-content: space-between; align-items: center; margin: calc(var(--space-2) * -1) calc(var(--space-2) * -1) calc(var(--space-1) * -1); }
+.cmp-edit-foot .text-btn.remove { color: var(--ink-muted); }
+.cmp-edit-foot .text-btn.remove:hover { color: var(--negative); }
+
+/* Strike: a price line you drag. Spot in the middle, ±30%; the other legs' strikes as faint dots. */
+.pline { position: relative; height: 64px; margin: 0 6px; touch-action: none; cursor: ew-resize; user-select: none; -webkit-user-select: none; }
+.pline .rail { position: absolute; left: 0; right: 0; top: 30px; border-top: 1px solid var(--ink-muted); opacity: .5; }
+.pline .tick { position: absolute; top: 26px; height: 9px; border-left: 1px solid var(--ink-muted); opacity: .45; }
+.pline .tick.major { top: 22px; height: 17px; }
+.pline .tick.spot { top: 16px; height: 29px; opacity: .9; border-left-color: var(--ink); }
+.pline .tl { position: absolute; top: 44px; transform: translateX(-50%); font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); white-space: nowrap; }
+.pline .tl.spot { color: var(--ink); }
+.pline .ghost { position: absolute; top: 30px; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: var(--radius-full); background: var(--ink-muted); opacity: .4; }
+.pline .handle { position: absolute; top: 30px; width: 44px; height: 44px; margin: -22px 0 0 -22px; display: grid; place-items: center; border-radius: var(--radius-full); cursor: grab; }
+.pline .handle::after { content: ""; width: 20px; height: 20px; border-radius: var(--radius-full); background: var(--data-1); box-shadow: 0 0 0 3px var(--surface-raised), 0 1px 3px color-mix(in srgb, var(--ink) 25%, transparent); transition: transform var(--duration-fast) var(--ease-out); }
+.pline .handle.sell::after { background: var(--surface-raised); box-shadow: inset 0 0 0 3px var(--data-1), 0 0 0 3px var(--surface-raised); }
+.pline .handle:active::after, .pline.dragging .handle::after { transform: scale(1.15); }
+.pline .handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -6px; }
+.pline .hl { position: absolute; top: 0; transform: translateX(-50%); font-family: var(--font-mono); font-size: 13px; line-height: 16px; color: var(--ink); white-space: nowrap; pointer-events: none; }
+
+/* Stepper: − value + in one input frame. The value is typeable. */
+.stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; height: var(--sim-control-h); padding: 0;
+  background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.stepper:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.stepper button { height: 100%; display: grid; place-items: center; color: var(--ink); border-radius: var(--radius-sm); }
+.stepper button:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.stepper button[disabled] { color: var(--ink-muted); opacity: .4; cursor: not-allowed; }
+.stepper button[disabled]:hover { background: none; }
+.stepper .v { display: flex; align-items: baseline; justify-content: center; gap: var(--space-1); font-family: var(--font-mono); font-size: 17px; }
+.stepper .v input { all: unset; width: 5ch; text-align: right; font-family: var(--font-mono); font-size: 17px; }
+.stepper .v .u { font-family: var(--font-sans); font-size: 15px; color: var(--ink-muted); }
+.stepper .v .u.pc { margin-left: calc(var(--space-1) * -1); } /* "1.5% a year": the % sits on the number */
+
+/* ---------- Period + Run ---------- */
+.cmp-period { margin-top: var(--space-8); }
+.cmp-period .period-seg { margin-top: 0; }
+.cmp-period .text-btn { margin-left: calc(var(--space-2) * -1); color: var(--ink-muted); font-size: 15px; }
+.cmp-period .text-btn:hover { color: var(--ink); }
+.cmp-period .custom-dates { margin-top: var(--space-2); }
+.cmp-period .custom-dates .input input { font-size: 16px; }
+.compose-page .actionbar.cmp-actions { position: static; margin: var(--space-6) 0 0; padding: 0; border-top: 0; background: none; }
+.cmp-actions .row { display: flex; gap: var(--space-2); }
+.cmp-actions .row .btn-primary { flex: 1 1 auto; }
+.cmp-actions .row .btn-secondary { min-height: 52px; min-width: 96px; }
+.cmp-actions .start-why { margin-top: 0; }
+.btn .el { font-family: var(--font-mono); font-size: 16px; opacity: .8; }
+.btn-primary .sep-dot { background: currentColor; opacity: .7; } /* the accent dot would vanish on the Dusk amber fill */
+.cmp-actions .start-panel .input input { font-size: 17px; }
+.cmp-more { display: flex; justify-content: space-between; margin: var(--space-4) calc(var(--space-2) * -1) 0; }
+.cmp-more .text-btn { color: var(--ink-muted); font-size: 15px; }
+.cmp-more .text-btn:hover { color: var(--ink); }
+.cmp-blocks .confirm-panel { margin-top: var(--space-3); }
+
+/* ---------- Start from: the templates, each with its shape ---------- */
+.tmpl { margin-top: var(--space-6); }
+.tmpl .strat-cols { grid-template-columns: minmax(0, 1fr) 96px; padding-inline: 0; }
+.tmpl .strat-row { grid-template-columns: minmax(0, 1fr) 96px; padding-inline: 0; }
+.tmpl .strat-row .code { white-space: normal; }
+.tmpl .thumb { width: 96px; height: 40px; display: block; }
+.tmpl .thumb .z { stroke: var(--border); stroke-width: 1; }
+.tmpl .thumb .s { stroke: var(--data-2); stroke-width: 1; fill: none; }
+.tmpl .thumb .l { stroke: var(--data-1); stroke-width: 2; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.tmpl .back { margin-top: var(--space-3); margin-left: calc(var(--space-2) * -1); color: var(--ink-muted); }
+.tmpl .back:hover { color: var(--ink); }
+
+/* ---------- Result ---------- */
+.cmp-result { margin-top: var(--space-12); padding-top: var(--space-8); border-top: 1px solid var(--border); scroll-margin-top: 124px; transition: opacity var(--duration) var(--ease-out); }
+.cmp-result.stale > :not(.run-fact) { opacity: .5; }
+.run-fact { display: flex; align-items: center; gap: var(--space-1); margin: calc(var(--space-3) * -1) 0 var(--space-4); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.run-fact .text-btn { min-height: 32px; padding: 0 var(--space-1); font-family: var(--font-sans); }
+.overlay-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-6); }
+.overlay-row .label { flex: none; }
+.input.select { position: relative; padding: 0; min-width: 0; flex: 0 1 240px; }
+.input.select select { all: unset; width: 100%; height: 100%; line-height: calc(var(--sim-control-h) - 2px); padding: 0 40px 0 var(--space-3); font-size: 16px; color: var(--ink); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
+.input.select .i { position: absolute; right: var(--space-3); top: 50%; margin-top: -10px; color: var(--ink-muted); pointer-events: none; }
+/* The overlaid strategy: a third series, dashed. The system has two data colours, so the third borrows a state colour that
+   neither the strategy line nor SPY uses in that theme: burnt amber in Day (data-1 is navy), sky in Dusk (data-1 is amber).
+   Candidate for a --data-3 token once a second app needs a third series. */
+.compose-page { --cmp-overlay: var(--caution); }
+[data-theme="dark"] .compose-page { --cmp-overlay: var(--positive); }
+.chart .l3 { fill: none; stroke: var(--cmp-overlay); stroke-width: 1.5; stroke-dasharray: 5 3; stroke-linejoin: round; }
+.chart .dd-cmp { fill: none; stroke: var(--cmp-overlay); stroke-width: 1.25; stroke-dasharray: 4 3; }
+.swatch.c { width: 16px; border-top: 2px dashed var(--cmp-overlay); }
+.stat .c + .c { margin-top: -2px; }
+.headline .delta .vs + .vs { margin-left: 0; }
+.cmp-result .stats .c.o { color: var(--ink); opacity: .78; }
+.cmp-result .chart-block { margin-top: var(--space-4); }
+
+/* Running: the skeleton from /options under a plain line. */
+.cmp-result .loading-line { margin-bottom: var(--space-6); }
+
+/* ---------- Desktop ---------- */
+@media (min-width: 960px) {
+  .compose-page .app { display: grid; grid-template-columns: var(--sim-builder-w) minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; min-height: calc(100dvh - var(--sim-topbar-h)); }
+  .cmp-work { display: contents; }
+  .compose-page .builder.cmp-blocks { grid-column: 1; grid-row: 1 / span 4; padding-top: var(--space-2); display: flex; flex-direction: column; }
+  .cmp-blocks .cmp-blocks-in { flex: 1 0 auto; padding-bottom: var(--space-6); }
+  .cmp-col { grid-column: 2; max-width: 1120px; margin-inline: 0; padding-inline: var(--space-12); }
+  .cmp-head { grid-row: 1; padding-top: var(--space-8); }
+  .cmp-shape { grid-row: 2; }
+  .cmp-result-wrap { grid-row: 3; }
+  .compose-page .app > .signoff { grid-row: 4; }
+  .chart.payoff { height: 300px; margin-top: var(--space-2); }
+  .cmp-sentence { font-size: 18px; line-height: 28px; max-width: 62ch; }
+  .cmp-head .strat-title .nm { font-size: 40px; line-height: 46px; }
+  .compose-page .actionbar.cmp-actions { position: sticky; bottom: 0; margin: var(--space-8) calc(var(--space-6) * -1) 0; padding: var(--space-4) var(--space-6) var(--space-6);
+    background: color-mix(in srgb, var(--surface-raised) 45%, var(--surface)); border-top: 1px solid var(--border); }
+  .cmp-result { margin-top: var(--space-12); }
+  .cmp-blocks .tmpl .strat-cols, .cmp-blocks .tmpl .strat-list { margin-inline: calc(var(--space-6) * -1); }
+  .cmp-blocks .tmpl .strat-cols, .cmp-blocks .tmpl .strat-row { padding-inline: var(--space-6); }
+  .cmp-blocks .tmpl .strat-row[data-preview="true"] { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+  .overlay-row { justify-content: flex-start; }
+}
+@media (min-width: 1360px) { .cmp-col { padding-left: var(--space-16); } }
+
+/* ---------- Start from: phone shows only the list (the thumbs do the previewing); desktop previews on the right ---------- */
+@media (max-width: 959px) { .desk-only { display: none; } body.start-view .cmp-shape { display: none; } }
+/* Settings of a saved strategy on /options: Edit sits on the right of the heading, then its sentence. */
+.settings-sec.mine .cmp-sentence { margin-top: var(--space-2); }
+.settings-sec.mine .facts { margin-top: var(--space-4); }

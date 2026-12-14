@@ -113,10 +113,16 @@ class _Gov:
 class _Strat:
     description = "A strategy"
 
-    def __init__(self, target_dte: int = 35, risk_budget_pct: float = 0.005, use_delta_selection: bool = False, governor=None, cost_model=None,
+    def __init__(self, target_dte: int = 35, risk_budget_pct: float = 0.005, use_delta_selection: bool = False, target_put_delta: float = 0.15, target_call_delta: float = 0.25, governor=None, cost_model=None,
                  underlying_symbol: str = "SPY", name: str = "n"):
         self.target_dte, self.risk_budget_pct, self.use_delta_selection = target_dte, risk_budget_pct, use_delta_selection
+        self.target_put_delta, self.target_call_delta = target_put_delta, target_call_delta
         self.governor = governor or _Gov()
+
+
+def test_delta_settings_are_shown_only_when_strikes_are_chosen_by_delta():
+    by = {p["key"]: p["value"] for p in ro.describe_strategy("K", "Label", _Strat(use_delta_selection=True))["params"]}
+    assert by["use_delta_selection"] == "yes" and by["target_put_delta"] == "0.15" and by["target_call_delta"] == "0.25"
 
 
 def test_params_are_display_text_and_skip_objects():
@@ -124,7 +130,7 @@ def test_params_are_display_text_and_skip_objects():
     by = {p["key"]: p for p in d["params"]}
     assert by["target_dte"]["value"] == "35 days" and by["target_dte"]["label"] == "Target expiry"
     assert by["risk_budget_pct"]["value"] == "0.5% of NAV"
-    assert by["use_delta_selection"]["value"] == "no"
+    assert not ro.DELTA_ONLY & set(by)  # strikes by delta are off: the flag and its two deltas are not settings of this run
     assert by["candidate_states"]["value"] == "2, 3, 4" and by["candidate_states"]["group"] == "Regime governor"
     assert by["lookback"]["value"] == "819 sessions" and by["entropy_threshold"]["value"] == "1.5"
     assert not {"governor", "cost_model", "underlying_symbol", "name"} & set(by)

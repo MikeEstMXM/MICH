@@ -199,9 +199,15 @@ def _scalar_params(obj) -> list[dict]:
     return out
 
 
+# Only read when strikes are chosen by delta; with the flag off the strategy uses fixed strikes and these would be settings that do nothing.
+DELTA_ONLY = {"use_delta_selection", "target_put_delta", "target_call_delta"}
+
+
 def describe_strategy(key: str, label: str, strat) -> dict:
     """Manifest entry for one strategy instance built with default parameters."""
     params = _scalar_params(strat)
+    if getattr(strat, "use_delta_selection", None) is False:
+        params = [p for p in params if p["key"] not in DELTA_ONLY]
     gov = getattr(strat, "governor", None)
     if gov is not None:  # the Citron strategies carry their settings in the regime governor
         params += [{**p, "group": "Regime governor"} for p in _scalar_params(gov)]

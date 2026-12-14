@@ -88,6 +88,7 @@ class Settings:
     # order handling
     phase_timeout_s: float = float(os.environ.get("MICH_PAPER_PHASE_TIMEOUT_S", "60"))
     poll_s: float = 1.0
+    entry_reserve_pct: float = 0.02   # of a new book's cash kept as a cushion for the net cost of later rolls
     cash_reserve: float = 25.0  # a book never plans to go below this (fees, rounding)
     stock_limit_cap: float = 0.0010  # a share order's limit is at most 0.10% through the touch
     option_aggressiveness: float = 0.5  # 0 = mid, 1 = the touch; limit never goes past the touch

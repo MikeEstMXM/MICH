@@ -53,8 +53,16 @@ CREATE INDEX IF NOT EXISTS orders_run ON orders(run_id);
 """
 
 
+_clock = lambda: datetime.now(timezone.utc)  # noqa: E731 - replaced by the Trader's own clock (tests drive it)
+
+
+def set_clock(fn) -> None:
+    global _clock
+    _clock = fn
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def mult(symbol: str) -> int:

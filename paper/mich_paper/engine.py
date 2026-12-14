@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import lifecycle
+from . import db, lifecycle
 from .alpaca import AlpacaClient, AlpacaError, DuplicateClientOrderId, NotFound, is_option, parse_occ
 from .config import Settings
 from .db import Store, mult, now_iso
@@ -37,6 +37,7 @@ class Trader:
                  sleep: Callable[[float], None] = time.sleep, notifier: Callable[[dict], None] | None = None):
         self.cfg, self.store, self.client = cfg, store, client
         self._now = now or (lambda: datetime.now(timezone.utc))
+        db.set_clock(self._now)
         self._sleep = sleep
         self._notifier = notifier
         self.governors: dict = {}
@@ -142,7 +143,7 @@ class Trader:
         with s.tx():
             counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event)
             if acts:
-                s.set("activity_cursor", max(lifecycle._ts(a) for a in acts))
+                s.set("activity_cursor", max((lifecycle._ts(a) for a in acts), key=lifecycle._dt))
         return counts
 
     def sync_orders(self) -> None:
@@ -260,6 +261,17 @@ class Trader:
                 self.event("error", "cid_collision", f"client_order_id {payload['client_order_id']} already exists at Alpaca for a different order; not booked")
                 return
         except AlpacaError as e:
+            if e.status == 0 or e.status >= 500:   # outcome unknown (network, 5xx): ask Alpaca by the same id, never resend a new one
+                try:
+                    alp = self.client.get_order_by_cid(payload["client_order_id"])
+                except NotFound:
+                    alp = None
+                except AlpacaError:
+                    self.event("warning", "order_unknown", f"{payload['client_order_id']}: could not confirm; sync will settle it")
+                    return
+                if alp is not None:
+                    self._apply_order_state(order_id, alp)
+                    return
             self.store.x("UPDATE orders SET status='rejected', error=?, updated_at=? WHERE id=?", str(e)[:300], now_iso(), order_id)
             self.event("warning", "order_rejected", f"{payload['symbol']} {payload['side']} {payload['qty']}: {e}", cid=payload["client_order_id"])
             return
@@ -434,6 +446,8 @@ class Trader:
         books = [b for b in s.live_books() if only is None or b["id"] in only]
         if stops_only:
             books = [b for b in books if b["status"] == "stopping" and self.stop_blocked_reason(b["id"]) is None]
+            if not books:
+                return "blocked"
         if not books:
             return "idle"
         market = fetch_market(self.client, self.today_et(), now=self.now(), history_days=self.cfg.history_days,
@@ -455,7 +469,7 @@ class Trader:
                 view = BookView(b["strategy"], json.loads(b["settings"]), b["cash"],
                                 {sym: (r["qty"], r["avg_price"]) for sym, r in pos.items()}, json.loads(b["state"] or "{}"), b["id"])
                 try:
-                    plan = plan_book(view, market, self.today_et(), quotes, self.governors, self.cfg.cash_reserve)
+                    plan = plan_book(view, market, self.today_et(), quotes, self.governors, self.cfg.cash_reserve, self.cfg.entry_reserve_pct)
                 except Exception as e:  # noqa: BLE001
                     plan = Plan(ok=False, notes=[f"strategy failed: {type(e).__name__}: {e}"])
                     self.event("error", "strategy_failed", f"{b['strategy']} (book {b['id']}): {type(e).__name__}: {e}")
@@ -514,6 +528,9 @@ class Trader:
                 st = json.loads(b["state"] or "{}")
                 st["note"] = "; ".join(pl.notes)
                 s.set_state(b["id"], st)
+                if pl.notes and not s.one("SELECT 1 FROM events WHERE kind='book_cannot_trade' AND message LIKE ? AND ts > ?",
+                                          f"book {b['id']}:%", (self.now() - timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M:%SZ")):
+                    self.event("warning", "book_cannot_trade", f"book {b['id']}: {b['strategy']} cannot trade today: {st['note']}")
             if b["status"] == "starting":
                 s.x("UPDATE books SET status='running' WHERE id=?", b["id"])
         self.finalise_stops()
@@ -551,7 +568,7 @@ class Trader:
         out = {}
         for key in CATALOG:
             st = normalise_settings(key, None)
-            out[key] = {"label": label_of(key), **minimum_allocation(key, st, mk, mk.option_quote, self.cfg.cash_reserve, self.governors)}
+            out[key] = {"label": label_of(key), **minimum_allocation(key, st, mk, mk.option_quote, self.cfg.cash_reserve, self.governors, entry_reserve_pct=self.cfg.entry_reserve_pct)}
         self._minimums = {"_t": time.time(), "as_of": mk.fetched_at, "spot": mk.spot, "strategies": out}
         self.store.setj("minimums", {k: v for k, v in self._minimums.items() if k != "_t"})
         return self._minimums
@@ -576,7 +593,7 @@ class Trader:
             clock_note = ""
         market = fetch_market(self.client, self.today_et(), now=self.now(), history_days=self.cfg.history_days,
                               max_age_s=10 * 86400 if clock_note else self.cfg.quote_max_age_s)
-        mn = minimum_allocation(strategy, eff, market, market.option_quote, self.cfg.cash_reserve, self.governors)
+        mn = minimum_allocation(strategy, eff, market, market.option_quote, self.cfg.cash_reserve, self.governors, entry_reserve_pct=self.cfg.entry_reserve_pct)
         if mn.get("amount") is None:
             raise Refused(f"{label_of(strategy)} cannot open a leg at today's SPY price: {mn.get('reason')}")
         floor = float(mn["amount"])
@@ -585,7 +602,7 @@ class Trader:
             raise Refused(f"amount ${amt:,.0f} is below the minimum for {label_of(strategy)} with these settings: ${floor:,.0f}")
         if amt > s.unallocated + 1e-6:
             raise Refused(f"amount ${amt:,.0f} is more than the unallocated paper cash: ${s.unallocated:,.2f}")
-        probe = plan_book(BookView(strategy, eff, amt, {}), market, self.today_et(), market.option_quote, self.governors, self.cfg.cash_reserve)
+        probe = plan_book(BookView(strategy, eff, amt, {}), market, self.today_et(), market.option_quote, self.governors, self.cfg.cash_reserve, self.cfg.entry_reserve_pct)
         if not (probe.ok and probe.opened):
             raise Refused(f"at ${amt:,.0f} {label_of(strategy)} cannot open a leg today (the strategy spends everything on shares "
                           f"and leaves too little for the options); the nearest amount that works is about ${floor:,.0f}")

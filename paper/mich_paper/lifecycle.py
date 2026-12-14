@@ -15,6 +15,7 @@ wrong guess ends in an out_of_sync event, not in silently wrong books.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Callable
 
 from .alpaca import is_option, parse_occ
@@ -23,6 +24,10 @@ from .planner import UNDERLYING, split_fill
 
 LIFECYCLE_TYPES = {"OPASN", "OPEXP", "OPEXC", "OPTRD", "OPCA"}
 CASH_TYPES = {"JNLC", "JNLS", "CSD", "CSW", "ACATC", "ACATS", "FEE", "CFEE", "INT", "PTC", "MISC"}
+
+
+def _dt(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
 def _ts(a: dict) -> str:
@@ -52,7 +57,7 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
     """Handle every activity not seen before, oldest first. Returns counts by outcome."""
     counts: dict[str, int] = {}
     own_orders = {r["alpaca_id"]: r["id"] for r in store.q("SELECT id, alpaca_id FROM orders WHERE alpaca_id IS NOT NULL")}
-    for a in sorted(activities, key=lambda x: (_ts(x), x["id"])):
+    for a in sorted(activities, key=lambda x: (_dt(_ts(x)), x["id"])):
         if store.one("SELECT 1 FROM activities WHERE id=?", a["id"]):
             continue
         typ = a.get("activity_type", "?")
@@ -65,7 +70,7 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
 
 
 def _handle(store: Store, a: dict, typ: str, ts: str, init_ts: str, own_orders: dict, event) -> str:
-    if ts <= init_ts:
+    if _dt(ts) < _dt(init_ts):
         return "pre_init"
     if typ == "FILL":
         return _fill(store, a, ts, own_orders, event)

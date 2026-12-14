@@ -243,10 +243,14 @@ def _run_once(view: BookView, cash_in: float, market: Market, today: date, gover
 
 
 def plan_book(view: BookView, market: Market, today: date, quote_of: Callable[[str], Quote | None],
-              governor_cache: dict, reserve: float) -> Plan:
+              governor_cache: dict, reserve: float, entry_reserve_pct: float = 0.0) -> Plan:
     """The book's request for this run. If the plan would take the book's cash below `reserve`, the strategy is shown
-    less cash (so it buys fewer shares) until it fits; if it never fits, nothing is planned."""
-    cash_in = view.cash
+    less cash (so it buys fewer shares) until it fits; if it never fits, nothing is planned.
+
+    A book that holds nothing yet keeps `entry_reserve_pct` of its cash out of the strategy's sight: citronix strategies spend
+    everything on shares, and a collar's put costs more than its call pays, so without a cash cushion the book could open its
+    first collar but never afford the next roll."""
+    cash_in = view.cash * (1 - entry_reserve_pct) if not view.positions else view.cash
     for _ in range(8):
         plan = _run_once(view, cash_in, market, today, governor_cache)
         est = view.cash
@@ -274,7 +278,8 @@ def plan_book(view: BookView, market: Market, today: date, quote_of: Callable[[s
 
 
 def minimum_allocation(key: str, settings: dict, market: Market, quote_of: Callable[[str], Quote | None],
-                       reserve: float, governor_cache: dict | None = None, ceiling: float = 5_000_000.0) -> dict:
+                       reserve: float, governor_cache: dict | None = None, ceiling: float = 5_000_000.0,
+                       entry_reserve_pct: float = 0.0) -> dict:
     """Smallest cash at which this strategy opens at least one option leg at today's SPY price, found by running the
     strategy itself on a fresh book. Returns {amount, shares, legs} or {amount: None, reason}."""
     today = market.day
@@ -282,7 +287,7 @@ def minimum_allocation(key: str, settings: dict, market: Market, quote_of: Calla
 
     def trial(cash: float) -> Plan | None:
         try:
-            p = plan_book(BookView(key, settings, cash, {}), market, today, quote_of, cache, reserve)
+            p = plan_book(BookView(key, settings, cash, {}), market, today, quote_of, cache, reserve, entry_reserve_pct)
         except Exception as e:  # a strategy that cannot run on today's chain has no minimum
             raise RuntimeError(f"{type(e).__name__}: {e}") from e
         return p if p.ok and p.opened else None

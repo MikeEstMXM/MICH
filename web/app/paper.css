@@ -1,0 +1,117 @@
+/* MICH paper trading: the additions on top of sim.css and options.css. Tokens only.
+   Used by /options (the Start block and the tabs) and /options/paper (everything else). */
+
+/* ---------- Tabs: backtest · paper, on both pages, phone and desktop ----------
+   sim.css hides .appbar-tabs from 960px (on / both panes show at once). On the options pages the tabs are pages, so they stay. */
+.opt-tabs a { min-width: 44px; text-align: center; }
+@media (min-width: 960px) {
+  .appbar-tabs.opt-tabs { display: flex; }
+  body.opt-page { --sim-topbar-h: 116px; } /* bar 64 + tabs row 52: the sticky left column starts under both */
+}
+
+/* ---------- Start (on /options, after Settings) ---------- */
+.start-sec { margin-top: var(--space-6); }
+.start-sec .start-open[disabled] { color: var(--ink-muted); cursor: not-allowed; }
+.start-sec .start-open[disabled]:hover { border-color: var(--border); }
+/* The one-line fact under a paused Start, or in place of it. Mono, muted, no icon, no colour. */
+.start-why { margin-top: var(--space-2); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.start-fact { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--sim-row-h);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-size: 16px; line-height: 22px; color: var(--ink); }
+.start-why.link, .start-fact.link { display: inline-flex; align-items: center; gap: var(--space-1); text-decoration: none; transition: color var(--duration-fast) var(--ease-out); }
+.start-fact.link { display: flex; color: var(--ink); }
+.start-why.link:hover, .start-fact.link:hover { color: var(--accent); }
+.start-fact .i, .start-why .i { color: var(--ink-muted); }
+
+/* The amount panel: the confirm step. Same surface as the stats panel. */
+.start-panel, .confirm-panel { display: grid; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 0 0 1px var(--border); }
+.start-panel .input { height: 52px; }
+.start-panel .input input { font-size: 22px; }
+.start-panel .input .affix { font-size: 22px; }
+/* Min and Free: plain facts that also fill the amount when tapped. The one that's crossed turns negative; no message. */
+.start-bounds { display: flex; align-items: center; gap: var(--space-2); margin-top: calc(var(--space-1) * -1); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.start-bounds button { min-height: 32px; color: inherit; border-radius: var(--radius-sm); transition: color var(--duration-fast) var(--ease-out); }
+.start-bounds button:hover { color: var(--ink); }
+.start-bounds button.off { color: var(--negative); }
+.start-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.start-actions .btn-primary { flex: 1 1 auto; }
+.confirm-panel .what { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+
+/* ---------- /options/paper ---------- */
+/* Account state: one plain line with a muted line under it. No icon, no tint. */
+.paper-status { display: grid; gap: 2px; padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.paper-status .t { font-size: 16px; line-height: 24px; }
+.paper-status .d { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.paper-status + .reinit { margin-top: var(--space-4); }
+
+/* The account list: the picker's rows, re-used. Running strategies, then unallocated cash as the quiet last row. */
+.acct { margin-top: var(--space-2); }
+.acct .strat-cols, .acct .strat-row { padding-inline: 0; }
+a.strat-row { color: inherit; text-decoration: none; }
+.acct .strat-row .code { font-size: 14px; }
+.acct .strat-row.bench .code { color: var(--ink-muted); }
+.paper-status + .acct { margin-top: var(--space-4); }
+
+/* One running strategy */
+.paper-strat { margin-top: var(--space-12); scroll-margin-top: 132px; }
+.paper-strat + .paper-strat { padding-top: var(--space-12); border-top: 1px solid var(--border); }
+.paper-strat .strat-title { min-height: 0; }
+.paper-strat .headline { margin-top: var(--space-4); }
+.paper-strat .delta .first { font-family: var(--font-mono); color: var(--ink-muted); }
+.chart.paper { height: 180px; }
+
+/* Positions: the contribution table, three columns */
+.positions { margin-top: var(--space-3); }
+.positions td .nm { font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); max-width: none; }
+.positions tr.cash td { color: var(--ink-muted); }
+.positions td.q { width: 64px; }
+
+/* Recent trades: date | what | cash */
+.trades { list-style: none; margin: var(--space-3) 0 0; padding: 0; border-top: 1px solid var(--border); }
+.trade { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: var(--space-3); align-items: baseline; padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.trade .when { font-family: var(--font-mono); font-size: 15px; line-height: 22px; color: var(--ink-muted); white-space: nowrap; }
+.trade .what { font-size: 16px; line-height: 22px; min-width: 0; }
+.trade .what .sub { display: block; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); }
+.trade .amt { font-family: var(--font-mono); font-size: 17px; line-height: 22px; text-align: right; white-space: nowrap; }
+
+.paper-strat .options { margin-top: var(--space-8); border-bottom: 0; }
+.paper-strat .options .facts { margin-top: 0; }
+.stop-sec { margin-top: var(--space-6); }
+.stop-sec .btn-secondary { min-width: 120px; }
+
+/* Nothing running */
+.paper-empty { margin-top: var(--space-6); }
+.paper-empty h2 { font-family: var(--font-display); font-size: 32px; line-height: 38px; font-weight: 300; font-optical-sizing: auto; }
+.paper-empty .text-btn { margin-top: var(--space-3); margin-left: calc(var(--space-2) * -1); }
+
+/* Phone shows the account list in the page; desktop moves it to the left column (same markup, like the picker). */
+.paper-side { display: none; }
+@media (min-width: 960px) {
+  .paper-side { display: block; }
+  .results .acct, .results > .paper-status { display: none; }
+  .paper-side .acct { margin-top: 0; }
+  .paper-side .acct .strat-cols, .paper-side .acct .strat-row { padding-inline: var(--space-6); } /* the picker's bleed, as on /options */
+  .paper-side .paper-status { margin-bottom: var(--space-6); }
+  .paper-strat { margin-top: 0; }
+  .paper-strat + .paper-strat { margin-top: var(--space-12); padding-top: var(--space-12); }
+  .paper-strat .strat-title .nm { font-size: 40px; line-height: 46px; }
+  .chart.paper { height: 260px; }
+  .paper-lower { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-12); align-items: start; }
+  .paper-lower .contrib-head { margin-top: var(--space-8); }
+  .start-sec { max-width: 440px; }
+  .confirm-panel { max-width: 440px; }
+  .paper-strat .options .facts { display: grid; }
+  .paper-empty { margin-top: 0; }
+}
+/* Cancel is the way out, not an action: muted, not accent. */
+.start-actions .text-btn { color: var(--ink-muted); }
+.start-actions .text-btn:hover { color: var(--ink); }
+.start-bounds .sep-dot { margin: 0; }
+/* No Lin/Log on paper charts, so the readout doesn't need the switch's height */
+.paper-strat .chart-top { min-height: 0; }
+/* Starting / stopping: the button keeps its fill and shows the spinner; it isn't "unavailable", it's working. */
+.btn-primary.busy[disabled], .btn-primary.busy[disabled]:hover { background: var(--accent-fill); color: var(--on-accent); cursor: progress; }
+/* Nothing running: the title, then the account's one row (unallocated), then the way to the backtest. */
+.paper-empty .acct { margin-top: var(--space-4); border-top: 1px solid var(--border); }
+@media (min-width: 960px) { .paper-side .acct:not(:has(.strat-cols)) { border-top: 1px solid var(--border); margin-top: var(--space-2); } }
+/* Re-initialise: nothing to list, so the state and its one action sit in the page column on desktop too. */
+@media (min-width: 960px) { .results.reinit-page > .paper-status { display: grid; max-width: 440px; } }

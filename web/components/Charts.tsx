@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { RunEvent } from "@/lib/types";
-import { fdShort, num, pctU } from "@/lib/format";
+import { fdm, fdShort, num, pctU } from "@/lib/format";
 
 /** Equity + drawdown charts, hand-rolled SVG ported from the design mock (see docs/decisions.md for why not uPlot).
  *  Both charts share one cursor index; the readout above shows its values so a finger never covers them. */
@@ -166,6 +166,68 @@ export function DrawdownChart({ data, cursor, setCursor }: { data: ChartData; cu
               <circle className="dot1" r="4" style={{ fill: "var(--negative)" }} cx={geom.x(cursor)} cy={geom.y(data.drawdown[cursor])} />
             </g>
           )}
+        </svg>
+      )}
+    </div>
+  );
+}
+
+export interface PaperChartData { dates: string[]; nav: number[]; spy: number[]; allocated: number }
+
+/** Growth since a paper book started: the strategy and SPY (scaled to the allocation), a dashed line at the allocation, a dot on
+ *  the last point, Mondays on the x axis. Same scrub as the backtest chart; no Lin/Log, no drawdown. */
+export function PaperChart({ data, cursor, setCursor, label }: { data: PaperChartData; cursor: number | null; setCursor: (i: number | null) => void; label: string }) {
+  const [ref, { w, h }] = useWidth();
+  const gid = useId().replace(/:/g, "");
+  const n = data.dates.length;
+  const geom = useMemo(() => {
+    if (!w || !h || n < 2) return null;
+    const all = [...data.nav, ...data.spy, data.allocated];
+    const lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * 0.08 || 500;
+    const tlo = lo - pad, thi = hi + pad;
+    const x = (i: number) => PAD.l + (i / (n - 1)) * (w - PAD.l - PAD.r);
+    const y = (v: number) => PAD.t + (1 - (v - tlo) / (thi - tlo)) * (h - PAD.t - PAD.b);
+    const path = (arr: number[]) => arr.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join("");
+    const raw = (thi - tlo) / 3, mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw)!;
+    const yt: number[] = [];
+    for (let v = Math.ceil(tlo / step) * step; v <= thi; v += step) yt.push(v);
+    let xt: [number, string][] = data.dates.map((d, i) => [i, d] as [number, string])
+      .filter(([, d]) => new Date(d + "T00:00:00Z").getUTCDay() === 1).map(([i, d]) => [i, fdm(d)]);
+    if (xt.length > 5) xt = xt.filter((_, k) => k % 2 === 0);
+    if (!xt.length) xt = [[0, fdm(data.dates[0])], [n - 1, fdm(data.dates[n - 1])]];
+    return { x, y, yt, xt, pn: path(data.nav), ps: path(data.spy), base: y(data.allocated) };
+  }, [data, w, h, n]);
+  const scrub = useScrub(n, w, cursor, setCursor);
+  const money = (t: number) => "$" + (t / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "k";
+  return (
+    <div className="chart paper" ref={ref} role="img" aria-label={label} {...scrub} tabIndex={0}>
+      {geom && (
+        <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+          <defs>
+            <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0" stopColor="var(--data-1)" stopOpacity=".16" />
+              <stop offset="1" stopColor="var(--data-1)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {geom.yt.map((t) => (
+            <g key={t}>
+              <line className="grid" x1={PAD.l} x2={w - PAD.r + 8} y1={geom.y(t)} y2={geom.y(t)} />
+              <text className="axis" x={w - PAD.r + 12} y={geom.y(t) + 4}>{money(t)}</text>
+            </g>
+          ))}
+          <line className="zero" x1={PAD.l} x2={w - PAD.r + 8} y1={geom.base} y2={geom.base} strokeDasharray="2 3" />
+          {geom.xt.map(([i, l]) => <text key={i} className="axis" x={geom.x(i)} y={h - 4} textAnchor="middle">{l}</text>)}
+          <path d={`${geom.pn}L${geom.x(n - 1)},${h - PAD.b}L${geom.x(0)},${h - PAD.b}Z`} fill={`url(#${gid})`} />
+          <path className="l2" d={geom.ps} />
+          <path className="l1" d={geom.pn} />
+          {cursor != null ? (
+            <g>
+              <line className="cursor" x1={geom.x(cursor)} x2={geom.x(cursor)} y1={PAD.t} y2={h - PAD.b} />
+              <circle className="dot2" r="4" cx={geom.x(cursor)} cy={geom.y(data.spy[cursor])} />
+              <circle className="dot1" r="5" cx={geom.x(cursor)} cy={geom.y(data.nav[cursor])} />
+            </g>
+          ) : <circle className="dot1" r="4" cx={geom.x(n - 1)} cy={geom.y(data.nav[n - 1])} />}
         </svg>
       )}
     </div>

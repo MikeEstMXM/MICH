@@ -13,3 +13,7 @@ export const price = (x: number | null): string => (x == null ? "\u2014" : "$" +
 export const pp = (x: number): string => sgn(x) + Math.abs(x).toFixed(1) + " pp";
 export const cls = (x: number): string => (x < 0 ? "neg" : "pos");
 export const num = (x: number, dp = 0): string => x.toLocaleString("en-US", { maximumFractionDigits: dp });
+/** "18 Nov": a day without the year, for rows inside the current year. */
+export const fdm = (iso: string): string => { const [, m, d] = iso.split("-"); return `${+d} ${MONTHS[+m - 1]}`; };
+/** Signed whole dollars for cash effects: +$110, \u2212$142,560, $0. */
+export const usdS = (x: number): string => (Math.round(x) === 0 ? "$0" : sgn(x) + "$" + Math.round(Math.abs(x)).toLocaleString("en-US"));

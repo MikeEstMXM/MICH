@@ -61,7 +61,7 @@ function useScrub(n: number, w: number, cursor: number | null, setCursor: (i: nu
   };
 }
 
-export interface ChartData { dates: string[]; portfolio: number[]; benchmark: number[]; drawdown: number[]; troughDate: string; events: RunEvent[] }
+export interface ChartData { dates: string[]; portfolio: number[]; benchmark: number[]; drawdown: number[]; benchmarkDrawdown?: number[]; troughDate: string; events: RunEvent[] }
 
 export function EquityChart({ data, log, cursor, setCursor, label }: {
   data: ChartData; log: boolean; cursor: number | null; setCursor: (i: number | null) => void; label: string;
@@ -137,12 +137,13 @@ export function DrawdownChart({ data, cursor, setCursor }: { data: ChartData; cu
   const n = data.dates.length;
   const geom = useMemo(() => {
     if (!w || !h) return null;
-    const dmin = Math.min(...data.drawdown, -0.05);
+    const dmin = Math.min(...data.drawdown, ...(data.benchmarkDrawdown ?? []), -0.05);
     const x = (i: number) => PAD.l + (i / (n - 1)) * (w - PAD.l - PAD.r);
     const y = (v: number) => 4 + (v / dmin) * (h - 4 - PAD.b);
-    const d = data.drawdown.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join("");
+    const line = (arr: number[]) => arr.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join("");
+    const d = line(data.drawdown), db = data.benchmarkDrawdown ? line(data.benchmarkDrawdown) : null;
     const ticks = [0, dmin / 2, dmin].map((v) => Math.round(v * 20) / 20);
-    return { x, y, d, ticks, trough: data.dates.indexOf(data.troughDate) };
+    return { x, y, d, db, ticks, trough: data.dates.indexOf(data.troughDate) };
   }, [data, w, h, n]);
   const scrub = useScrub(n, w, cursor, setCursor);
   return (
@@ -156,6 +157,7 @@ export function DrawdownChart({ data, cursor, setCursor }: { data: ChartData; cu
             </g>
           ))}
           <path className="dd-area" d={`${geom.d}L${geom.x(n - 1)},${geom.y(0)}L${geom.x(0)},${geom.y(0)}Z`} />
+          {geom.db && <path className="dd-bench" d={geom.db} />}
           <path className="dd-line" d={geom.d} />
           {geom.trough >= 0 && <circle className="dd-mark" cx={geom.x(geom.trough)} cy={geom.y(data.drawdown[geom.trough])} r="3.5" />}
           {cursor != null && (

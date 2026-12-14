@@ -14,6 +14,11 @@ services:
       MICH_DATA_DIR: /data/mich/nasdaq
       MICH_CACHE_DIR: /cache
       MICH_INDEX_DIR: /data/mich/sp500     # optional: index membership (S&P 500). Without the mount the u=sp500 option is absent.
+      # Private options section (/api/options/*). All four or none: without them those routes answer 503 and serve nothing.
+      # MICH_OPTIONS_DIR: /data/mich/options-results
+      # CF_ACCESS_TEAM_DOMAIN: harmlab.cloudflareaccess.com   # CHANGE: the Access team domain, no scheme
+      # CF_ACCESS_AUD: "<AUD tag of the Access app covering /api/options/*>"   # not a secret
+      # ALLOWED_EMAILS: "you@example.com"                      # comma separated
       # optional tuning, defaults shown:
       # MICH_COMPUTE_TIMEOUT_S: "10"
       # MICH_MAX_CONCURRENT_RUNS: "3"
@@ -26,6 +31,7 @@ services:
     volumes:
       - /home/mharm/data/mich/nasdaq:/data/mich/nasdaq:ro  # CHANGE if the data lives elsewhere. Read-only.
       - /home/mharm/data/mich/sp500:/data/mich/sp500:ro    # optional, built by histdata/sp500. Read-only.
+      # - /home/mharm/data/mich/options-results:/data/mich/options-results:ro   # options section: written on the host by api/scripts/run_options.py
     tmpfs:
       - /cache:uid=10001,size=64m,noexec,nosuid     # catalogue cache (rebuilt in ~16 s if empty)
       - /tmp:size=256m,noexec,nosuid               # DuckDB spill space (512 MB cap inside the app, normally unused)
@@ -38,6 +44,8 @@ services:
     networks:
       internal:
         aliases: [mich-sim-api]          # the web container finds it by this name only on the private network
+      # egress: {}   # options section only: the API fetches Cloudflare Access's public signing keys from https://<team>/cdn-cgi/access/certs
+      #              # (the `internal` network below has no outbound route). Define `egress` under networks: as a plain bridge; publish nothing on it.
     healthcheck:
       test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
       interval: 30s

@@ -4,6 +4,7 @@ import type { ApiFailure, Form, Holding, Meta, Period, RunResult, SecurityInfo }
 import { ApiException, getMeta, getRange, lookup, runBacktest } from "@/lib/api";
 import { fd, num } from "@/lib/format";
 import { joinMeta } from "@/lib/meta";
+import { useTheme } from "@/lib/useTheme";
 import { holdingsFromParsed, parseParams, toParams } from "@/lib/url";
 import { equalise, isEqualWeighted, totalWeight, weightsOff } from "@/lib/weights";
 import { Builder } from "./Builder";
@@ -47,7 +48,7 @@ export function Sim() {
   const [customOpen, setCustomOpen] = useState(false);
   const [banner, setBanner] = useState<{ title: string; body: string } | null>(null);
   const [log, setLog] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, flipTheme] = useTheme();
   const [toast, setToast] = useState<string | null>(null);
   const [rangeErr, setRangeErr] = useState<string | null>(null);
   const runUrl = useRef<string | null>(null);
@@ -58,13 +59,6 @@ export function Sim() {
   const bump = () => setRev((r) => r + 1);
 
   // ---- theme -----------------------------------------------------------------------------------------------------
-  useEffect(() => { setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light"); }, []);
-  const flipTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem("mich-theme", next); } catch { /* private mode */ }
-    setTheme(next);
-  };
   useEffect(() => { document.body.classList.toggle("search-open", search != null); }, [search]);
   useEffect(() => { document.body.dataset.view = view; }, [view]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 2200); return () => clearTimeout(t); }, [toast]);

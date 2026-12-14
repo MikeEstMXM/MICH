@@ -21,6 +21,7 @@ COPY mich_api ./mich_api
 # Test image: `docker build --target test -t mich-sim-api-test api && docker run --rm mich-sim-api-test`
 FROM base AS test
 RUN uv sync --frozen --no-install-project
+COPY scripts ./scripts
 COPY tests ./tests
 CMD ["pytest", "-q", "-p", "no:cacheprovider"]
 

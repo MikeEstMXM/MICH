@@ -112,12 +112,13 @@ class AlpacaClient:
         headers = dict(self._headers)
         if body is not None:
             headers["Content-Type"] = "application/json"
-        delay, last = 0.5, None
+        delay, last, unknown = 0.5, None, False
         for attempt in range(self.retries + 1):
             try:
                 status, raw = self._transport(method, url, headers, body, self.timeout)
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
                 last = AlpacaError(0, f"network error: {type(e).__name__}")
+                unknown = True
             else:
                 if status < 300:
                     return json.loads(raw) if raw.strip() else None
@@ -132,13 +133,18 @@ class AlpacaClient:
                     raise NotFound(status, msg or "not found", code, data)
                 if status == 422 and code == DUPLICATE_CODE:
                     raise DuplicateClientOrderId(status, msg or "duplicate client_order_id", code, data)
-                if status == 429 or status >= 500:
+                if status in (408, 429) or status >= 500:
                     last = AlpacaError(status, msg or "retryable", code, data)
+                    unknown = unknown or status == 408 or status >= 500   # the request may have been processed
                 else:
                     raise AlpacaError(status, msg or raw[:200].decode("utf-8", "replace"), code, data)
             if attempt < self.retries:
                 self._sleep(delay)
                 delay = min(delay * 2, 8.0)
+        if last is not None and unknown and 0 < last.status < 500:
+            # an earlier attempt of this request had an unknown outcome (it may have created the order); a later 429 must not read as a
+            # definite refusal, or the caller would stop looking for the order
+            raise AlpacaError(0, f"outcome unknown after retries (last answer {last.status})")
         raise last or AlpacaError(0, "failed")
 
     def _trade(self, method: str, path: str, **kw) -> Any:

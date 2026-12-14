@@ -30,6 +30,14 @@ def _dt(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def _sort_dt(ts: str) -> datetime:
+    """Like _dt, but an unreadable stamp sorts first instead of raising: one malformed row must not stop the others."""
+    try:
+        return _dt(ts)
+    except (ValueError, AttributeError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
 def _ts(a: dict) -> str:
     return a.get("transaction_time") or a.get("created_at") or (a.get("date") or "") + "T00:00:00Z"
 
@@ -57,7 +65,7 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
     """Handle every activity not seen before, oldest first. Returns counts by outcome."""
     counts: dict[str, int] = {}
     own_orders = {r["alpaca_id"]: r["id"] for r in store.q("SELECT id, alpaca_id FROM orders WHERE alpaca_id IS NOT NULL")}
-    for a in sorted(activities, key=lambda x: (_dt(_ts(x)), x["id"])):
+    for a in sorted((x for x in activities if x.get("id")), key=lambda x: (_sort_dt(_ts(x)), str(x["id"]))):
         seen = store.one("SELECT handled FROM activities WHERE id=?", a["id"])
         if seen and seen["handled"] != "error":
             continue   # (a row that could not be booked is tried again at every sync until it falls out of the overlap window)

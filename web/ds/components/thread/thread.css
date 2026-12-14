@@ -1,0 +1,46 @@
+/* Thread and separator dot: the two small marks that repeat on every MikeEstMXM page.
+   Load after styles.css. Tokens only.
+
+   .thread    the dusk thread: a 48px line of the palette in sky order (cool to warm).
+              One fixed thread for every app. It sits 8px under the app's name in the app bar,
+              under MIKEESTMXM on the homepage, and opens every sign-off.
+   .sep-dot   the separator between items on one line (dates, places, counts): a bold round dot
+              in the accent colour. The only separator in the system. */
+
+.thread {
+  display: block;
+  width: 48px;
+  height: 2px;
+  border: 0;            /* so it also works on an <hr> */
+  margin: 0;
+  border-radius: 1px;
+  background: var(--gradient-dusk);
+  flex-shrink: 0;
+}
+/* Centred variant (homepage, sign-off). */
+.thread--centre { margin-inline: auto; }
+
+/* Keep the real "·" in the markup, so copied text, emails and screen readers still get a plain
+   separator. CSS hides the glyph and draws the dot in its place. */
+.sep-dot {
+  --sep-dot-size: 4px;
+  display: inline-block;
+  width: var(--sep-dot-size);
+  height: var(--sep-dot-size);
+  margin: 0 0.4em;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  vertical-align: middle;
+  position: relative;
+  top: -1px;
+  overflow: hidden;
+  color: transparent;
+  font-size: 0;
+  line-height: 0;
+}
+/* Beside 17px+ text (numeric, body) the dot steps up one size. */
+.sep-dot--lg { --sep-dot-size: 5px; }
+
+@media (forced-colors: active) {
+  .sep-dot { background: CanvasText; }
+}

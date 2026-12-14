@@ -3,16 +3,22 @@
   --font-display: Fraunces, Georgia, "Times New Roman", serif;
   --font-sans: Figtree, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: Lekton, ui-monospace, Menlo, Consolas, monospace;
+  /* Fraunces' own soft, wonky setting: rounder corners and a few leaning letters (n, m, h).
+     Every Fraunces title uses it. */
+  --display-soft: "SOFT" 100, "WONK" 1;
+  /* Big figures (a headline number, 36px and up) use the tamer setting: half soft, no wonk. */
+  --display-soft-figure: "SOFT" 50, "WONK" 0;
 }
 
 body { background: var(--surface); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 24px; font-weight: 400; }
-h1, h2, h3, h4, .display-xl, .display { font-optical-sizing: auto; }
-.display-xl { font-family: var(--font-display); font-size: 72px; line-height: 76px; font-weight: 300; letter-spacing: -0.02em; font-optical-sizing: auto; } /* Hero titles over photography. Fraunces Light. */
-.display { font-family: var(--font-display); font-size: 56px; line-height: 60px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; } /* Page titles. */
-.h1 { font-family: var(--font-display); font-size: 40px; line-height: 46px; font-weight: 300; letter-spacing: -0.01em; font-optical-sizing: auto; } /* Section titles. Smallest size for Fraunces Light. */
-.h2 { font-family: var(--font-display); font-size: 32px; line-height: 38px; font-weight: 300; font-optical-sizing: auto; } /* Sub-section titles. */
-.h3 { font-family: var(--font-display); font-size: 24px; line-height: 30px; font-weight: 400; font-optical-sizing: auto; } /* Card and panel titles. Regular, not Light: Light's hairlines thin out below ~28px. */
-.h4 { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 400; font-optical-sizing: auto; } /* Small headings, list group titles. */
+/* Headings get the soft, wonky setting too; it only shows where the heading is set in Fraunces. */
+h1, h2, h3, h4, .display-xl, .display { font-optical-sizing: auto; font-variation-settings: var(--display-soft); }
+.display-xl { font-family: var(--font-display); font-size: 72px; line-height: 76px; font-weight: 300; letter-spacing: -0.02em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Hero titles over photography. Fraunces Light. */
+.display { font-family: var(--font-display); font-size: 56px; line-height: 60px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Page titles. */
+.h1 { font-family: var(--font-display); font-size: 40px; line-height: 46px; font-weight: 300; letter-spacing: -0.01em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Section titles. Smallest size for Fraunces Light. */
+.h2 { font-family: var(--font-display); font-size: 32px; line-height: 38px; font-weight: 300; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Sub-section titles. */
+.h3 { font-family: var(--font-display); font-size: 24px; line-height: 30px; font-weight: 400; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Card and panel titles. Regular, not Light: Light's hairlines thin out below ~28px. */
+.h4 { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 400; font-optical-sizing: auto; font-variation-settings: var(--display-soft); } /* Small headings, list group titles. */
 .body-lg { font-family: var(--font-sans); font-size: 18px; line-height: 28px; font-weight: 400; } /* Lead paragraphs and long-form reading. */
 .body { font-family: var(--font-sans); font-size: 16px; line-height: 24px; font-weight: 400; } /* Default body and UI text, buttons, inputs. */
 .body-sm { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 400; } /* Dense UI, helper text under inputs. */
@@ -21,3 +27,5 @@ h1, h2, h3, h4, .display-xl, .display { font-optical-sizing: auto; }
 .numeric { font-family: var(--font-mono); font-size: 17px; line-height: 24px; font-weight: 400; } /* Figures, prices and stats set beside body. */
 .caption { font-family: var(--font-mono); font-size: 13px; line-height: 18px; font-weight: 400; } /* Image captions and footnotes. Minimum Lekton size; use ink, not ink-muted, at this size. */
 .code { font-family: var(--font-mono); font-size: 15px; line-height: 22px; font-weight: 400; } /* Inline and block code. */
+/* A big figure in Fraunces (a portfolio value, a total). Tamer than titles so the number stays calm. */
+.figure { font-family: var(--font-display); font-size: 44px; line-height: 50px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; font-variation-settings: var(--display-soft-figure); font-variant-numeric: lining-nums tabular-nums; }

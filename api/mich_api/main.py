@@ -9,14 +9,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import service as svc
+from .access import HEADER as ACCESS_HEADER, AuthError, Verifier
 from .catalog import load_catalog
 from .config import Settings
 from .errors import ApiError, bad
 from .indexes import IndexData
+from .options import OptionsStore
 from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
 from .store import BarStore
@@ -24,7 +26,7 @@ from .store import BarStore
 log = logging.getLogger("mich.api")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, access_verifier: Verifier | None = None) -> FastAPI:
     cfg = settings or Settings()
     state: dict = {}
 
@@ -49,6 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     run_limiter = RateLimiter(cfg.run_rate_burst, cfg.run_rate_per_min)
     light_limiter = RateLimiter(cfg.light_rate_burst, cfg.light_rate_per_min)
     in_flight = InFlight(1)
+    verifier = access_verifier or (Verifier(cfg.access) if cfg.access else None)
+    options = OptionsStore(cfg.options_dir)
 
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
@@ -199,5 +203,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             in_flight.leave(me)
         return JSONResponse(body, headers={"Cache-Control": "public, max-age=300"})
 
-    return app
+    # -- private options section: Cloudflare Access JWT on every request, then read-only files ----------------------
+    private = {"Cache-Control": "private, no-store"}
 
+    def signed_in(request: Request) -> str:
+        """The caller's email, or 401 / 403 / 503. Fails closed: with no Access settings nothing is served."""
+        limit(request, light_limiter)
+        if verifier is None:
+            raise ApiError(503, "options_unavailable", "The options section is not configured.")
+        try:
+            return verifier.authorise(request.headers.get(ACCESS_HEADER))
+        except AuthError as e:
+            code, msg = {401: ("unauthorized", "Sign in required."), 403: ("forbidden", "This account is not allowed."),
+                         503: ("auth_unavailable", "Sign-in cannot be checked right now.")}[e.status]
+            raise ApiError(e.status, code, msg) from None
+
+    @app.get("/api/options/meta")
+    def options_meta(request: Request):
+        signed_in(request)
+        extra = set(_single(request))
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        return JSONResponse(options.meta(), headers=private)
+
+    @app.get("/api/options/result")
+    def options_result(request: Request):
+        signed_in(request)
+        q = _single(request)
+        extra = set(q) - {"strategy", "period"}
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        return Response(options.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
+
+    return app

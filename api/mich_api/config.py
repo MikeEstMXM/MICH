@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .access import AccessSettings
 
 
 def _int(name: str, default: int) -> int:
@@ -29,3 +31,7 @@ class Settings:
     duckdb_memory_limit: str = os.environ.get("MICH_DUCKDB_MEMORY", "1GB")
     busy_wait_s: float = 2.0  # how long a run waits for a free compute slot before answering 503
     result_cache_size: int = _int("MICH_RESULT_CACHE", 64)
+    # private options section (/api/options/*): pre-run results (read-only mount) and the Cloudflare Access check.
+    # Without CF_ACCESS_* the routes answer 503 and never serve anything; the public routes do not depend on either.
+    options_dir: Path = Path(os.environ.get("MICH_OPTIONS_DIR", "/data/mich/options-results"))
+    access: AccessSettings | None = field(default_factory=AccessSettings.from_env)

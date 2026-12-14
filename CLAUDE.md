@@ -135,6 +135,40 @@ UI change is needed. Param names may not reuse `h from to p a s b fee slip fill 
 `allows_close_fill = True` (only fixed-weight ones may: same-day close would be look-ahead); the API answers 422 `fill_not_allowed`
 and the web app hides the option.
 
+## Private options section (SPY options strategies from the citronix fork)
+
+Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare Access app, and the API verifies the token itself.
+
+- **Data** is pre-run, never computed on request. `api/scripts/run_options.py` runs on the HOST in citronix's venv
+  (`~/code/MikeEstMXM/citronix-f1/.venv/bin/python api/scripts/run_options.py [--force] [--jobs N]`; citronix = fork
+  `MikeEstMXM/citronix-f1`, branch main, never edited, must be clean; ~6 min). 10 strategies + `SPY_BUY_HOLD` x 5 periods
+  (2010-2023, 2010-2015, 2016-2023, 2020, 2022), default constructor params, engine settings as citronix's own CLI (100,000 start, 4.5%).
+  Each period is a separate run from its first session (the HMM governor preloads up to 859 earlier sessions by itself; the SMA-based
+  strategies only see the run, as in citronix's CLI). Output `~/data/mich/options-results/` (`MICH_OPTIONS_DIR`):
+  `<STRATEGY>__<period>.json` + `manifest.json` (written last: citronix commit, code version, strategies with labels and params as display text,
+  periods, `summary` {period: {strategy|SPY_BUY_HOLD: {cagr, max_dd}}}, per-file size + sha256). Same citronix commit + same code = no-op rerun.
+  The script locks `<out>/.run.lock`, deletes only its own `<STRATEGY>__<period>.json` files and builds everything in memory before writing.
+  `SPY_BUY_HOLD` is citronix's benchmark (whole shares, dividends held as 4.5% cash), start-date dependent: see decisions.md.
+- Results have the shape of `/api/backtest` (series in dollars from `amount` = 10,000 at the period's first session, drawdowns, stats), but
+  **stats come from `mich_engine.metrics` on citronix's daily NAV**, not from citronix, so they compare with the stock side. MICH blanks CAGR under
+  one year; here a period of >= 0.95 y (2020 is 0.997, 2022 is 0.988) gets the same formula applied and `stats.*.cagr_under_year: true`, so the page shows it.
+  Only real data: 2010-01-04..2023-12-29; the script refuses a store that reaches 2024+ (synthetic).
+- **API** (`mich_api/options.py`, `access.py`): `GET /api/options/meta` (strategies, periods, labels, params, summary), `GET /api/options/result?strategy=&period=`.
+  The manifest is the only authority: names are matched against its lists, the file served is the one it lists (name pattern checked, no
+  symlinks, size + sha256 verified), nothing from a request reaches a path. Re-read when the manifest changes: a script rerun needs no restart.
+  422 bad/unknown strategy or period, 503 data missing or mid-rewrite. Responses `private, no-store`.
+- **Access JWT** on both routes, every request (pattern of `~/code/MikeEstMXM/courses/api`): `Cf-Access-Jwt-Assertion`, RS256 against
+  `https://<team>/cdn-cgi/access/certs` (cached 1 h, 24 h grace), `aud`, `iss`, `exp`/`iat`, `email` on the allow-list. 401 missing/invalid,
+  403 wrong person, 503 cannot fetch keys or not configured (fails closed; a malformed setting is logged and disables the routes, the public site stays up). Env: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS`
+  (all three or none), `MICH_OPTIONS_DIR`. The container needs outbound HTTPS to the team domain to fetch the keys.
+- The Next proxy forwards `Cf-Access-Jwt-Assertion` to the API for `options/meta` and `options/result` only; it opens no other path.
+- **Page** `/options` (`web/components/Options.tsx`, `OptionsPicker.tsx`, `OptionsResults.tsx`, `web/lib/options.ts`, `web/app/options.css`): the simulator's results screen with a strategy
+  picker instead of the builder (sheet on phones, left column >= 960 px; every strategy's CAGR and max drawdown for the period, SPY last = the comparison). Headline, charts, stats are
+  shared with `/` (`web/components/ResultParts.tsx`; `/` must stay unchanged: `ChartBlock benchDrawdown` and `hint` are the only differences). 401 or an Access redirect = "Signed out" + Sign in
+  (reload); other failures = "Can't reach MICH". No link to it from the public site, ever. Design spec: `~/boss/projects/mich-options/design/spec.md`.
+- No warnings, disclaimers or editorial in the options data or UI (owner decision). Citronix main carries a known defect (LIFE-P0-02) in two
+  strategies, accepted by the owner until upstream merges develop; deliberately not flagged.
+
 ## Conventions and traps
 
 - Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference

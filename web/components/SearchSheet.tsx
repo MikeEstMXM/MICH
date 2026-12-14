@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SecurityInfo } from "@/lib/types";
 import { searchSymbols } from "@/lib/api";
 import { fd } from "@/lib/format";
+import { joinMeta } from "@/lib/meta";
 import { Icon } from "./Icon";
 
 /** Full-screen sheet on phones, popover on desktop (CSS decides). Debounced 150 ms; results come from the API ranked
@@ -60,7 +61,7 @@ export function SearchSheet({ mode, have, full, onPick, onClose }: {
           <button className="text-btn cancel" onClick={onClose}>Cancel</button>
         </div>
         {blocked && <p className="sheet-note full"><Icon name="warning-triangle" size={16} /><span>Your portfolio has 50 stocks, the most one run can hold. Remove one to add another.</span></p>}
-        {res && res.total > 0 && <p className="sheet-note">{res.total.toLocaleString("en-US")} match{res.total === 1 ? "" : "es"}{res.total > rows.length ? `, showing ${rows.length}` : ""} · listed and delisted</p>}
+        {res && res.total > 0 && <p className="sheet-note">{joinMeta([`${res.total.toLocaleString("en-US")} match${res.total === 1 ? "" : "es"}${res.total > rows.length ? `, showing ${rows.length}` : ""}`, "listed and delisted"])}</p>}
         <div className="sheet-list">
           {!q.trim() && <p className="sheet-note">Try a symbol like <span className="mono">NVDA</span> or a name like <em>costco</em>.</p>}
           {err && <p className="sheet-note">Search isn&apos;t reachable right now. Check your connection and try again.</p>}
@@ -75,11 +76,13 @@ export function SearchSheet({ mode, have, full, onPick, onClose }: {
                 <span style={{ minWidth: 0, display: "grid", gap: 2 }}>
                   <span className="name">{s.name ?? "Name not in the data"}</span>
                   <span>
-                    {s.delisted
-                      ? <span className="tag tag-delisted">Delisted {fd(s.delist_date ?? s.last_trade)}</span>
-                      : <span className="sub">Data from {fd(s.first_trade)}</span>}
-                    {s.lives > 1 && <span className="sub"> · {fd(s.first_trade).slice(-4)}–{s.delisted ? fd(s.last_trade).slice(-4) : "now"}</span>}
-                    {s.delisted && s.successor_symbol && <span className="sub"> · now {s.successor_symbol}</span>}
+                    {joinMeta([
+                      s.delisted
+                        ? <span className="tag tag-delisted">Delisted {fd(s.delist_date ?? s.last_trade)}</span>
+                        : <span className="sub">Data from {fd(s.first_trade)}</span>,
+                      s.lives > 1 && <span className="sub">{fd(s.first_trade).slice(-4)}–{s.delisted ? fd(s.last_trade).slice(-4) : "now"}</span>,
+                      s.delisted && s.successor_symbol && <span className="sub">now {s.successor_symbol}</span>,
+                    ])}
                   </span>
                 </span>
                 <span className="end">{added ? <span className="added"><Icon name="check" /></span> : blocked ? null : <Icon name="plus" />}</span>

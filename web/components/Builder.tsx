@@ -4,6 +4,7 @@ import type { Form, Holding, Meta, Period } from "@/lib/types";
 import { PERIODS } from "@/lib/types";
 import { fd, num } from "@/lib/format";
 import { equalise, totalWeight, weightsOff } from "@/lib/weights";
+import { joinMeta } from "@/lib/meta";
 import { Icon } from "./Icon";
 
 const QUICK: Record<string, { label: string; ids: [string, number][] }> = {
@@ -48,7 +49,7 @@ function HoldingRow({ h, i, form, rev, onWeight, onRemove }: { h: Holding; i: nu
 export function Builder({ form, setForm, meta, rev, dataNote, banner, why, running, onRun, onOpenSearch, onPreset, onCustom, customOpen, setCustomOpen, sessionsNote, onQuick }: {
   form: Form; setForm: (f: Form) => void; meta: Meta; rev: number; dataNote: string; banner: { title: string; body: string } | null; why: string | null;
   running: boolean; onRun: () => void; onOpenSearch: (m: "holding" | "bench") => void; onPreset: (p: Period) => void;
-  onCustom: (from: string, to: string) => void; customOpen: boolean; setCustomOpen: (v: boolean) => void; sessionsNote: string;
+  onCustom: (from: string, to: string) => void; customOpen: boolean; setCustomOpen: (v: boolean) => void; sessionsNote: React.ReactNode;
   onQuick: (k: string) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -130,7 +131,7 @@ export function Builder({ form, setForm, meta, rev, dataNote, banner, why, runni
       </section>
 
       <details className="options">
-        <summary><h2>Options</h2><span className="sum">{stratSum} · vs {form.bench.symbol} · {form.fee}+{form.slip} bps</span><Icon name="nav-arrow-down" /></summary>
+        <summary><h2>Options</h2><span className="sum">{joinMeta([stratSum, `vs ${form.bench.symbol}`, `${form.fee}+${form.slip} bps`])}</span><Icon name="nav-arrow-down" /></summary>
         <div className="body">
           <div className="field"><span className="label">Strategy</span>
             <div className="choice-list" role="radiogroup" aria-label="Strategy">

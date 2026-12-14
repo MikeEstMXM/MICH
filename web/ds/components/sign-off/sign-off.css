@@ -1,0 +1,55 @@
+/* Sign-off: how every MikeEstMXM page ends.
+   Load after styles.css and components/thread/thread.css. Tokens only.
+
+   Anatomy, centred:
+        ------                 the dusk thread
+     dum spiro spero           the motto (from motto.json), Lekton 17, ink
+     [figure] MIKEESTMXM       the silhouette at 16px beside the name in spaced capitals */
+
+.signoff {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 0;
+  padding: 36px var(--space-4) calc(40px + env(safe-area-inset-bottom, 0px));
+  text-align: center;
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+.signoff > .thread { margin: 0 auto 18px; }
+
+/* The motto. Lowercase, as written; Latin, read as-is. */
+.signoff-motto {
+  margin: 0 0 14px;
+  font-size: 17px;
+  line-height: 24px;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+/* The signature: the silhouette beside MIKEESTMXM. */
+.signoff-sig {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: 15px;
+  line-height: 20px;
+  letter-spacing: 0.3em;
+  padding-left: 0.3em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.signoff-fig {
+  display: block;
+  width: 12px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ink);
+}
+[data-theme="dark"] .signoff-fig { color: var(--glow); }
+
+@media (forced-colors: active) {
+  .signoff > .thread { background: CanvasText; }
+  .signoff-fig { color: CanvasText; }
+}

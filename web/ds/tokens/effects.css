@@ -11,3 +11,8 @@
   --duration: 200ms; /* Disclosures, sheets, view changes. */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1); /* Default easing: quick start, soft landing. */
 }
+/* The dusk thread: the palette as one line, in sky order (cool to warm). Used only by the thread
+   (components/thread): 48px under an app's name, under the homepage name, and above every sign-off. Never a fill. */
+:root {
+  --gradient-dusk: linear-gradient(90deg, var(--zenith), var(--slate) 20%, var(--mist) 38%, var(--peach) 56%, var(--glow) 70%, var(--ember) 85%, var(--horizon));
+}

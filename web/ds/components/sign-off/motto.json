@@ -1,0 +1,8 @@
+{
+  "about": "The motto on every MikeEstMXM sign-off. The one place its text lives: apps read it from here, never hard-code it. Lowercase Latin, shown as-is, with no translation anywhere.",
+  "version": 1,
+  "current": "spero",
+  "mottos": [
+    { "id": "spero", "text": "dum spiro spero" }
+  ]
+}

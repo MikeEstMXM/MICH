@@ -208,3 +208,76 @@ def test_refuses_citronix_that_is_not_clean_main(tmp_path, capsys):
     assert "not main" in capsys.readouterr().err
     assert ro.main(["--citronix", str(tmp_path / "missing"), "--out", str(tmp_path / "out")]) == 2
     assert not (tmp_path / "out").exists()
+
+
+# -- publish safety (review findings) -----------------------------------------------------------------------------------
+def test_publish_touches_only_its_own_files(tmp_path):
+    build(tmp_path)
+    (tmp_path / "notes.json").write_text("{}")
+    (tmp_path / "package.json").write_text("{}")
+    build(tmp_path, strategy_keys=("SPY_30D_95_110_COLLAR",))
+    assert (tmp_path / "notes.json").exists() and (tmp_path / "package.json").exists()
+    assert not list(tmp_path.glob("TREND_PUT_SPREAD__*"))
+
+
+def test_publish_refuses_a_directory_that_is_not_ours(tmp_path):
+    (tmp_path / "something.json").write_text("{}")
+    with pytest.raises(ValueError, match="not ours"):
+        build(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["something.json"]
+
+
+def test_a_publish_that_fails_leaves_the_old_set_untouched(tmp_path, monkeypatch):
+    build(tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+    def boom(*a, **k):
+        raise ValueError("the benchmark differs between strategies in 2020")
+    monkeypatch.setattr(ro, "summarise", boom)
+    with pytest.raises(ValueError):
+        build(tmp_path, commit="f" * 40)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_nan_is_refused_before_anything_is_written(tmp_path):
+    days = sessions(date(2020, 1, 2), 260)
+    st = strategy_entry("X")
+    res = ro.convert(st, PERIOD, fake_run("X", days, 0.0003), fake_run("B", days, 0.0005))
+    res["stats"]["portfolio"]["sharpe"] = float("nan")
+    with pytest.raises(ValueError):
+        ro.publish(tmp_path / "out", [st], [PERIOD], {("X", "2020"): res}, {"commit": "c", "branch": "main", "dirty": False}, 1.0)
+    assert not (tmp_path / "out").exists()
+    inf = fake_run("X", days, 0.0003)
+    inf["equity_curve"][5]["nav"] = float("inf")
+    with pytest.raises(ValueError, match="non-finite"):
+        ro.convert(st, PERIOD, inf, fake_run("B", days, 0.0005))
+
+
+def test_up_to_date_checks_content_and_dirty_state(tmp_path, monkeypatch):
+    man = build(tmp_path, strategy_keys=tuple(k for k, _, _ in ro.STRATEGIES))
+    monkeypatch.setattr(ro, "PERIODS", [(p["id"], p["label"], 0, 0) for p in man["periods"]])
+    strategies = [{"key": k} for k, _, _ in ro.STRATEGIES]
+    assert ro.up_to_date(tmp_path, "c" * 40, strategies)
+    assert not ro.up_to_date(tmp_path, "c" * 40, strategies, dirty=True)  # a dirty citronix is always rerun
+    f = tmp_path / man["results"][0]["file"]
+    data = f.read_bytes()
+    i = data.index(b"1")
+    f.write_bytes(data[:i] + b"2" + data[i + 1:])  # same size, different content
+    assert not ro.up_to_date(tmp_path, "c" * 40, strategies)
+    f.write_bytes(data)
+    assert ro.up_to_date(tmp_path, "c" * 40, strategies)
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    m["citronix"]["dirty"] = True  # produced by an --allow-dirty run
+    (tmp_path / "manifest.json").write_text(json.dumps(m))
+    assert not ro.up_to_date(tmp_path, "c" * 40, strategies)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not in the test image; the script runs on the host")
+def test_refuses_an_output_dir_inside_citronix(tmp_path, capsys):
+    import subprocess
+    repo = tmp_path / "cx"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    assert ro.main(["--citronix", str(repo), "--out", str(repo / "results")]) == 2
+    assert "inside the citronix" in capsys.readouterr().err
+    assert not (repo / "results").exists()

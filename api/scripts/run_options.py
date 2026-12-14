@@ -22,7 +22,10 @@ citronix is read, never written. Its working tree must be on main and clean (ove
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
+import math
+import re
 import inspect
 import json
 import os
@@ -34,6 +37,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # citronix is read, never written: no __pycache__ in its tree either
 HERE = Path(__file__).resolve().parent
 API_DIR = HERE.parent
 sys.path.insert(0, str(API_DIR))  # MICH's own metrics: mich_engine is pure standard library
@@ -140,8 +144,8 @@ def convert(strategy: dict, period: dict, run: dict, bench_run: dict) -> dict:
         raise ValueError(f"{strategy['key']} {period['id']}: the strategy and the benchmark do not cover the same sessions")
     if len(dates) < 2:
         raise ValueError(f"{strategy['key']} {period['id']}: fewer than two sessions")
-    if any(not (v > 0) for v in eq) or any(not (v > 0) for v in beq):
-        raise ValueError(f"{strategy['key']} {period['id']}: a non-positive NAV")
+    if any(not (0 < v < math.inf) for v in eq) or any(not (0 < v < math.inf) for v in beq):
+        raise ValueError(f"{strategy['key']} {period['id']}: a non-positive or non-finite NAV")
     m, bm = compute_metrics(dates, eq, AMOUNT), compute_metrics(dates, beq, AMOUNT)
     return {
         "schema": SCHEMA,
@@ -270,17 +274,23 @@ def code_version() -> str:
     return h.hexdigest()[:16]
 
 
-def up_to_date(out: Path, commit: str, strategies: list[dict]) -> bool:
+def up_to_date(out: Path, commit: str, strategies: list[dict], dirty: bool = False) -> bool:
     try:
         man = json.loads((out / "manifest.json").read_text())
     except (OSError, ValueError):
         return False
     same = (man.get("schema") == SCHEMA and man.get("citronix", {}).get("commit") == commit
+            and man.get("citronix", {}).get("dirty") is False and not dirty  # results from a modified tree never count as current
             and man.get("code_version") == code_version() and man.get("engine") == ENGINE
             and [s["key"] for s in man.get("strategies", [])] == [s["key"] for s in strategies]
             and [p["id"] for p in man.get("periods", [])] == [p[0] for p in PERIODS]
             and len(man.get("results", [])) == len(strategies) * len(PERIODS))
-    return same and all((out / r["file"]).is_file() and (out / r["file"]).stat().st_size == r["bytes"] for r in man["results"])
+    if not same:
+        return False
+    try:  # content, not just size: a changed or corrupted file means the set is not current
+        return all(hashlib.sha256((out / r["file"]).read_bytes()).hexdigest() == r["sha256"] for r in man["results"])
+    except (OSError, KeyError, TypeError):
+        return False
 
 
 def summarise(strategies: list[dict], periods: list[dict], results: dict[tuple[str, str], dict]) -> dict:
@@ -303,16 +313,21 @@ def summarise(strategies: list[dict], periods: list[dict], results: dict[tuple[s
     return out
 
 
+RESULT_FILE_RE = re.compile(r"^[A-Z0-9_]{1,48}__[0-9]{4}(-[0-9]{4})?\.json$")  # what this script writes (and nothing else is ever deleted)
+
+
 def publish(out: Path, strategies: list[dict], periods: list[dict], results: dict[tuple[str, str], dict], citronix: dict,
             run_seconds: float) -> dict:
-    """Write every result file, then the manifest (last, so readers never see a half-finished set); drop stale files."""
-    out.mkdir(parents=True, exist_ok=True)
-    entries = []
+    """Write every result file, then the manifest (last, so readers never see a half-finished set); drop our own stale files.
+
+    Everything that can fail (summary, JSON encoding, NaN) happens before the first byte is written."""
+    entries, blobs = [], {}
     for st in strategies:
         for per in periods:
-            data = json.dumps(results[(st["key"], per["id"])], separators=(",", ":"), ensure_ascii=False).encode()
+            # allow_nan=False: NaN/Infinity are not JSON and would break the page's JSON.parse
+            data = json.dumps(results[(st["key"], per["id"])], separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
             name = result_filename(st["key"], per["id"])
-            _atomic_write(out / name, data)
+            blobs[name] = data
             entries.append({"strategy": st["key"], "period": per["id"], "file": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     manifest = {
         "schema": SCHEMA, "summary": summarise(strategies, periods, results), "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
@@ -321,10 +336,16 @@ def publish(out: Path, strategies: list[dict], periods: list[dict], results: dic
         "strategies": strategies, "periods": [{k: v for k, v in p.items() if not k.startswith("_")} for p in periods],
         "results": entries,
     }
-    _atomic_write(out / "manifest.json", json.dumps(manifest, indent=1, ensure_ascii=False).encode() + b"\n")
-    keep = {e["file"] for e in entries} | {"manifest.json"}
-    for stale in out.glob("*.json"):  # results of a strategy or period that is no longer in the list
-        if stale.name not in keep:
+    manifest_bytes = json.dumps(manifest, indent=1, ensure_ascii=False, allow_nan=False).encode() + b"\n"
+    existing = [p for p in out.iterdir()] if out.is_dir() else []
+    if existing and not (out / "manifest.json").exists() and not all(RESULT_FILE_RE.match(p.name) or p.name == ".run.lock" for p in existing):
+        raise ValueError(f"{out} has files that are not ours and no manifest.json: refusing to publish into it")
+    out.mkdir(parents=True, exist_ok=True)
+    for name, data in blobs.items():
+        _atomic_write(out / name, data)
+    _atomic_write(out / "manifest.json", manifest_bytes)
+    for stale in out.iterdir():  # results of a strategy or period that is no longer in the list; nothing else is touched
+        if RESULT_FILE_RE.match(stale.name) and stale.name not in blobs:
             stale.unlink()
     return manifest
 
@@ -356,11 +377,22 @@ def main(argv: list[str] | None = None) -> int:
         print("citronix has uncommitted changes to tracked files (use --allow-dirty to run anyway)", file=sys.stderr)
         return 2
 
+    if out.resolve() == citronix or citronix in out.resolve().parents:
+        print("--out is inside the citronix checkout: refusing (citronix is never written)", file=sys.stderr)
+        return 2
     _load_citronix(citronix)
     strategies = [describe_strategy(key, label, _make(cls)) for key, cls, label in STRATEGIES]
-    if not args.force and up_to_date(out, commit, strategies):
+    if not args.force and up_to_date(out, commit, strategies, dirty):
         print(f"results in {out} are current for citronix {commit[:10]}; nothing to do (--force to rerun)")
         return 0
+
+    out.mkdir(parents=True, exist_ok=True)
+    lock = open(out / ".run.lock", "w")  # held until the process ends: two runs must not interleave their files
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print(f"another run is writing {out}", file=sys.stderr)
+        return 3
 
     global _STORE
     he = sys.modules["options_backtester.runner.historical_engine"]
@@ -386,12 +418,20 @@ def main(argv: list[str] | None = None) -> int:
     results: dict[tuple[str, str], dict] = {}
     import multiprocessing
     with ProcessPoolExecutor(max_workers=max(1, args.jobs), mp_context=multiprocessing.get_context("fork")) as pool:
-        for fut in as_completed([pool.submit(_run_task, t) for t in tasks]):  # a failed run raises here: nothing is published
-            key, pid, res, secs = fut.result()
-            results[(key, pid)] = res
-            print(f"  [{len(results):>2}/{len(tasks)}] {key:<24} {pid:<10} {secs:6.1f}s", flush=True)
+        try:
+            for fut in as_completed([pool.submit(_run_task, t) for t in tasks]):
+                key, pid, res, secs = fut.result()
+                results[(key, pid)] = res
+                print(f"  [{len(results):>2}/{len(tasks)}] {key:<24} {pid:<10} {secs:6.1f}s", flush=True)
+        except BaseException:  # a failed run publishes nothing, and does not wait for the rest of the queue
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
 
-    manifest = publish(out, strategies, periods, results, {"commit": commit, "branch": branch, "dirty": dirty}, time.time() - t0)
+    try:
+        manifest = publish(out, strategies, periods, results, {"commit": commit, "branch": branch, "dirty": dirty}, time.time() - t0)
+    except ValueError as e:
+        print(f"not published: {e}", file=sys.stderr)
+        return 1
     entries = manifest["results"]
     print(f"wrote {len(entries)} results + manifest to {out} in {time.time() - t0:.0f}s")
     return 0

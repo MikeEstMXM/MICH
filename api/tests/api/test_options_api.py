@@ -348,3 +348,27 @@ def test_verifier_directly_distinguishes_401_403_503(key, certs, access, clock):
     with pytest.raises(AuthError) as e:
         v.authorise(key.token(email="stranger@example.com"))
     assert e.value.status == 403
+
+
+def test_a_malformed_key_in_the_certs_is_503_not_a_crash(client, key, certs):
+    certs.keys = [type("K", (), {"jwk": {"kty": "RSA", "kid": "key-1", "n": "!!", "e": "AQAB"}})()]
+    r = get(client, "/api/options/meta", {HEADER: key.token()})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "auth_unavailable"
+
+
+def test_a_manifest_missing_header_fields_is_503_not_500(client, H, results):
+    rewrite_manifest(results, lambda m: m.pop("generated_at"))
+    assert get(client, "/api/options/meta", H()).status_code == 503
+    assert get(client, "/api/options/result", H(), strategy=STRATEGY, period=PERIOD).status_code == 503
+
+
+def test_a_bad_access_setting_disables_options_but_not_the_site(monkeypatch, settings, results):
+    monkeypatch.setenv("CF_ACCESS_AUD", "only-this-one-is-set")
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("ALLOWED_EMAILS", raising=False)
+    from mich_api.config import Settings
+    cfg = dataclasses.replace(settings, options_dir=results, access=Settings().access)
+    assert cfg.access is None
+    with TestClient(create_app(cfg)) as c:
+        assert c.get("/healthz").status_code == 200 and c.get("/api/meta").status_code == 200
+        assert c.get("/api/options/meta").status_code == 503

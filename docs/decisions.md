@@ -167,16 +167,28 @@ Left open on purpose, and said plainly:
   (no earlier data exists). So 2016-2023, 2020 and 2022 start with a trained model; 2010 cold-starts inherently. The SMA-based strategies (TREND_PUT_SPREAD 50, CONDITIONAL_BXMC 50)
   only see sessions inside the run, so a sub-period starts without a trend signal for its first 50 sessions: that is also what citronix's own CLI does for any `--start`, so it was kept.
 - **Stats by MICH's metrics, on NAV scaled to $10,000** (citronix starts at 100,000; the scale does not change a stat). First point = NAV after the first session, like MICH.
-- **CAGR on ~1-year periods.** MICH blanks CAGR under 1 year (`metrics.py`, public simulator: untouched). 2020 and 2022 are 0.997 years, so for `years >= 0.95` the same
+- **CAGR on ~1-year periods.** MICH blanks CAGR under 1 year (`metrics.py`, public simulator: untouched). 2020 and 2022 are 0.997 years, so for `years >= 0.95` (2020 = 0.997 y, 2022 = 0.988 y) the same
   formula is applied in the script and `stats.*.cagr_under_year` is `true`, so the web page can show the number. A 100-session run still gets `null`.
 - **Manifest is the authority for the API.** Names are matched against its lists; file names must match a strict pattern and `<strategy>__<period>.json`; no symlinks; size and sha256 checked
   (a half-rewritten set answers 503). Re-read on change, no restart after a rerun.
 - **JWT check copied from courses-annotations** (`mich_api/access.py`): fails closed, 24 h stale-key grace, one forced key refetch per 30 s. 403 for a valid token of another person.
-  Unconfigured (no `CF_ACCESS_*`) = 503, never open. Partial configuration raises at start-up.
+  Unconfigured (no `CF_ACCESS_*`) = 503, never open. A partial or malformed setting is logged at start-up and disables the options routes (503); it does not stop the public site.
 - **Dead end / risk:** the live compose puts the API on an `internal: true` network (no outbound route), so it cannot fetch Cloudflare's signing keys. The options routes would answer 503
   until the API gets an egress network (see `deploy/compose.example.yaml`). The task text says the API is on the shared `web` network; the compose in `~/docker-stack/mich-sim` shows it is not.
+- **Publishing is all-or-nothing and touches only its own files.** The summary, JSON encoding (`allow_nan=False`) and manifest are built in memory first; then result files, then the
+  manifest; only names matching `<STRATEGY>__<period>.json` are ever deleted; a non-empty directory with no manifest and foreign files is refused; `--out` inside citronix is refused; an
+  `flock` on `<out>/.run.lock` stops two runs interleaving. "Current" means the same commit, same code, a clean citronix, and every file's sha256 matches the manifest.
+  Not part of the idempotency key: the 1.1 GB options data itself (a data change without a commit would not trigger a rerun; use `--force`).
 - Params shown as display text per the design spec (sentence-case labels, units in words); plumbing (seed, iterations, bins, sub-window) is left out. Strikes that are hard-coded in citronix
   (95/110, 80% put leg, 108% call, 40% overwrite) are not constructor params, so they are only in the strategy `description`.
+
+## Options section: known limits
+
+- **The `SPY_BUY_HOLD` benchmark is citronix's, not a total-return index.** It buys whole shares once; dividends go to cash that earns the 4.5% cash rate and is never reinvested (its description
+  says "reinvestment"; the code does not do it), so its exposure drifts with the start date: SPY 2010-2023 CAGR 11.8% but 2016-2023 12.6%, and the 2010-2023 curve is not the same as the 2016-2023 one
+  over their shared years. All strategies use the same share/cash accounting, so strategy-vs-benchmark is like for like inside citronix, but SPY numbers here do not match the stock side's SPY.
+  Citronix is not edited; the benchmark could instead be computed in MICH from adjusted SPY prices if the owner wants it comparable.
+- The SMA-based strategies' sub-period runs have no trend signal for their first 50 sessions (see above).
 
 ## Dead ends
 

@@ -30,7 +30,8 @@ class OptionsStore:
     def __init__(self, directory: Path | None):
         self.dir = Path(directory) if directory else None
         self._lock = threading.Lock()
-        self._sig: tuple[int, int] | None = None
+        self._sig: tuple[int, int, int, int] | None = None
+        self._meta: dict | None = None
         self._man: dict | None = None
         self._files: dict[tuple[str, str], dict] = {}
 
@@ -44,7 +45,7 @@ class OptionsStore:
             st = path.stat()
         except OSError:
             raise _unavailable() from None
-        sig = (st.st_mtime_ns, st.st_size)
+        sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         with self._lock:
             if sig == self._sig and self._man is not None:
                 return self._man
@@ -53,9 +54,10 @@ class OptionsStore:
                     raise ValueError("manifest too large")
                 man = json.loads(path.read_bytes())
                 files = self._index(man)
+                meta = self._meta_of(man)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 raise _unavailable() from None
-            self._sig, self._man, self._files = sig, man, files
+            self._sig, self._man, self._files, self._meta = sig, man, files, meta
             return man
 
     @staticmethod
@@ -84,14 +86,23 @@ class OptionsStore:
         return files
 
     # -- what the API serves ----------------------------------------------------------------------------------------
-    def meta(self) -> dict:
-        man = self._load()
+    @staticmethod
+    def _meta_of(man: dict) -> dict:
+        """What /meta serves. Built (and so validated) when the manifest is loaded: a malformed one is 503, never a 500."""
+        if not all(isinstance(s["label"], str) and isinstance(s["params"], list) for s in man["strategies"]):
+            raise ValueError("strategy entries")
+        if not isinstance(man["generated_at"], str) or not isinstance(man["citronix"]["commit"], str) or not isinstance(man["amount"], int):
+            raise ValueError("header fields")
         return {
             "generated_at": man["generated_at"], "source_commit": man["citronix"]["commit"], "amount": man["amount"],
             "benchmark": man["benchmark"], "strategies": man["strategies"], "periods": man["periods"],
             "summary": man["summary"],  # {period: {strategy | benchmark key: {cagr, max_dd}}}, for the picker
             "results": [{"strategy": r["strategy"], "period": r["period"]} for r in man["results"]],
         }
+
+    def meta(self) -> dict:
+        self._load()
+        return self._meta  # type: ignore[return-value]  (set by _load)
 
     def result(self, strategy: str | None, period: str | None) -> bytes:
         """The stored JSON of one result, byte for byte. 422 for a malformed or unknown name, 503 if the file is not

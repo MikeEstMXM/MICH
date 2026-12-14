@@ -126,7 +126,10 @@ class Verifier:
         jwk = self._keys.get(kid)
         if jwk is None:
             raise AuthError(401, "unknown signing key")
-        return jwt.PyJWK(jwk).key
+        try:
+            return jwt.PyJWK(jwk).key
+        except Exception:  # a malformed key in the published set: we cannot verify anything, so fail closed
+            raise AuthError(503, "unusable Access signing key") from None
 
     # -- the check ----------------------------------------------------------------------------------
     def verify(self, token: str | None) -> dict:

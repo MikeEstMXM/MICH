@@ -48,7 +48,7 @@ Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare 
   periods, `summary` {period: {strategy|SPY_BUY_HOLD: {cagr, max_dd}}}, per-file size + sha256). Same citronix commit + same code = no-op rerun.
 - Results have the shape of `/api/backtest` (series in dollars from `amount` = 10,000 at the period's first session, drawdowns, stats), but
   **stats come from `mich_engine.metrics` on citronix's daily NAV**, not from citronix, so they compare with the stock side. MICH blanks CAGR under
-  one year; here a period of >= 0.95 y (2020, 2022 are 0.997) gets the same formula applied and `stats.*.cagr_under_year: true`, so the page shows it.
+  one year; here a period of >= 0.95 y (2020 is 0.997, 2022 is 0.988) gets the same formula applied and `stats.*.cagr_under_year: true`, so the page shows it.
   Only real data: 2010-01-04..2023-12-29; the script refuses a store that reaches 2024+ (synthetic).
 - **API** (`mich_api/options.py`, `access.py`): `GET /api/options/meta` (strategies, periods, labels, params, summary), `GET /api/options/result?strategy=&period=`.
   The manifest is the only authority: names are matched against its lists, the file served is the one it lists (name pattern checked, no
@@ -56,8 +56,10 @@ Not public: `/options` and `/api/options/*` sit behind a path-scoped Cloudflare 
   422 bad/unknown strategy or period, 503 data missing or mid-rewrite. Responses `private, no-store`.
 - **Access JWT** on both routes, every request (pattern of `~/code/MikeEstMXM/courses/api`): `Cf-Access-Jwt-Assertion`, RS256 against
   `https://<team>/cdn-cgi/access/certs` (cached 1 h, 24 h grace), `aud`, `iss`, `exp`/`iat`, `email` on the allow-list. 401 missing/invalid,
-  403 wrong person, 503 cannot fetch keys or not configured (fails closed). Env: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS`
-  (all three or none), `MICH_OPTIONS_DIR`. The container needs outbound HTTPS to the team domain to fetch the keys.
+  403 wrong person, 503 cannot fetch keys or not configured (fails closed; a malformed setting is logged and disables the routes, the public site stays up). Env: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS`
+  (all three or none), `MICH_OPTIONS_DIR`.
+  The script locks `<out>/.run.lock`, deletes only its own `<STRATEGY>__<period>.json` files and builds everything in memory before writing.
+  `SPY_BUY_HOLD` is citronix's benchmark (whole shares, dividends held as 4.5% cash), start-date dependent: see decisions.md. The container needs outbound HTTPS to the team domain to fetch the keys.
 - The Next proxy forwards `Cf-Access-Jwt-Assertion` to the API for `options/meta` and `options/result` only; it opens no other path.
 - No warnings, disclaimers or editorial in the options data or UI (owner decision). Citronix main carries a known defect (LIFE-P0-02) in two
   strategies, accepted by the owner until upstream merges develop; deliberately not flagged.

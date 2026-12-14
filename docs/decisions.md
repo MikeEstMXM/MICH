@@ -234,3 +234,15 @@ Left open on purpose, and said plainly:
 - A ticker that was reused with no dormant gap or similar prices is not split.
 - No app icon / apple-touch-icon yet (@fancy offered to make one).
 - Signal strategies should be forced to next-open fills; add that switch with the first one.
+
+## S&P 500 change RKT/TECH was entered 10 days late (2026-12-14)
+
+- S&P DJI release 2026-12-01: Rocket Companies (RKT) replaces Bio-Techne (TECH) before the open on Fri 2026-12-04
+  (https://press.spglobal.com/2026-12-01-Rocket-Companies-Set-to-Join-S-P-500). Nobody entered the row in
+  `histdata/sp500/pending_changes.csv` until 2026-12-14; RKT was untagged on 2026-12-04..11 (6 sessions). TECH has no bars after
+  2026-12-01, so no wrongly tagged bars.
+- The process did not miss the change silently: the Wikipedia check warned on every daily run from 2026-12-07 (Wikipedia lagged
+  until then; RKT and TECH were both "wrong" in the same way before). But the warning is advisory only (status `warn`), and
+  nothing reads that status except a person. Entering announcements is manual by design (no free machine-readable source).
+- Not changed in code. Possible fix if it recurs: escalate the status to `error` (or notify) when the same Wikipedia diff
+  persists for 3+ daily runs.

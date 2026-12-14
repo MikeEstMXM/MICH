@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { GET, dynamic } from "../app/api/[...path]/route";
+import { GET, POST, dynamic } from "../app/api/[...path]/route";
 
 const call = (path: string[], url: string, headers: Record<string, string> = {}) =>
   GET(new NextRequest(url, { headers }), { params: Promise.resolve({ path }) });
@@ -78,5 +78,57 @@ describe("API proxy: never cached by Next", () => {
     const m = stubApi();
     await call(["options", "meta"], "http://x/api/options/meta", { "cf-access-jwt-assertion": "t" });
     expect((m.mock.calls[0] as unknown[])[1]).toMatchObject({ cache: "no-store" });
+  });
+});
+
+const post = (path: string[], body: string, headers: Record<string, string> = { "content-type": "application/json" }) =>
+  POST(new NextRequest("http://mich.example/api/" + path.join("/"), { method: "POST", body, headers }), { params: Promise.resolve({ path }) });
+
+describe("API proxy: paper trading", () => {
+  it("GET options/paper forwards the Access token like the other private reads", async () => {
+    const m = stubApi();
+    await call(["options", "paper"], "http://x/api/options/paper", { "cf-access-jwt-assertion": "tok" });
+    expect(sent(m).url).toBe("http://mich-sim-api:8000/api/options/paper?");
+    expect(sent(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+  });
+  it("POSTs only the three paper commands, with the token and the JSON body", async () => {
+    for (const c of ["start", "stop", "reinit"]) {
+      const m = stubApi();
+      const r = await post(["options", "paper", c], '{"x":1}', { "content-type": "application/json; charset=utf-8", "cf-access-jwt-assertion": "tok", "cf-connecting-ip": "1.2.3.4", origin: "http://mich.example", host: "mich.example" });
+      expect(r.status).toBe(200);
+      const init = (m.mock.calls[0] as unknown as [string, { method: string; body: string; headers: Record<string, string> }])[1];
+      expect(String((m.mock.calls[0] as unknown[])[0])).toBe(`http://mich-sim-api:8000/api/options/paper/${c}`);
+      expect(init.method).toBe("POST");
+      expect(init.body).toBe('{"x":1}');
+      expect(init.headers["cf-access-jwt-assertion"]).toBe("tok");
+      expect(init.headers["content-type"]).toBe("application/json");
+      expect("origin" in init.headers).toBe(false);
+    }
+  });
+  it("refuses every other POST without calling the API", async () => {
+    const m = stubApi();
+    for (const p of [["backtest"], ["options", "meta"], ["options", "result"], ["options", "paper"], ["options", "paper", "x"], ["options", "paper", "start", "x"], ["options", "paper", ".."]]) {
+      expect((await post(p, "{}")).status).toBe(404);
+    }
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("refuses anything but JSON (a cross-site form cannot send it), another origin, a cross-site fetch, and big bodies", async () => {
+    const m = stubApi();
+    expect((await post(["options", "paper", "stop"], "book=1", { "content-type": "application/x-www-form-urlencoded" })).status).toBe(415);
+    expect((await post(["options", "paper", "stop"], "{}", { "content-type": "text/plain" })).status).toBe(415);
+    expect((await post(["options", "paper", "stop"], "{}", { "content-type": "application/json", origin: "https://evil.example", host: "mich.example" })).status).toBe(403);
+    expect((await post(["options", "paper", "stop"], "{}", { "content-type": "application/json", origin: "null", host: "mich.example" })).status).toBe(403);
+    expect((await post(["options", "paper", "stop"], "{}", { "content-type": "application/json", "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await post(["options", "paper", "stop"], "x".repeat(5000))).status).toBe(413);
+    expect(m).not.toHaveBeenCalled();
+    expect((await post(["options", "paper", "stop"], "{}", { "content-type": "application/json", origin: "http://mich.example", host: "mich.example" })).status).toBe(200);
+  });
+  it("passes the API's answers through (422 refusal, 401) and turns an unreachable API into 502", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"refused"}}', { status: 422, headers: { "content-type": "application/json" } })));
+    expect((await post(["options", "paper", "start"], "{}")).status).toBe(422);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    expect((await post(["options", "paper", "start"], "{}")).status).toBe(401);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }));
+    expect((await post(["options", "paper", "start"], "{}")).status).toBe(502);
   });
 });

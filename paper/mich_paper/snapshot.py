@@ -36,7 +36,7 @@ def build(store: Store, *, next_run: datetime | None, trader_started: str, extra
     for b in store.q("SELECT * FROM books ORDER BY id"):
         pos = store.position_rows(b["id"])
         navs = store.q("SELECT day, kind, spot, nav FROM nav WHERE book_id=? ORDER BY day, kind", b["id"])
-        hist = [{"date": r["day"], "nav": round(r["nav"], 2), "spy": r["spot"]} for r in navs if r["kind"] in ("start", "eod")]
+        hist = [{"date": r["day"], "nav": round(r["nav"], 2), "spy": r["spot"], "kind": r["kind"]} for r in navs if r["kind"] in ("start", "eod")]
         live = b["status"] in ("starting", "running", "stopping")
         stock = sum(r["qty"] * marks.get(s, 0) for s, r in pos.items() if not parse_occ(s))
         opts = sum(r["qty"] * 100 * marks.get(s, r["avg_price"]) for s, r in pos.items() if parse_occ(s))

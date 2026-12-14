@@ -79,3 +79,6 @@ export type ApiFailure =
   | { kind: "timeout" } | { kind: "busy"; retryAfter: number } | { kind: "offline" }
   | { kind: "invalid"; message: string; code: string; field?: string; options?: string[] }
   | { kind: "server" };
+
+/** A third line on the composer's result: another strategy over the same sessions, drawn dashed (`label` names it). */
+export interface Overlay { label: string; portfolio: number[]; drawdown: number[]; stats: Stats }

@@ -4,7 +4,8 @@ import type { Stats } from "./types";
  *  the client for them, and the small pure helpers the page uses. */
 
 export interface OptionsParam { key: string; label: string; value: string; group?: string }
-export interface OptionsStrategy { key: string; label: string; description: string; params: OptionsParam[] }
+/** `mine`, `code_line` and `runs` are only on saved strategies (the composer): `runs` is each standard period's state (pending, queued, running, done, failed). */
+export interface OptionsStrategy { key: string; label: string; description: string; params: OptionsParam[]; mine?: boolean; code_line?: string; created?: string; spec_hash?: string; runs?: Record<string, string> }
 export interface OptionsPeriod { id: string; label: string; from: string; to: string; sessions: number }
 export interface OptionsMeta {
   generated_at: string; source_commit: string; amount: number;
@@ -13,6 +14,8 @@ export interface OptionsMeta {
   /** period id -> strategy key (or the benchmark key) -> headline numbers, for the picker */
   summary: Record<string, Record<string, { cagr: number; max_dd: number } | undefined>>;
   results: { strategy: string; period: string }[];
+  /** the composer's state: `enabled` = saved strategies and runs are configured; `date_min`/`date_max` = the dates the data covers */
+  composer?: { enabled: boolean; worker_up: boolean; date_min: string; date_max: string };
 }
 export interface OptionsResult {
   strategy: { key: string; label: string };
@@ -50,6 +53,10 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 export const getOptionsMeta = (signal?: AbortSignal) => getJson<OptionsMeta>("/api/options/meta", signal);
 export const getOptionsResult = (sel: Selection, signal?: AbortSignal) =>
   getJson<OptionsResult>(`/api/options/result?${new URLSearchParams({ strategy: sel.s, period: sel.p }).toString()}`, signal);
+
+/** Saved strategies, newest first (the picker's Mine group); the built-ins in manifest order. */
+export const mineOf = (meta: OptionsMeta): OptionsStrategy[] => meta.strategies.filter((s) => s.mine).sort((a, b) => ((b.created ?? "") < (a.created ?? "") ? -1 : (b.created ?? "") > (a.created ?? "") ? 1 : 0));
+export const builtinsOf = (meta: OptionsMeta): OptionsStrategy[] => meta.strategies.filter((s) => !s.mine);
 
 export const hasResult = (meta: OptionsMeta, s: string, p: string): boolean => meta.results.some((r) => r.strategy === s && r.period === p);
 

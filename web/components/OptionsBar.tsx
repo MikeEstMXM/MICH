@@ -1,7 +1,7 @@
 import { Icon } from "./Icon";
 
-/** The app bar of the two private pages: backtest and paper are real pages, so the tabs are links (spec: design/paper). */
-export function OptionsBar({ current, theme, flipTheme }: { current: "backtest" | "paper"; theme: string; flipTheme: () => void }) {
+/** The app bar of the private pages: backtest, paper and compose are real pages, so the tabs are links (specs: design/paper, design/composer). */
+export function OptionsBar({ current, theme, flipTheme }: { current: "backtest" | "paper" | "compose"; theme: string; flipTheme: () => void }) {
   return (
     <header className="appbar appbar--sticky">
       <a className="appbar-home" href="https://g1zoolu.com">
@@ -19,6 +19,7 @@ export function OptionsBar({ current, theme, flipTheme }: { current: "backtest" 
       <nav className="appbar-tabs opt-tabs" aria-label="Options">
         <a href="/options" aria-current={current === "backtest" ? "page" : undefined}>backtest</a>
         <a href="/options/paper" aria-current={current === "paper" ? "page" : undefined}>paper</a>
+        <a href="/options/compose" aria-current={current === "compose" ? "page" : undefined}>compose</a>
       </nav>
     </header>
   );

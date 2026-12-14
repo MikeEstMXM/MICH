@@ -2,6 +2,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OptionsMeta, OptionsResult, Selection } from "@/lib/options";
 import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, shortPeriod, hasResult } from "@/lib/options";
+import type { Saved } from "@/lib/compose";
+import { getSaved } from "@/lib/compose";
+import { savedFacts } from "@/lib/compose-draft";
+import { codeLine } from "@/lib/meta";
 import type { PaperState } from "@/lib/paper";
 import { getPaperState } from "@/lib/paper";
 import { useTheme } from "@/lib/useTheme";
@@ -44,6 +48,7 @@ export function Options() {
   const [theme, flipTheme] = useTheme();
   const [paper, setPaper] = useState<PaperState | null>(null); // null until it arrives, and when the paper API is down: no Start block then
   const [toast, setToast] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Saved[]>([]); // the saved strategies with their specs, fetched when one is on screen
   const cache = useRef(new Map<string, OptionsResult>());
   const titleBtn = useRef<HTMLButtonElement>(null);
   const sheetRoot = useRef<HTMLDivElement>(null);
@@ -75,7 +80,7 @@ export function Options() {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!meta || !sel) return;
-    const key = `${sel.s}|${sel.p}`;
+    const key = `${sel.s}|${sel.p}|${meta.strategies.find((x) => x.key === sel.s)?.spec_hash ?? ""}`; // a saved strategy that was overwritten has new results under the same id
     setResFail(null);
     const hit = cache.current.get(key);
     if (hit) { setShown({ key, data: hit }); setSlow(false); return; }
@@ -95,6 +100,27 @@ export function Options() {
     }).finally(() => clearTimeout(timer));
     return () => { ctl.abort(); clearTimeout(timer); setSlow(false); };
   }, [meta, sel, retry]);
+
+  // ---- a saved strategy whose period is still being run: look again until it lands (the page shows the skeleton meanwhile) ----
+  const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
+  const runs = Object.values(strategy?.runs ?? {});
+  const waiting = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && runs.some((r) => r !== "failed" && r !== "done"));
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
+    return () => clearInterval(t);
+  }, [waiting]);
+  const runFailed = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && !waiting);
+  // the spec of a saved strategy (for its Settings): fetched once per version of it
+  const mineKey = strategy?.mine ? strategy.key : null, mineHash = strategy?.spec_hash;
+  useEffect(() => {
+    if (!mineKey) return;
+    const ctl = new AbortController();
+    getSaved(ctl.signal).then((r) => { if (!ctl.signal.aborted) setSaved(r.strategies); }).catch(() => { /* the facts just stay empty */ });
+    return () => ctl.abort();
+  }, [mineKey, mineHash]);
+  const shownStrategy = meta && shown ? meta.strategies.find((x) => x.key === shown.data.strategy.key) : undefined; // what is on screen can trail the pick
+  const shownSaved = shownStrategy?.mine ? saved.find((x) => x.id === shownStrategy.key && x.spec_hash === shownStrategy.spec_hash) : undefined;
 
   // ---- URL and saved pick follow the selection (not while the sheet is open: Back is closing it) -------------------
   useEffect(() => {
@@ -150,7 +176,6 @@ export function Options() {
   const pickS = (s: string) => { if (meta && sel) setSel(pickStrategy(meta, sel, s)); if (open) closeSheet(); };
   const pickP = (p: string) => { if (sel) setSel({ s: sel.s, p }); };
 
-  const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
   const failure = fail ?? null;
 
   return (
@@ -170,18 +195,21 @@ export function Options() {
             <>
               <div className="opt-head">
                 {wide ? (
-                  <div className="strat-title"><span className="nm">{strategy.label}</span><span className="code">{strategy.key}</span></div>
+                  <div className="strat-title"><span className="nm">{strategy.label}</span><span className="code">{strategy.mine ? codeLine(strategy.code_line ?? "") : strategy.key}</span></div>
                 ) : (
                   <button ref={titleBtn} className="strat-title" aria-haspopup="dialog" onClick={openSheet}>
-                    <span className="nm">{strategy.label}</span><Icon name="nav-arrow-down" /><span className="code">{strategy.key}</span>
+                    <span className="nm">{strategy.label}</span><Icon name="nav-arrow-down" /><span className="code">{strategy.mine ? codeLine(strategy.code_line ?? "") : strategy.key}</span>
                   </button>
                 )}
                 <PeriodSwitch meta={meta} sel={sel} onPick={pickP} />
               </div>
               {resFail ? <Panel kind={resFail} onRetry={() => setRetry((n) => n + 1)} />
+                : waiting ? <Skeleton />
+                : runFailed ? <p className="start-why">This period did not run</p>
                 : slow || !shown ? (slow ? <Skeleton /> : null)
-                : <OptionsResults result={shown.data} strategy={meta.strategies.find((x) => x.key === shown.data.strategy.key) ?? strategy} log={log} setLog={setLog}
-                  start={<StartBlock key={shown.data.strategy.key} code={shown.data.strategy.key} label={shown.data.strategy.label} state={paper} onStarted={startedSoon} onRefresh={() => void loadPaper()} onSignedOut={() => setFail("signin")} />} />}
+                : <OptionsResults result={shown.data} strategy={shownStrategy ?? strategy} log={log} setLog={setLog}
+                  mine={shownStrategy?.mine ? { id: shownStrategy.key, sentence: shownStrategy.description, facts: shownSaved ? savedFacts(shownSaved.spec) : [] } : null}
+                  start={shownStrategy?.mine ? undefined : <StartBlock key={shown.data.strategy.key} code={shown.data.strategy.key} label={shown.data.strategy.label} state={paper} onStarted={startedSoon} onRefresh={() => void loadPaper()} onSignedOut={() => setFail("signin")} />} />}
             </>
           )}
         </section>

@@ -29,8 +29,12 @@ def summary_of(core: dict) -> dict:
     return {"cagr": s["cagr"], "max_dd": s["max_drawdown"]["depth"], "end_value": s["end_value"]}
 
 
+PRIORITIES = {"user": 0, "prerun": 1}   # a person's own Run goes before the save-time pre-runs (nothing running is interrupted)
+
+
 class Job:
-    def __init__(self, spec: dict, spec_hash_: str, d_from: str, d_to: str, ref: str | None) -> None:
+    def __init__(self, spec: dict, spec_hash_: str, d_from: str, d_to: str, ref: str | None, priority: str = "user") -> None:
+        self.priority = priority
         self.id = uuid.uuid4().hex[:16]
         self.spec, self.hash, self.d_from, self.d_to, self.ref = spec, spec_hash_, d_from, d_to, ref
         self.status = "queued"
@@ -46,13 +50,17 @@ class Job:
     def key(self) -> tuple[str, str, str]:
         return (self.hash, self.d_from, self.d_to)
 
+    @property
+    def order(self) -> tuple[int, float]:
+        return (PRIORITIES[self.priority], self.queued_at)
+
 
 class Jobs:
     def __init__(self, cache: Cache, run: Callable[[dict, str, str, float], dict], timeout_s: float = 900.0, max_queue: int = 30,
                  keep: int = 300) -> None:
         self.cache, self._run, self.timeout_s, self.max_queue, self.keep = cache, run, timeout_s, max_queue, keep
         self._lock = threading.Condition()
-        self._queue: collections.deque[Job] = collections.deque()
+        self._queue: list[Job] = []
         self._jobs: dict[str, Job] = {}
         self._current: Job | None = None
         self._recent: collections.deque[float] = collections.deque(maxlen=20)   # seconds of real (uncached) runs
@@ -68,15 +76,19 @@ class Jobs:
             self._lock.notify_all()
 
     # ---- API used by the server ----
-    def submit(self, spec_in: Any, d_from: Any, d_to: Any, ref: str | None = None) -> Job:
+    def submit(self, spec_in: Any, d_from: Any, d_to: Any, ref: str | None = None, priority: str = "user") -> Job:
+        if priority not in PRIORITIES:
+            raise ValueError("priority must be user or prerun")
         spec = validate(spec_in)               # SpecError -> the server answers 422
         d_from, d_to = check_dates(d_from, d_to)
         h = spec_hash(spec)
         with self._lock:
             for j in list(self._queue) + ([self._current] if self._current else []):
                 if j.key == (h, d_from, d_to):
+                    if j.status == "queued" and PRIORITIES[priority] < PRIORITIES[j.priority]:
+                        j.priority = priority   # a person asked for what was only a pre-run: it moves up
                     return j
-            job = Job(spec, h, d_from, d_to, ref)
+            job = Job(spec, h, d_from, d_to, ref, priority)
             hit = self.cache.get(h, d_from, d_to)
             if hit is not None:
                 job.status, job.cached = "done", True
@@ -103,22 +115,28 @@ class Jobs:
 
     def view(self, job: Job) -> dict:
         with self._lock:
-            ahead = None
-            if job.status == "queued":
-                ahead = sum(1 for j in self._queue if j.queued_at < job.queued_at) + (1 if self._current else 0)
+            ahead = self._ahead(job)
             now = time.time()
-            return {"id": job.id, "status": job.status, "ref": job.ref, "cached": job.cached, "ahead": ahead,
+            return {"id": job.id, "status": job.status, "ref": job.ref, "cached": job.cached, "ahead": ahead, "priority": job.priority,
+                    "started_at": None if job.started_at is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(job.started_at)),
                     "queued_s": round((job.started_at or now) - job.queued_at, 1),
                     "run_s": None if job.started_at is None else round((job.finished_at or now) - job.started_at, 1),
                     "error": job.error, "summary": job.summary, "from": job.d_from, "to": job.d_to,
                     "spec_hash": job.hash, "spec": job.spec, "eta_s": self._eta(job)}
 
+    def _ahead(self, job: Job) -> int | None:
+        """Jobs that will run before this one: 0 while it runs, None once it is over."""
+        if job.status == "running":
+            return 0
+        if job.status != "queued":
+            return None
+        return sum(1 for j in self._queue if j.order < job.order) + (1 if self._current else 0)
+
     def _eta(self, job: Job) -> float | None:
         if job.status in ("done", "failed") or not self._recent:
             return None
         typical = sorted(self._recent)[len(self._recent) // 2]
-        ahead = sum(1 for j in self._queue if j.queued_at < job.queued_at) + (1 if self._current else 0) if job.status == "queued" else 0
-        return round(typical * (ahead + 1), 0)
+        return round(typical * ((self._ahead(job) or 0) + 1), 0)
 
     def stats(self) -> dict:
         with self._lock:
@@ -134,7 +152,8 @@ class Jobs:
                     self._lock.wait()
                 if self._stop:
                     return
-                job = self._queue.popleft()
+                job = min(self._queue, key=lambda j: j.order)
+                self._queue.remove(job)
                 job.status, job.started_at = "running", time.time()
                 self._current = job
             try:

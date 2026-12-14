@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 from mich_composer import preview as pv
 from mich_composer import spec as sp
-from mich_composer.describe import describe, params
+from mich_composer.describe import code_line, describe, params
 from mich_composer.shape import wrap
 from mich_composer.templates import templates
 
@@ -52,8 +52,10 @@ def unavailable(msg: str = "The strategy composer is not available right now.") 
 
 
 def spec_error(e: sp.SpecError) -> ApiError:
+    """422 naming the first problem, plus every problem as `errors` ({field, message, leg}) and as blocking `facts` ({leg, text, blocking})."""
     first = e.errors[0]
-    return bad("invalid_spec", f"{first['field']}: {first['message']}" if first["field"] else first["message"], first["field"] or None, errors=e.errors)
+    facts = [{"leg": x.get("leg"), "text": x["message"], "blocking": True} for x in e.errors]
+    return bad("invalid_spec", first["message"], first["field"] or None, errors=e.errors, facts=facts)
 
 
 def parse_spec(spec: Any) -> dict:
@@ -162,11 +164,18 @@ class Composer:
     # -- preview and templates (no worker, no database) --
     def preview(self, spec_in: Any) -> dict:
         spec = parse_spec(spec_in)
-        spot, as_of = self._spot()
-        mc = pv.min_capital(spec, spot)
+        try:
+            spot, as_of = self._spot()
+        except ApiError:
+            spot, as_of = None, None   # the shape does not need the price; strikes then read on a 100-dollar SPY
+        S0 = spot or 100.0
+        mc = pv.min_capital(spec, S0) if spot else {"amount": None, "reason": "SPY's latest price is not available right now"}
         mc["spot_as_of"] = as_of
-        return {"spec": spec, "spec_hash": sp.spec_hash(spec), "description": describe(spec), "params": params(spec),
-                "payoff": pv.payoff(spec, spot), "min_capital": mc}
+        pay = pv.payoff(spec, S0)
+        return {"spec": spec, "spec_hash": sp.spec_hash(spec), "sentence": describe(spec), "code_line": code_line(spec), "params": params(spec),
+                "spot": spot, "spot_as_of": as_of, "curve": pay["curve"], "reference": pay["reference"], "legs": pv.legs_today(spec, S0),
+                "min_capital": mc, "facts": pv.facts(spec), "notes": pay["notes"], "assumptions": pv.ASSUMPTIONS,
+                "basis": "P&L as a fraction of capital at expiry, net of estimated premiums; SPY move as a fraction"}
 
     @staticmethod
     def templates() -> dict:
@@ -192,14 +201,14 @@ class Composer:
             spec = parse_spec(b["spec"])
         d_from, d_to = parse_dates(b)
         self._throttle()
-        code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": d_from, "to": d_to,
+        code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": d_from, "to": d_to, "priority": "user",
                                                        **({"ref": b["strategy"]} if "strategy" in b else {})})
         return self._passthrough(code, out, 202)
 
     @staticmethod
     def _passthrough(code: int, out: dict, ok_status: int) -> tuple[int, dict]:
         if code in (200, 202) and "job" in out:
-            return (200 if code == 200 else ok_status), {"job": public_job(out["job"])}
+            return (200 if code == 200 else ok_status), public_job(out["job"])
         err = out.get("error") or {}
         if code == 422:
             raise ApiError(422, err.get("code", "invalid_spec"), err.get("message", "invalid"), extra={k: v for k, v in err.items() if k == "errors"})
@@ -215,8 +224,7 @@ class Composer:
             raise ApiError(404, "unknown_job", "No such run. It may have been lost when the worker restarted; start it again.")
         if code != 200 or "job" not in out:
             raise unavailable("The composer worker could not answer.")
-        job = public_job(out["job"])
-        res: dict = {"job": job}
+        res = public_job(out["job"])
         if "result" in out:
             spec = out["job"].get("spec") or sp.validate({"version": 1, "core": {"spy_pct": 100}})
             ref = out["job"].get("ref")
@@ -243,8 +251,10 @@ class Composer:
             raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
         return json.loads(row["spec"])
 
-    def save(self, body: object) -> dict:
-        b = only_keys(body, {"name", "spec"})
+    def save(self, body: object) -> tuple[int, dict]:
+        """Create a saved strategy (201), or overwrite the one named by `id` (200): there is no save-as. A changed spec drops its old
+        results and queues the five periods again; a rename alone keeps them."""
+        b = only_keys(body, {"id", "name", "spec"})
         spec = parse_spec(b.get("spec"))
         name = b.get("name", spec["name"])
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > sp.NAME_MAX or any(ord(c) < 32 for c in name):
@@ -252,27 +262,40 @@ class Composer:
         name = name.strip()
         spec = {**spec, "name": name}
         h = sp.spec_hash(spec)
+        sid = b.get("id")
+        if sid is not None and (not isinstance(sid, str) or not ID_RE.match(sid)):
+            raise bad("invalid_strategy", "not a saved strategy id", "id")
+        periods = self._periods()
         with closing(self._db()) as db:
-            if db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
+            old = db.execute("select * from strategies where id=?", (sid,)).fetchone() if sid else None
+            if sid and old is None:
+                raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+            if old is None and db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
                 raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
-            same = db.execute("select id, name from strategies where spec_hash=?", (h,)).fetchone()
+            same = db.execute("select id, name from strategies where spec_hash=? and id is not ?", (h, sid)).fetchone()
             if same:
                 raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
-            sid = ""
-            for _ in range(20):
-                sid = "MINE_" + secrets.token_hex(4).upper()
-                if not db.execute("select 1 from strategies where id=?", (sid,)).fetchone():
-                    break
-            try:
-                db.execute("insert into strategies(id,name,name_key,spec,spec_hash,created_at) values (?,?,?,?,?,?)",
-                           (sid, name, name.casefold(), json.dumps(spec, separators=(",", ":")), h, _now()))
-            except sqlite3.IntegrityError:
-                raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.") from None
-            for per in self._periods():
-                db.execute("insert into runs(strategy_id,period,status,updated_at) values (?,?,?,?)", (sid, per["id"], "pending", _now()))
-        self._last_reconcile = 0.0
+            clash = db.execute("select id from strategies where name_key=? and id is not ?", (name.casefold(), sid)).fetchone()
+            if clash:
+                raise ApiError(409, "name_taken", f"You already have a strategy called '{name}'.", extra={"id": clash["id"]})
+            text = json.dumps(spec, separators=(",", ":"))
+            if old is None:
+                for _ in range(20):
+                    sid = "MINE_" + secrets.token_hex(4).upper()
+                    if not db.execute("select 1 from strategies where id=?", (sid,)).fetchone():
+                        break
+                db.execute("insert into strategies(id,name,name_key,spec,spec_hash,created_at) values (?,?,?,?,?,?)", (sid, name, name.casefold(), text, h, _now()))
+                fresh = True
+            else:
+                db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
+                fresh = old["spec_hash"] != h
+                if fresh:
+                    db.execute("delete from runs where strategy_id=?", (sid,))
+            if fresh:
+                for per in periods:
+                    db.execute("insert into runs(strategy_id,period,status,updated_at) values (?,?,?,?)", (sid, per["id"], "pending", _now()))
         self.reconcile(force=True)
-        return self.one(sid)
+        return (201 if old is None else 200), self.one(sid)
 
     def delete(self, sid: str) -> dict:
         if not ID_RE.match(sid or ""):
@@ -289,7 +312,8 @@ class Composer:
     def _entry(self, db: sqlite3.Connection, r: sqlite3.Row) -> dict:
         spec = json.loads(r["spec"])
         return {"id": r["id"], "key": r["id"], "name": r["name"], "label": r["name"], "description": describe(spec), "params": params(spec),
-                "spec": spec, "spec_hash": r["spec_hash"], "created_at": r["created_at"], "mine": True, "runs": self._runs_of(db, r["id"])}
+                "code_line": code_line(spec), "sentence": describe(spec), "spec": spec, "spec_hash": r["spec_hash"], "created": r["created_at"],
+                "mine": True, "runs": self._runs_of(db, r["id"])}
 
     def one(self, sid: str) -> dict:
         with closing(self._db()) as db:
@@ -343,7 +367,7 @@ class Composer:
             else:
                 return
         else:
-            code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": per["from"], "to": per["to"], "ref": r["strategy_id"]})
+            code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": per["from"], "to": per["to"], "ref": r["strategy_id"], "priority": "prerun"})
             if code in (200, 202) and "job" in out:
                 job = out["job"]
             elif code == 429:
@@ -369,7 +393,7 @@ class Composer:
             for r in rows:
                 e = self._entry(db, r)
                 out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True,
-                              "spec_hash": e["spec_hash"], "created_at": e["created_at"],
+                              "code_line": e["code_line"], "spec_hash": e["spec_hash"], "created": e["created"],
                               "runs": {p: v["status"] for p, v in e["runs"].items()}})
                 for p, v in e["runs"].items():
                     if v["status"] == "done":
@@ -402,12 +426,29 @@ class Composer:
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
+def short_error(e: str | None) -> str | None:
+    """A short lower-case reason for the page: `timed out after 4 minutes`, `the worker stopped, try again`, or the message itself."""
+    if not e:
+        return None
+    m = re.match(r"timed out after (\d+) s", e)
+    if m:
+        mins = int(m.group(1)) / 60
+        return f"timed out after {mins:g} minute{'s' if mins != 1 else ''}"
+    if "runner" in e:
+        return "the worker stopped, try again"
+    msg = re.sub(r"^[A-Za-z_.]+(Error|Exception): ", "", e).strip().rstrip(".")
+    return (msg[:1].lower() + msg[1:])[:100] or "the run failed"
+
+
 def public_job(j: dict) -> dict:
-    return {k: j.get(k) for k in ("id", "status", "cached", "ahead", "queued_s", "run_s", "eta_s", "error", "summary", "from", "to")}
+    """What the page needs: id, status (queued|running|done|failed), ahead (jobs before it), started_at, a short error, timings."""
+    out = {k: j.get(k) for k in ("id", "status", "cached", "ahead", "started_at", "queued_s", "run_s", "eta_s", "summary", "from", "to")}
+    out["error"] = short_error(j.get("error"))
+    return out
 
 
 def limits() -> dict:
     return {"max_legs": sp.MAX_LEGS, "max_saved": MAX_SAVED, "date_min": sp.DATA_FIRST, "date_max": sp.DATA_LAST, "min_range_days": sp.MIN_RANGE_DAYS,
-            "name_max": sp.NAME_MAX, "core_pct": [0, 100], "pct_of_spot": list(sp.PCT_OF_SPOT), "delta": list(sp.DELTA), "dte": list(sp.DTE),
+            "name_max": sp.NAME_MAX, "dte": list(sp.DTE), "core_pct": [0, 100], "pct_of_spot": list(sp.PCT_OF_SPOT), "delta": list(sp.DELTA),
             "per_100_shares": list(sp.PER_100), "risk_budget_pct": list(sp.RISK_BUDGET_PCT), "sma_days": list(sp.SMA_DAYS), "iv_pct": list(sp.IV_PCT),
             "take_profit_pct": list(sp.TAKE_PROFIT_PCT), "stop_loss_pct": list(sp.STOP_LOSS_PCT), "slippage": list(sp.SLIPPAGE)}

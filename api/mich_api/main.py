@@ -390,7 +390,8 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     async def composer_save(request: Request):
         signed_in(request)
         body = await composer_body(request)
-        return JSONResponse(await run_in_threadpool(comp.save, body), status_code=201, headers=private)
+        status, out = await run_in_threadpool(comp.save, body)
+        return JSONResponse(out, status_code=status, headers=private)
 
     @app.delete("/api/options/strategies/{sid}")
     def composer_delete(request: Request, sid: str):

@@ -21,12 +21,12 @@ SCHEMA_VERSION = 1
 
 # ---- bounds (one place: the docs, the UI limits and the tests all quote these) ----------------------------------------
 MAX_LEGS = 4
-NAME_MAX = 60
+NAME_MAX = 40
 PCT_OF_SPOT = (50.0, 200.0)
 DELTA = (0.02, 0.95)
-DTE = (7, 180)
+DTE = (7, 180)   # one setting for the whole strategy
 PER_100 = (0.05, 5.0)
-RISK_BUDGET_PCT = (0.1, 10.0)
+RISK_BUDGET_PCT = (0.1, 5.0)   # percent of capital a bought leg may spend on premium in a year
 SMA_DAYS = (5, 400)
 IV_PCT = (5.0, 150.0)
 TAKE_PROFIT_PCT = (1.0, 1000.0)   # of the premium for a sold option (so at most 100), of the cost for a bought one
@@ -39,6 +39,7 @@ NO_QUOTE = ("skip", "use_last", "use_last_or_zero")
 EXITS = ("expiry", "close_at_dte", "take_profit_pct", "stop_loss_pct")
 ABOVE_BELOW = ("above", "below")
 DEFAULT_SLIPPAGE = 0.05
+DEFAULT_DTE = 30
 DATA_FIRST = "2010-01-04"   # the options data this is backtested on
 DATA_LAST = "2023-12-29"
 MIN_RANGE_DAYS = 30
@@ -60,7 +61,8 @@ class _Errs:
 
     def add(self, field: str, message: str) -> None:
         if len(self.items) < MAX_ERRORS + 1:
-            self.items.append({"field": field, "message": message})
+            m = re.match(r"legs\[(\d+)\]", field)
+            self.items.append({"field": field, "message": message, "leg": int(m.group(1)) if m else None})
 
     def raise_if_any(self) -> None:
         if self.items:
@@ -123,8 +125,8 @@ def validate(spec: Any) -> dict:
     """The normalised spec, or SpecError. Never mutates its argument."""
     e = _Errs()
     if not isinstance(spec, dict):
-        raise SpecError([{"field": "", "message": "the spec must be a JSON object"}])
-    _only_keys(e, "", spec, {"version", "name", "core", "legs", "when", "execution"}, {"version", "core"})
+        raise SpecError([{"field": "", "message": "the spec must be a JSON object", "leg": None}])
+    _only_keys(e, "", spec, {"version", "name", "core", "dte", "legs", "when", "execution"}, {"version", "core"})
     out: dict[str, Any] = {"version": SCHEMA_VERSION}
     v = spec.get("version")
     if "version" in spec and (isinstance(v, bool) or v != SCHEMA_VERSION):
@@ -137,6 +139,8 @@ def validate(spec: Any) -> dict:
     out["name"] = name.strip()
 
     core_pct = _core(e, spec.get("core"), out)
+    dte = _whole(e, "dte", spec.get("dte", DEFAULT_DTE), *DTE, " days (one expiry for the whole strategy)")
+    out["dte"] = dte if dte is not None else DEFAULT_DTE
     legs = _legs(e, spec.get("legs", []), out)
     _when(e, spec.get("when", {}), out)
     _execution(e, spec.get("execution", {}), out)
@@ -163,22 +167,20 @@ def _legs(e: _Errs, legs: Any, out: dict) -> list | None:
     if len(legs) > MAX_LEGS:
         e.add("legs", f"at most {MAX_LEGS} legs")
         legs = legs[:MAX_LEGS]
-    out["legs"] = [_leg(e, f"legs[{i}]", leg) for i, leg in enumerate(legs)]
+    out["legs"] = [_leg(e, f"legs[{i}]", leg, out["dte"]) for i, leg in enumerate(legs)]
     return out["legs"]
 
 
-def _leg(e: _Errs, p: str, leg: Any) -> dict:
+def _leg(e: _Errs, p: str, leg: Any, dte: int) -> dict:
     if not isinstance(leg, dict):
         e.add(p, "must be an object")
         return {}
-    _only_keys(e, p, leg, {"side", "type", "strike", "dte", "qty", "exit"}, {"side", "type", "strike", "dte", "qty"})
+    _only_keys(e, p, leg, {"side", "type", "strike", "qty", "exit"}, {"side", "type", "strike", "qty"})
     res: dict[str, Any] = {}
     res["side"] = _one_of(e, f"{p}.side", leg.get("side"), SIDES) if "side" in leg else None
     res["type"] = _one_of(e, f"{p}.type", leg.get("type"), TYPES) if "type" in leg else None
     res["strike"] = _strike(e, f"{p}.strike", leg.get("strike")) if "strike" in leg else None
-    dte = _whole(e, f"{p}.dte", leg.get("dte"), *DTE, " days") if "dte" in leg else None
-    res["dte"] = dte
-    res["qty"] = _qty(e, f"{p}.qty", leg.get("qty")) if "qty" in leg else None
+    res["qty"] = _qty(e, f"{p}.qty", leg.get("qty"), res["side"]) if "qty" in leg else None
     res["exit"] = _exit(e, f"{p}.exit", leg.get("exit", {"type": "expiry"}), dte, res["side"])
     return res
 
@@ -202,7 +204,7 @@ def _strike(e: _Errs, p: str, s: Any) -> dict | None:
     return None if v is None else {"delta": _tidy(v)}
 
 
-def _qty(e: _Errs, p: str, q: Any) -> dict | None:
+def _qty(e: _Errs, p: str, q: Any, side: str | None) -> dict | None:
     if not isinstance(q, dict):
         e.add(p, "must be an object: {\"per_100_shares\": 1} or {\"risk_budget_pct\": 1}")
         return None
@@ -214,7 +216,10 @@ def _qty(e: _Errs, p: str, q: Any) -> dict | None:
     if "per_100_shares" in q:
         v = _number(e, f"{p}.per_100_shares", q["per_100_shares"], *PER_100, " (contracts per 100 shares held)")
         return None if v is None else {"per_100_shares": _tidy(v)}
-    v = _number(e, f"{p}.risk_budget_pct", q["risk_budget_pct"], *RISK_BUDGET_PCT, " (percent of capital)")
+    if side == "sell":
+        e.add(f"{p}.risk_budget_pct", "Budget sizing is for bought options only: a sold option is sized per 100 shares")
+        return None
+    v = _number(e, f"{p}.risk_budget_pct", q["risk_budget_pct"], *RISK_BUDGET_PCT, " (percent of capital a year)")
     return None if v is None else {"risk_budget_pct": _tidy(v)}
 
 
@@ -230,8 +235,7 @@ def _exit(e: _Errs, p: str, x: Any, dte: int | None, side: str | None) -> dict |
         return {"type": "expiry"}
     if kind == "close_at_dte":
         _only_keys(e, p, x, {"type", "dte"}, {"dte"})
-        hi = (dte - 1) if dte else DTE[1] - 1
-        v = _whole(e, f"{p}.dte", x.get("dte"), 1, max(1, hi), " days left (less than the leg's own days to expiry)") if "dte" in x else None
+        v = _whole(e, f"{p}.dte", x.get("dte"), 1, max(1, dte - 1), " days left (less than the strategy's days to expiry)") if "dte" in x else None
         return None if v is None else {"type": kind, "dte": v}
     if kind in ("take_profit_pct", "stop_loss_pct"):
         _only_keys(e, p, x, {"type", "pct"}, {"pct"})
@@ -288,49 +292,37 @@ def _execution(e: _Errs, x: Any, out: dict) -> None:
 
 def _cross_checks(e: _Errs, core_pct: float, legs: list[dict]) -> None:
     """The rules that look at more than one field. Only runs when every leg parsed (a broken leg has already been reported)."""
-    if any(not leg or any(leg.get(k) is None for k in ("side", "type", "strike", "dte", "qty", "exit")) for leg in legs):
+    if any(not leg or any(leg.get(k) is None for k in ("side", "type", "strike", "qty", "exit")) for leg in legs):
         return
     if core_pct == 0 and not legs:
         e.add("core.spy_pct", "nothing to run: hold some SPY or add a leg")
     per100 = [(i, l) for i, l in enumerate(legs) if "per_100_shares" in l["qty"]]
-    budget = [(i, l) for i, l in enumerate(legs) if "risk_budget_pct" in l["qty"]]
     if core_pct == 0:
         for i, _ in per100:
-            e.add(f"legs[{i}].qty", "per-100-shares sizing needs SPY in the core (with no shares there is nothing to size against)")
-    # no naked calls: paper level 3 does not allow them, and a backtest of one would be a fiction.
-    short_calls = [(i, l) for i, l in per100 if l["side"] == "sell" and l["type"] == "call"]
-    covered = sum(l["qty"]["per_100_shares"] for _, l in short_calls)
-    if short_calls and covered > 1.0 + 1e-9:
-        e.add(f"legs[{short_calls[-1][0]}].qty.per_100_shares",
-              f"sold calls cover {_fmt(round(covered, 4))} contracts per 100 shares held; at most 1 (no uncovered short calls)")
-    for i, l in budget:
-        if l["side"] == "sell" and l["type"] == "call":
-            longs = sum(1 for _, m in budget if m["side"] == "buy" and m["type"] == "call")
-            shorts = sum(1 for _, m in budget if m["side"] == "sell" and m["type"] == "call")
-            if longs < shorts:
-                e.add(f"legs[{i}].qty", "a sold call sized by risk budget must be paired with a bought call (a call spread): risk would be unlimited")
-            break
+            e.add(f"legs[{i}].qty", "Sized per 100 shares · none held")
+    else:
+        # no naked calls: paper level 3 does not allow them, and a backtest of one would be a fiction. A sold call is covered by
+        # the shares held (1 contract per 100) plus bought calls (same expiry, so a call spread is limited whatever the strikes).
+        sold = [(i, l) for i, l in per100 if l["side"] == "sell" and l["type"] == "call"]
+        bought = sum(l["qty"].get("per_100_shares", 0) for l in legs if l["side"] == "buy" and l["type"] == "call" and "per_100_shares" in l["qty"])
+        if sold and sum(l["qty"]["per_100_shares"] for _, l in sold) > 1.0 + bought + 1e-9:
+            e.add(f"legs[{sold[-1][0]}].qty.per_100_shares", "Needs 100 shares per short call")
     # a sold put sized by shares needs a bought put of at least the same size (a spread), or it is a naked short put
-    sp = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "sell" and l["type"] == "put")
+    sp_ = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "sell" and l["type"] == "put")
     bp = sum(l["qty"]["per_100_shares"] for _, l in per100 if l["side"] == "buy" and l["type"] == "put")
-    if sp > bp + 1e-9:
+    if sp_ > bp + 1e-9:
         idx = [i for i, l in per100 if l["side"] == "sell" and l["type"] == "put"][-1]
-        e.add(f"legs[{idx}].qty.per_100_shares",
-              f"sold puts ({_fmt(round(sp, 4))} per 100 shares) are bigger than bought puts ({_fmt(round(bp, 4))}): that is a naked short put; "
-              "buy a put at least as large, or size the legs by risk budget")
-    pcts = {l["qty"]["risk_budget_pct"] for _, l in budget}
-    if len(pcts) > 1:
-        e.add(f"legs[{budget[-1][0]}].qty.risk_budget_pct", "all legs sized by risk budget share one budget: use the same percent on each")
+        e.add(f"legs[{idx}].qty.per_100_shares", "A sold put needs a bought put of at least the same size (no naked short puts)")
     seen: dict[tuple, int] = {}
     for i, l in enumerate(legs):
         s = l["strike"]
-        ident = (l["type"], l["dte"], s.get("pct_of_spot"), s.get("delta"), s.get("snap"))
+        ident = (l["type"], s.get("pct_of_spot"), s.get("delta"), s.get("snap"))
         key = (l["side"],) + ident
         opp = ("sell" if l["side"] == "buy" else "buy",) + ident
         if key in seen:
-            e.add(f"legs[{i}]", f"the same as leg {seen[key]}: use one leg with a larger size")
+            e.add(f"legs[{i}]", f"The same as leg {seen[key] + 1}: use one leg with a larger size")
         elif opp in seen:
-            e.add(f"legs[{i}]", f"cancels leg {seen[opp]} (the same {l['type']} bought and sold)")
+            e.add(f"legs[{i}]", f"Cancels leg {seen[opp] + 1}")
         seen.setdefault(key, i)
 
 

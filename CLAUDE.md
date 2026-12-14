@@ -213,9 +213,31 @@ Branch `paper/v1`. Runs citronix strategies as **books** in the owner's Alpaca *
 - Reviews so far: three independent passes on the trader (decisions.md), one on the web. Repeat after large changes to the caps, cross or split in `engine.py`, or to `lib/paper.ts`.
 - Schedule (ET): decide 10:00, eod close+20 min, retries 15 min x3, nothing after 15:00. Minimums at SPY ~$700 (100-share block ~$70k, +2 % cushion): collars ~$73.9k, covered calls ~$147.8k, bull put spread ~$320k, risk-budget put spread ~$965k, TREND_PUT_SPREAD none (it opens its hedge only by rounding luck). These include a 2 % cash cushion and a 3 % SPY-rise buffer.
 
+## Strategy composer (private: `api/mich_composer/`, `worker/`, `mich_api/composer.py`)
+
+Branch `composer/v1`. Compose a SPY options strategy as a JSON **spec**, preview it, backtest it, save it. Read `docs/composer-spec.md` (the contract), `worker/README.md` and `docs/decisions.md` > Composer.
+The screen (`/options/compose`, design in `~/boss/projects/mich-options/design/composer/spec.md`) is a later card; the web proxy does not forward the composer routes yet.
+
+- **Three parts, one direction.** `api/mich_composer` (stdlib only: spec/validation, sentence + code line, payoff preview, templates, result shape) is used by BOTH the API and the worker. The API
+  (`mich_api/composer.py`) never imports citronix; it talks HTTP to `mich-options-worker` (`worker/`, citronix vendored at `worker/CITRONIX_COMMIT`, own `uv` project, python 3.12, image built with `worker/build.sh`, context = repo root).
+  The worker validates every spec again, queues one job at a time, runs it in a child process (killed on timeout), caches by (citronix commit, code version, spec hash, dates).
+- **Spec rules that bite:** `dte` is one setting per strategy (not per leg); `risk_budget_pct` only on buy legs (a yearly premium budget); sold calls need cover (shares + bought calls); no naked short puts by share count;
+  names at most 40 characters; the hash ignores the name. Change the schema = bump `SCHEMA_VERSION`, keep reading the old one, update `docs/composer-spec.md`, the templates and `test_spec.py`.
+- **The compiler is pinned to the built-ins.** `worker/tests/test_gate.py` (real data, ~4 min) runs the three verified templates against `SPYCollar95_110Strategy`, `PartialCoveredCallStrategy`, `SPYPutSpreadCollarStrategy`:
+  2010-2023 must be exact (every daily NAV), the other standard periods within 1e-5. `execution.no_quote` exists because the built-ins treat a missing quote three different ways. Do not "simplify" `_quote` or the
+  order of work in `on_step` without rerunning the gate. `worker/tests/test_compiler.py` is the same equality on a synthetic chain (fast, no data) plus every feature.
+- **API:** `GET /api/options/templates`, `POST /api/options/preview`, `POST /api/options/run`, `GET /api/options/run/<id>`, `GET|POST /api/options/strategies`, `DELETE /api/options/strategies/<id>`. Access JWT + allowed email on
+  every one, POST must be JSON + same site (`json_body`/`check_same_site` in `main.py`), DELETE only on `/api/options/strategies/MINE_XXXXXXXX`. Saved ones show in `/api/options/meta` as `mine` and are served by
+  `/api/options/result?strategy=MINE_...`. Pre-runs are picked up lazily (`Composer.reconcile`, at most every 2 s, on any read) so the API keeps no state a restart could lose; a worker that forgot a job gets it again.
+  A person's Run is submitted with `priority: user`, pre-runs with `prerun` (the worker queue serves user jobs first).
+- **Tests:** `cd api && uv run pytest -q tests/composer tests/api/test_composer_api.py` (API against a REAL worker server with a fake runner, no data needed); `cd worker && ./build.sh --vendor && uv sync --python 3.12 && uv run pytest -q`
+  (synthetic chain tests always; gate, runner and service tests need `CITRONIX_FIXTURES` or the default host path to citronix's `fixtures/`). New composer route => update the route list in `tests/api/test_validation.py`.
+- **Traps:** the worker needs citronix's whole `fixtures/` directory (it holds `DGS3MO.csv`), not just `options_data`. The preview prices with Black-Scholes at 20% volatility (stated in the response); only the shape is exact.
+  `risk_budget_pct` sizing is per year (`capital x pct x dte/365` a cycle). A run test that waits on `reconcile` needs 2 s (its throttle).
+
 ## Conventions and traps
 
-- Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`. The Docker images are the reference
+- Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`; `cd worker && uv run pytest -q` (see the composer section). The Docker images are the reference
   (`node:22-alpine`, `python:3.12-slim`).
 - Public API rules: GET only, no write endpoint, no raw prices in responses, no docs/openapi routes, every input validated with a
   422 that names the field, rate limit keyed on `CF-Connecting-IP`, compute cap enforced inside the engine loop (a deadline,

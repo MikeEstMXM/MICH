@@ -1,7 +1,7 @@
 """The worker's HTTP face (standard library only). Meant for a private network: the API container is its only caller.
 
     GET  /healthz                      -> status, citronix commit, runner state, queue stats
-    POST /jobs   {spec, from, to, ref?} -> 202 {job: {...}}   (200 when the answer was already cached)
+    POST /jobs   {spec, from, to, ref?, priority?: user|prerun} -> 202 {job: {...}}   (200 when the answer was already cached)
     GET  /jobs/<id>[?result=1]          -> {job: {...}, result?: core}
     GET  /results/<spec_hash>?from=&to= -> {result: core, run_seconds}        (404 if that run is not cached)
 
@@ -23,6 +23,7 @@ log = logging.getLogger("mich.worker")
 MAX_BODY = 32 * 1024
 JOB_RE = re.compile(r"^/jobs/([0-9a-f]{16})$")
 RES_RE = re.compile(r"^/results/([0-9a-f]{64})$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer:
@@ -64,10 +65,9 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
                 return self._send(200, out)
             m = RES_RE.match(u.path)
             if m:
-                try:
-                    hit = jobs.cache.get(m.group(1), q.get("from", ""), q.get("to", ""))
-                except ValueError:
+                if not (DATE_RE.match(q.get("from", "")) and DATE_RE.match(q.get("to", ""))):
                     return self._err(422, "invalid_request", "from and to must be dates")
+                hit = jobs.cache.get(m.group(1), q["from"], q["to"])
                 if hit is None:
                     return self._err(404, "not_cached", "that run is not in the cache")
                 return self._send(200, {"result": hit["core"], "run_seconds": hit.get("run_seconds")})
@@ -84,7 +84,7 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
                 return self._err(413 if n > MAX_BODY else 411, "invalid_body", "a JSON body of up to 32 KB is required")
             try:
                 body = json.loads(self.rfile.read(n))
-                if not isinstance(body, dict) or set(body) - {"spec", "from", "to", "ref"}:
+                if not isinstance(body, dict) or set(body) - {"spec", "from", "to", "ref", "priority"}:
                     raise ValueError
             except ValueError:
                 return self._err(422, "invalid_body", "the body must be {spec, from, to, ref?}")
@@ -92,9 +92,11 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
             if ref is not None and not (isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", ref)):
                 return self._err(422, "invalid_body", "ref must be a short plain string")
             try:
-                job = jobs.submit(body.get("spec"), body.get("from"), body.get("to"), ref)
+                job = jobs.submit(body.get("spec"), body.get("from"), body.get("to"), ref, body.get("priority", "user"))
             except SpecError as e:
                 return self._err(422, "invalid_spec", str(e), errors=e.errors)
+            except ValueError as e:   # a bad priority (SpecError is a ValueError too, caught above)
+                return self._err(422, "invalid_body", str(e))
             except QueueFull:
                 return self._err(429, "queue_full", "the worker queue is full; try again in a few minutes")
             self._send(200 if job.cached else 202, {"job": jobs.view(job)})

@@ -285,6 +285,64 @@ Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Bu
   identical, a partial snapshot crashing `/options`, non-OCC option legs vanishing from the table, midnight-UTC fills dated a day early, focus lost after a failed command, double submit within one task, stale refresh, malformed `#hash`, body-size check before reading.
   Not changed: Return and SPY can be from different instants during the trading day (value is live, SPY is the last close); an unknown book status hides the book.
 
+## Composer (private: spec, compiler, worker, API; branch composer/v1)
+
+Plan `~/boss/projects/mich-options/composer-plan.md`; design `~/boss/projects/mich-options/design/composer/spec.md`. Contract: `docs/composer-spec.md`.
+
+- **A spec, not code.** One versioned JSON document, validated strictly (unknown keys are errors, bools are not numbers, every bound stated, every problem reported with its field path and leg
+  index). The hash is of the normalised spec without its name, so a rename keeps results and the same strategy under two names is refused (`already_saved`).
+- **Days to expiry is one setting per strategy** (boss, from the design): legs that expire on different days have no single "payoff at expiry". The compiler still keeps a "next due" date per leg
+  (a leg that exits early waits for its cycle's expiry), but every leg picks the same expiry. **`risk_budget_pct` is for bought legs only** and means a *yearly* premium budget
+  (`capital x pct x dte/365` each cycle over the ask of one contract): a sold leg's risk is not its premium, and the design's stepper says "% a year". Sold legs are sized per 100 shares.
+- **Safety rules refuse, they do not fix.** Naked short calls (cover = shares held + bought calls, per 100) and naked short puts (needs a bought put at least as large) are 422s; paper level 3 allows neither.
+  A leg that cancels another is refused too (`Cancels leg 1`: the design shows it as a quiet fact, but a package with the same contract twice could never trade, and silently doing nothing is worse).
+- **The compiler copies the built-ins' arithmetic instead of improving it**, because the gate says "same result". Same expiry window (2/3 to 11/6 of the target = 20..55 days for 30), same
+  `argmin` expiry choice, same strike choice (`nearest`, and `down`/`up` for the collar's "put at or below 95%, call at or above 110%"), the matcher for the combined net price, fees per contract,
+  cash payoff at expiry, interest/dividends/replenish in the built-ins' order. Where the built-ins disagree with each other it is a spec field, not a guess:
+  `execution.slippage` (the collar fills at the mid, the others pay 5% of the half spread) and `execution.no_quote` (`skip` / `use_last` / `use_last_or_zero`: what each built-in does with a contract that
+  has no bid or no ask; the put-spread collar sells a no-bid call at about half its ask, which is optimistic; the default for new specs is the cautious `skip`).
+- **Correctness gate** (worker/tests/test_gate.py; `worker/scripts/gate_table.py`; real data 2010-2023, the same engine and data for both sides, stats by MICH's own metrics):
+
+| strategy | period | built-in CAGR | composed CAGR | built-in max DD | composed max DD | max NAV gap ($ on 100,000) |
+|---|---|---|---|---|---|---|
+| SPY_30D_95_110_COLLAR | 2010-2023 | 0.089628 | 0.089628 | -0.338434 | -0.338434 | 0.00 |
+| SPY_30D_95_110_COLLAR | 2010-2015 | 0.096171 | 0.096171 | -0.140849 | -0.140849 | 0.00 |
+| SPY_30D_95_110_COLLAR | 2016-2023 | 0.105473 | 0.105473 | -0.219932 | -0.219932 | 0.00 |
+| SPY_30D_95_110_COLLAR | 2020 | 0.125117 | 0.125117 | -0.154830 | -0.154830 | 0.00 |
+| SPY_30D_95_110_COLLAR | 2022 | -0.212956 | -0.212956 | -0.256791 | -0.256791 | 0.00 |
+| PARTIAL_COVERED_CALL | 2010-2023 | 0.117771 | 0.117771 | -0.294557 | -0.294557 | 0.00 |
+| PARTIAL_COVERED_CALL | 2010-2015 | 0.119954 | 0.119954 | -0.179476 | -0.179476 | 0.00 |
+| PARTIAL_COVERED_CALL | 2016-2023 | 0.126597 | 0.126597 | -0.318309 | -0.318309 | 0.00 |
+| PARTIAL_COVERED_CALL | 2020 | 0.159517 | 0.159515 | -0.338032 | -0.338032 | 0.24 |
+| PARTIAL_COVERED_CALL | 2022 | -0.191401 | -0.191401 | -0.244903 | -0.244903 | 0.00 |
+| SPY_PUT_SPREAD_COLLAR | 2010-2023 | 0.097570 | 0.097570 | -0.234193 | -0.234193 | 0.00 |
+| SPY_PUT_SPREAD_COLLAR | 2010-2015 | 0.086776 | 0.086776 | -0.130227 | -0.130227 | 0.00 |
+| SPY_PUT_SPREAD_COLLAR | 2016-2023 | 0.105303 | 0.105303 | -0.216820 | -0.216820 | 0.00 |
+| SPY_PUT_SPREAD_COLLAR | 2020 | 0.122429 | 0.122429 | -0.221320 | -0.221320 | 0.00 |
+| SPY_PUT_SPREAD_COLLAR | 2022 | -0.194033 | -0.194033 | -0.241183 | -0.241183 | 0.00 |
+
+  Tolerance: **2010-2023 exact** (every one of the 3,491 daily NAVs equal to the cent; test asserts equality), the other periods within 1e-5 on CAGR and max drawdown. The one gap: **partial covered call, 2020 only**.
+  Its built-in charges no interest on a small negative cash balance (-$90 after one roll's settlement), the composed strategy charges the collar's rate (risk-free + 2%), so the NAV differs by $0.24 on $100,000
+  (CAGR 0.159517 vs 0.159515). Not matched on purpose: matching it would mean a spec switch for free borrowing, which no one should want. It never shows in 2010-2023 because cash never goes negative on that path.
+  The first compiled put-spread collar was wrong (CAGR 9.96% vs 9.76%) because it skipped cycles in which the 108% call had no bid; the built-in sells it at about half its ask. That is why `use_last_or_zero` exists;
+  the collar, run with that rule, is wrong the other way (it skips those cycles). Both rules are exact for their own strategy.
+- **Preview** is pure arithmetic in the API (no citronix): Black-Scholes at 20% volatility, 4% rate, 1.3% yield (stated in the response). The curve is exact in shape and estimated in height. Strikes are resolved
+  to whole dollars (SPY's grid) with the leg's snap rule; delta legs by bisection. Minimum capital is the paper trader's guard in closed form (whole 100-share blocks, SPY up to 3% higher, 2% cash cushion,
+  $25 never spent, contracts = round(blocks x ratio)): 73.6k for a collar and 147.2k for the 0.4 call at $700 against the paper trader's own 73.9k and 147.8k (it uses live quotes). SPY's price is the last real close in the bars
+  (`BarStore.last_close`), refreshed hourly; without it the preview still answers (strikes on a 100-dollar SPY, no minimum).
+- **Worker = a child process behind a queue.** The timeout is enforced by killing the runner process (a thread cannot be stopped); the next job starts a fresh one (6 s). One job at a time; a person's own Run (`priority: user`)
+  goes before the pre-runs a save queued (nothing running is interrupted); identical waiting jobs are joined; results are cached on disk keyed by (citronix commit, code version, spec hash, from, to). The key has one more part than
+  the plan's: the **code version** (hash of compiler, runner, spec rules, result shape, MICH metrics), because without it a fix to the compiler would keep serving old numbers.
+- **The API keeps no job state.** Pre-run status lives in SQLite; `reconcile` (on any read, at most every 2 s) sends what is pending, collects what finished, and re-sends what a restarted worker forgot (the cache makes that instant for finished work).
+  Results of saved strategies are fetched from the worker's cache by hash and dates, and wrapped with the strategy's name: the worker stores no names.
+- **Save overwrites by id**, no save-as (design note 9): a rename keeps the results, a changed spec drops them and queues the five periods again. 50 saved strategies at most.
+- **Network shape for deploy:** a new `internal: true` network `composer` shared by the API and the worker only (the API also stays on `internal` for the web container). The worker has no route out, no published port, no secrets.
+- **Run times** (this host, warm file cache, worker child already started; first start 5.5 s to index the data): collar 16 s, partial covered call 15 s, put-spread collar 22 s, a four-leg strategy with exits and both conditions 36 s, collar 2020 1.6 s,
+  2010-2015 6 s, buy-and-hold 0.1 s (all 2010-2023 unless noted). A save's five pre-runs take about 40-70 s of worker time. Peak memory 450 MB. Timeout 240 s per job. A cold file cache (first run after a reboot) reads 1.1 GB and is slower.
+- **Not done here:** the web proxy forwards none of these routes yet (the UI card adds them: `options/preview`, `options/run`, `options/run/<id>`, `options/strategies`, `options/templates`; POST/DELETE JSON, same origin), the screen itself, and paper-trading a composed strategy (same spec, next step).
+- **Known limits:** `when.spy_vs_sma` only sees the sessions of the run (no preload, like citronix's SMA strategies), so a 2020 run has no trend signal for its first N sessions. A composed strategy never rebalances its core (nor do the three it reproduces).
+  Early closes use the day's mid to decide and the natural side to trade; a contract with no usable quote that day is retried the next. The IV condition uses the 30-day ATM IV whatever the legs' expiry. Exits are not drawn in the payoff.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

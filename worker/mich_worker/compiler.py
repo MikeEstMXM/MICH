@@ -124,26 +124,12 @@ def _quote(row: pd.Series, side: str, policy: str) -> dict | None:
     return {"bid": bid, "ask": ask, "mid": (bid + ask) / 2}
 
 
-def _worst_loss(legs: list[dict]) -> float:
-    """Largest loss at expiry per one set of the legs (dollars per share of the underlying), from prices paid/received now.
-    legs: [{sign (+1 buy / -1 sell), type, strike, price}]. Checked at every strike and at 0 and far above."""
-    credit = sum(-l["sign"] * l["price"] for l in legs)
-    pts = sorted({0.0} | {l["strike"] for l in legs} | {max(l["strike"] for l in legs) * 5.0})
-
-    def pnl(S: float) -> float:
-        tot = credit
-        for l in legs:
-            intr = max(0.0, S - l["strike"]) if l["type"] == "call" else max(0.0, l["strike"] - S)
-            tot += l["sign"] * intr
-        return tot
-    return -min(pnl(S) for S in pts)
-
-
 def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
     spec = validate(spec_in)
     digest = spec_hash(spec)
     LEGS: list[dict] = spec["legs"]
     CORE = spec["core"]["spy_pct"] / 100.0
+    DTE: int = spec["dte"]
     WHEN: dict = spec["when"]
     SLIP: float = float(spec["execution"]["slippage"])
     POLICY: str = spec["execution"]["no_quote"]
@@ -161,7 +147,6 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             self._started = False
             self.slot_next: list[date | None] = [None] * len(LEGS)   # a leg is due on the first session on/after this date
             self.leg_of: dict[str, int] = {}                          # open contract -> index of the leg that opened it
-            self.reserved: dict[str, float] = {}                      # open contract -> collateral held back for its risk-budget group
 
         def reset(self, initial_capital: float) -> None:
             super().reset(initial_capital)
@@ -177,9 +162,8 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
                     self.shares = n
                     self.cash -= n * spot
                 self.base_shares = n
-            held = max(0.0, self.cash - sum(self.reserved.values()))
             if self.cash > 0:
-                self.cash += held * (risk_free_rate / 252.0)
+                self.cash += self.cash * (risk_free_rate / 252.0)
             elif self.cash < 0:
                 self.cash += self.cash * ((risk_free_rate + 0.02) / 252.0)
             if self.shares > 0:
@@ -211,7 +195,6 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
         def _forget(self, occ: str) -> None:
             self.positions.pop(occ, None)
             self.leg_of.pop(occ, None)
-            self.reserved.pop(occ, None)
 
         # ---- early exits ----
         def _run_exits(self, session_date: date, spot: float, data_store, rf: float, dy: float) -> None:
@@ -300,59 +283,58 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             if not self._sma_ok(spots, spot):
                 return
             blocks = self.shares // 100
-            counts: dict[int, int] = {}
-            for i in due:
-                q = LEGS[i]["qty"]
-                if "per_100_shares" in q:
-                    n = int(round(blocks * q["per_100_shares"]))
-                    if n > 0:
-                        counts[i] = n
             budget_legs = [i for i in due if "risk_budget_pct" in LEGS[i]["qty"]]
-            if not counts and not budget_legs:
+            if not any("per_100_shares" in LEGS[i]["qty"] and int(round(blocks * LEGS[i]["qty"]["per_100_shares"])) > 0 for i in due) and not budget_legs:
                 return
             chain = data_store.load_chain_df(session_date)
             if not self._iv_ok(chain, spot, session_date):
                 return
-            active = sorted(set(counts) | set(budget_legs))
-            exps, rows = {}, {}
-            for i in active:   # all or nothing: a leg with no expiry or no contract holds the whole package back until tomorrow
-                dte = LEGS[i]["dte"]
-                if dte not in exps:
-                    exps[dte] = pick_expiry(chain, session_date, dte)
-                if exps[dte] is None:
-                    return
-                row = pick_row(chain[chain["expiration_date"] == exps[dte]], LEGS[i], spot)
+            exp = pick_expiry(chain, session_date, DTE)
+            if exp is None:
+                return
+            sub = chain[chain["expiration_date"] == exp]
+            exp_date = date.fromisoformat(str(exp)[:10])
+            nav = None
+            counts: dict[int, int] = {}
+            rows: dict[int, Any] = {}
+            quotes: dict[str, dict] = {}
+            for i in due:   # per-100 legs first as the built-ins size them; a leg that sizes to zero contracts is left out
+                q = LEGS[i]["qty"]
+                if "per_100_shares" in q:
+                    n = int(round(blocks * q["per_100_shares"]))
+                    if n <= 0:
+                        continue
+                    counts[i] = n
+                elif i in budget_legs:
+                    counts[i] = -1   # sized below, from its price
+            active = sorted(counts)
+            for i in active:   # all or nothing: a leg with no contract holds the whole package back until tomorrow
+                row = pick_row(sub, LEGS[i], spot)
                 if row is None:
                     return
                 rows[i] = row
-            exp_dates = {i: date.fromisoformat(str(rows[i]["expiration_date"])[:10]) for i in active}
             for i in active:   # the built-ins fix the next date as soon as a package is chosen, even if it then cannot fill
-                self.slot_next[i] = exp_dates[i]
+                self.slot_next[i] = exp_date
             occs = [str(rows[i]["occ_symbol"]) for i in active]
             if len(set(occs)) < len(occs) or any(o in self.positions for o in occs):
                 return
-            quotes = {}
             for i in active:
                 qt = _quote(rows[i], LEGS[i]["side"], POLICY)
                 if qt is None:
                     return
                 quotes[str(rows[i]["occ_symbol"])] = qt
-            reserve_each: dict[int, float] = {}
-            if budget_legs:
-                pct = LEGS[budget_legs[0]]["qty"]["risk_budget_pct"] / 100.0
-                grp = [{"sign": 1 if LEGS[i]["side"] == "buy" else -1, "type": LEGS[i]["type"], "strike": float(rows[i]["strike"]),
-                        "price": quotes[str(rows[i]["occ_symbol"])]["ask" if LEGS[i]["side"] == "buy" else "bid"]} for i in budget_legs]
-                loss = _worst_loss(grp)
-                if loss <= 0.01:
-                    return
-                nav = self.get_nav(session_date, spot, data_store, rf, dy)
-                n = int((nav * pct) // (loss * 100.0))
-                if n <= 0:
-                    return
-                for i in budget_legs:
-                    counts[i] = n
-                    reserve_each[i] = n * loss * 100.0 / len(budget_legs)
-            order = sorted(counts)
+            for i in [j for j in active if counts[j] == -1]:   # budget leg: the year's budget, per cycle, over the cost of one contract
+                if nav is None:
+                    nav = self.get_nav(session_date, spot, data_store, rf, dy)
+                per_cycle = nav * LEGS[i]["qty"]["risk_budget_pct"] / 100.0 * DTE / 365.0
+                cost = quotes[str(rows[i]["occ_symbol"])]["ask"] * 100.0
+                counts[i] = int(per_cycle // cost) if cost > 0 else 0
+            for i in [j for j in active if counts[j] <= 0]:
+                active.remove(i)
+                counts.pop(i)
+            if not active:
+                return
+            order = sorted(active)
             g = 0
             for i in order:
                 g = math.gcd(g, counts[i])
@@ -376,12 +358,10 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             for i in order:
                 row, occ = rows[i], str(rows[i]["occ_symbol"])
                 self.positions[occ] = BacktestPosition(
-                    occ_symbol=occ, strike=float(row["strike"]), expiration_date=exp_dates[i], option_type=LEGS[i]["type"],
+                    occ_symbol=occ, strike=float(row["strike"]), expiration_date=exp_date, option_type=LEGS[i]["type"],
                     quantity=counts[i] if LEGS[i]["side"] == "buy" else -counts[i], entry_price=fills[occ], entry_date=session_date,
                     iv_at_entry=float(row.get("implied_volatility", 0.20)))
                 self.leg_of[occ] = i
-                if i in reserve_each:
-                    self.reserved[occ] = reserve_each[i]
 
     ComposedStrategy.__name__ = ComposedStrategy.__qualname__ = f"Composed_{digest[:8]}"
     return ComposedStrategy

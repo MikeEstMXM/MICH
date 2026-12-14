@@ -3,12 +3,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiFailure, Form, Holding, Meta, Period, RunResult, SecurityInfo } from "@/lib/types";
 import { ApiException, getMeta, getRange, lookup, runBacktest } from "@/lib/api";
 import { fd, num } from "@/lib/format";
+import { joinMeta } from "@/lib/meta";
 import { holdingsFromParsed, parseParams, toParams } from "@/lib/url";
 import { equalise, isEqualWeighted, totalWeight, weightsOff } from "@/lib/weights";
 import { Builder } from "./Builder";
 import { Icon } from "./Icon";
 import { Results } from "./Results";
 import { SearchSheet } from "./SearchSheet";
+import { SignOff } from "./SignOff";
 
 type Run = { status: "idle" } | { status: "loading"; sessions: number } | { status: "ok"; result: RunResult } | { status: "fail"; failure: ApiFailure };
 const QUICK: Record<string, [string, number][]> = {
@@ -63,11 +65,6 @@ export function Sim() {
     try { localStorage.setItem("mich-theme", next); } catch { /* private mode */ }
     setTheme(next);
   };
-  useEffect(() => {
-    const onScroll = () => document.querySelector(".topbar")?.classList.toggle("scrolled", window.scrollY > 4);
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
   useEffect(() => { document.body.classList.toggle("search-open", search != null); }, [search]);
   useEffect(() => { document.body.dataset.view = view; }, [view]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 2200); return () => clearTimeout(t); }, [toast]);
@@ -249,20 +246,38 @@ export function Sim() {
     window.scrollTo(0, 0);
   };
 
+  // Phone tab "results": go forward to the run again (Edit went back one entry, or swapped the entry on a shared link).
+  const showResults = () => {
+    if (run.status === "idle" || !runUrl.current) return;
+    history.pushState({ view: "results", pushed: true }, "", runUrl.current);
+    setView("results");
+    window.scrollTo(0, 0);
+  };
+
   // ---- render ----------------------------------------------------------------------------------------------------
-  const sessionsNote = form
-    ? form.sessions >= 2 ? `${fd(form.from)} → ${fd(form.to)} · ${num(form.sessions)} sessions` : rangeErr ?? "Pick a longer period"
+  const sessionsNote: React.ReactNode = form
+    ? form.sessions >= 2 ? joinMeta([`${fd(form.from)} → ${fd(form.to)}`, `${num(form.sessions)} sessions`]) : rangeErr ?? "Pick a longer period"
     : "";
 
   return (
     <>
-      <header className="topbar">
-        <a className="brand phone-only-builder" href="/"><img src="/ds/dusk-logo.svg" alt="" /><span>MICH Sim</span></a>
-        <button className="text-btn phone-only-results" onClick={edit} style={{ marginLeft: "calc(var(--space-2) * -1)" }}><Icon name="nav-arrow-left" />Edit</button>
-        <span className="nav-title phone-only-results">Results</span>
-        <span className="spacer" />
-        <button className="icon-btn share-btn" onClick={share} disabled={run.status !== "ok"} aria-label="Share this run"><Icon name="share-ios" /></button>
-        <button className="icon-btn" onClick={flipTheme} aria-label={theme === "dark" ? "Switch to Day" : "Switch to Dusk"}><Icon name={theme === "dark" ? "sun-light" : "half-moon"} /></button>
+      <header className="appbar appbar--sticky">
+        <a className="appbar-home" href="https://g1zoolu.com">
+          <img src="/ds/dusk-logo.svg" alt="" width={24} height={24} />
+          <span>home</span>
+        </a>
+        <a className="appbar-title" href="/">
+          <span className="appbar-name">MICH</span>
+          <i className="thread" aria-hidden="true" />
+        </a>
+        <div className="appbar-actions">
+          <button className="appbar-icon share-btn" onClick={share} disabled={run.status !== "ok"} aria-label="Share this run"><Icon name="share-ios" size={24} /></button>
+          <button className="appbar-icon" onClick={flipTheme} aria-label={theme === "dark" ? "Switch to Day" : "Switch to Dusk"}><Icon name={theme === "dark" ? "sun-light" : "half-moon"} size={24} /></button>
+        </div>
+        <nav className="appbar-tabs" aria-label="Views">
+          <button type="button" aria-pressed={view === "builder"} onClick={() => { if (view !== "builder") edit(); }}>build</button>
+          <button type="button" aria-pressed={view === "results"} disabled={run.status === "idle"} onClick={() => { if (view !== "results") showResults(); }}>results</button>
+        </nav>
       </header>
       <div className="app">
         <main className="view builder" aria-label="Build a simulation">
@@ -294,6 +309,7 @@ export function Sim() {
           {run.status === "ok" && <Results result={run.result} meta={meta} log={log} setLog={setLog} />}
           {run.status === "fail" && <FailPanel f={run.failure} onEdit={edit} onRetry={() => form && meta && void execute(form, meta)} />}
         </section>
+        <SignOff />
       </div>
       {search && form && (
         <SearchSheet mode={search} have={new Set(form.holdings.map((h) => h.id))} full={form.holdings.length >= (meta?.limits.max_holdings ?? 50)} onPick={pick} onClose={() => setSearch(null)} />

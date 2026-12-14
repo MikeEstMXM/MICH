@@ -4,7 +4,7 @@
 
 :root {
   --sim-builder-w: 400px;      /* Desktop: builder column width. */
-  --sim-topbar-h: 56px;
+  --sim-topbar-h: 64px;     /* The app bar (desktop: no tabs row). */
   --sim-actionbar-h: 76px;     /* Phone: sticky Run bar, before safe-area inset. */
   --sim-row-h: 56px;           /* Holding / result rows. */
   --sim-control-h: 44px;       /* Inputs, chips, buttons: Apple's 44pt minimum target. */
@@ -36,19 +36,21 @@ h1, h2, h3, h4, p { margin: 0; }
 .i-24 { width: 24px; height: 24px; }
 
 /* ---------- App shell ---------- */
-.topbar {
-  position: sticky; top: 0; z-index: 20;
-  height: calc(var(--sim-topbar-h) + env(safe-area-inset-top)); padding: env(safe-area-inset-top) var(--space-4) 0;
-  display: flex; align-items: center; gap: var(--space-3);
-  background: var(--surface); border-bottom: 1px solid transparent;
-  transition: border-color var(--duration) var(--ease-out);
+/* App bar (ds/components/app-bar): the design system draws it; here only the content-column alignment, the
+   build/results switch (buttons, not links) and the share button's visibility. */
+.appbar { --appbar-gutter: var(--space-4); --appbar-max: 608px; /* the .view column: 640px less its padding */ }
+/* The DS draws the name link 30px tall; pad it to the 44px tap target without moving the name (margin-top stays 10px). */
+.appbar-title { padding: 7px var(--space-3); }
+.appbar-tabs button {
+  min-width: 44px; padding: 10px 2px; font-size: 17px; line-height: 24px; color: var(--ink-muted);
+  transition: color var(--duration-fast) var(--ease-out);
 }
-.topbar.scrolled { border-bottom-color: var(--border); }
-.brand { display: flex; align-items: center; gap: var(--space-2); text-decoration: none; color: var(--ink); }
-.brand img { width: 28px; height: 28px; }
-.brand span { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 400; font-optical-sizing: auto; }
-.topbar .spacer { flex: 1; }
-.topbar .nav-title { position: absolute; left: 50%; transform: translateX(-50%); font-size: 16px; }
+.appbar-tabs button:hover:not([disabled]) { color: var(--ink); }
+.appbar-tabs button[aria-pressed="true"] { color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 6px; }
+.appbar-tabs button[disabled] { opacity: .4; cursor: not-allowed; }
+.appbar-icon[disabled] { opacity: .35; cursor: not-allowed; }
+.appbar-icon:hover:not([disabled]) { color: var(--accent); }
+.appbar-icon .i-24 { width: 24px; height: 24px; }
 .icon-btn {
   width: var(--sim-control-h); height: var(--sim-control-h); display: inline-grid; place-items: center;
   border-radius: var(--radius-sm); color: var(--ink);
@@ -61,11 +63,10 @@ h1, h2, h3, h4, p { margin: 0; }
 
 .app { display: block; }
 .view { padding: var(--space-4) var(--space-4) var(--space-12); max-width: 640px; margin: 0 auto; }
+.results { padding-bottom: 0; } /* the sign-off brings its own space */
 /* Phone: one view at a time. data-view on <body> = builder | results */
 body[data-view="builder"] .results { display: none; }
 body[data-view="results"] .builder { display: none; }
-body[data-view="results"] .phone-only-builder { display: none; }
-body[data-view="builder"] .phone-only-results { display: none; }
 
 /* ---------- Type helpers specific to the app ---------- */
 .page-title { font-family: var(--font-display); font-size: 32px; line-height: 38px; font-weight: 300; font-optical-sizing: auto; letter-spacing: -0.005em; }
@@ -222,7 +223,7 @@ body.search-open .sheet { display: flex; }
 /* ---------- Results ---------- */
 .headline { display: grid; gap: var(--space-1); }
 .headline .meta { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
-.headline .big { font-family: var(--font-display); font-size: 44px; line-height: 50px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; margin-top: var(--space-1); }
+.headline .big { font-family: var(--font-display); font-size: 44px; line-height: 50px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; font-variation-settings: var(--display-soft-figure); font-variant-numeric: lining-nums tabular-nums; margin-top: var(--space-1); }
 .headline .delta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); font-family: var(--font-mono); font-size: 17px; line-height: 24px; }
 .headline .delta .vs { color: var(--ink-muted); }
 .verdict { margin-top: var(--space-3); font-size: 16px; line-height: 24px; max-width: 60ch; }
@@ -333,13 +334,17 @@ body.search-open .sheet { display: flex; }
 /* ---------- Desktop: builder left, results right ---------- */
 @media (min-width: 960px) {
   :root { --sim-chart-h: 360px; --sim-dd-h: 140px; }
-  .topbar { border-bottom-color: var(--border); padding: 0 var(--space-6); }
-  .topbar .phone-only-results, .topbar .nav-title { display: none; }
-  .app { display: grid; grid-template-columns: var(--sim-builder-w) minmax(0, 1fr); min-height: calc(100dvh - var(--sim-topbar-h)); }
+  .appbar { --appbar-gutter: var(--space-6); --appbar-max: 100%; }
+  .appbar-tabs { display: none; } /* both panes show at once, so there is nothing to switch */
+  .app { display: grid; grid-template-columns: var(--sim-builder-w) minmax(0, 1fr); min-height: calc(100dvh - var(--sim-topbar-h)); grid-template-rows: auto 1fr; }
+  .builder { grid-row: 1 / span 2; }
+  .results { grid-column: 2; grid-row: 1; }
+  /* The sign-off closes the results column (one instance; on phones it follows whichever view shows). */
+  .app > .signoff { grid-column: 2; grid-row: 2; align-self: start; max-width: 1120px; padding-inline: var(--space-12); }
   body[data-view] .builder, body[data-view] .results { display: block; }
   .builder { position: sticky; top: var(--sim-topbar-h); height: calc(100dvh - var(--sim-topbar-h)); overflow: auto; max-width: none; margin: 0; padding: var(--space-6) var(--space-6) 0; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--surface-raised) 45%, var(--surface)); }
   .builder .actionbar { margin: var(--space-8) calc(var(--space-6) * -1) 0; padding: var(--space-4) var(--space-6); background: inherit; }
-  .results { max-width: 1120px; margin: 0; padding: var(--space-8) var(--space-12) var(--space-16); }
+  .results { max-width: 1120px; margin: 0; padding: var(--space-8) var(--space-12) 0; }
   .results .back-link { display: none; }
   .chart { margin-left: 0; margin-right: 0; }
   .headline .big { font-size: 56px; line-height: 60px; }
@@ -354,7 +359,7 @@ body.search-open .sheet { display: flex; }
   .sheet .cancel { display: none; }
   .sheet-head { padding: var(--space-3); }
 }
-@media (min-width: 1360px) { .results { padding-left: var(--space-16); } }
+@media (min-width: 1360px) { .results, .app > .signoff { padding-left: var(--space-16); } }
 
 /* Toast: confirms a quiet action (link copied). Bottom centre, above the action bar. */
 .toast { position: fixed; left: 50%; bottom: calc(var(--space-6) + env(safe-area-inset-bottom)); z-index: 60; transform: translate(-50%, 8px); opacity: 0; pointer-events: none;
@@ -364,10 +369,8 @@ body.search-open .sheet { display: flex; }
 
 /* Top bar contents per view */
 body[data-view="builder"] .share-btn { display: none; }
-.icon-btn[disabled] { opacity: .35; cursor: not-allowed; }
 @media (min-width: 960px) {
-  body[data-view] .topbar .brand { display: flex; }
-  body[data-view] .share-btn { display: inline-grid; }
+  body[data-view] .share-btn { display: inline-flex; }
 }
 .dd-head { margin-bottom: var(--space-2); }
 

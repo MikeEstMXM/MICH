@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import type { Meta, RunResult, RunEvent } from "@/lib/types";
 import { cls, fd, num, pct, pctU, pp, price, usd } from "@/lib/format";
+import { joinMeta } from "@/lib/meta";
 import { Icon } from "./Icon";
 import { DrawdownChart, EquityChart } from "./Charts";
 
@@ -24,7 +25,7 @@ function EventItem({ e, strategy }: { e: RunEvent; strategy: string }) {
           Sold at its last price, {price(Number(d.last_close ?? d.price))}, for {usd(Number(d.proceeds))}.{" "}
           {strategy === "rebal" ? "That cash goes back into the portfolio at the next rebalance." : "That cash stayed uninvested to the end."}
         </span>
-        <span className="when">Last trade {fd(String(d.last_trade ?? e.date))}{d.delist_date ? ` · delisted ${fd(String(d.delist_date))}` : ""}</span>
+        <span className="when">{joinMeta([`Last trade ${fd(String(d.last_trade ?? e.date))}`, d.delist_date ? `delisted ${fd(String(d.delist_date))}` : null])}</span>
       </li>
     );
   }
@@ -93,7 +94,7 @@ export function Results({ result, meta, log, setLog }: { result: RunResult; meta
   return (
     <>
       <div className="headline">
-        <p className="meta">{usd(amount)} · {fd(result.range.from)} → {fd(result.range.to)}</p>
+        <p className="meta">{joinMeta([usd(amount), `${fd(result.range.from)} → ${fd(result.range.to)}`])}</p>
         <p className="big">{usd(p.end_value)}</p>
         <p className="delta"><span className={cls(p.total_return)}>{pct(p.total_return)}</span><span className="vs">{bench} {pct(b.total_return)}</span></p>
         <p className="verdict">
@@ -105,7 +106,7 @@ export function Results({ result, meta, log, setLog }: { result: RunResult; meta
       <section className="chart-block" aria-label={`Growth of ${usd(amount)}`}>
         <div className="chart-top">
           <div className="readout">
-            <span className={`date${live ? " live" : ""}`}>{live ? fd(result.series.dates[k]) : "End · " + fd(result.series.dates[k])}</span>
+            <span className={`date${live ? " live" : ""}`}>{live ? fd(result.series.dates[k]) : joinMeta(["End", fd(result.series.dates[k])])}</span>
             <div className="legend">
               <span className="item"><span className="swatch" /><span className="lbl">Portfolio</span>{usd(result.series.portfolio[k])} <span className={cls(result.series.portfolio[k] / amount - 1)}>{pct(result.series.portfolio[k] / amount - 1)}</span></span>
               <span className="item"><span className="swatch b" /><span className="lbl">{bench}</span>{usd(result.series.benchmark[k])} <span className="muted">{pct(result.series.benchmark[k] / amount - 1)}</span></span>
@@ -160,7 +161,7 @@ export function Results({ result, meta, log, setLog }: { result: RunResult; meta
                   <td className="col-wide">{usd(h.end_value)}</td>
                   <td>
                     <span className={cls(h.contribution_pp)}>{pp(h.contribution_pp)}</span>
-                    <span className="sub phone-sub">{h.weight.toFixed(h.weight % 1 ? 2 : 0)}% · {pct(h.return)}</span>
+                    <span className="sub phone-sub">{joinMeta([`${h.weight.toFixed(h.weight % 1 ? 2 : 0)}%`, pct(h.return)])}</span>
                     <span className={`cbar ${h.contribution_pp < 0 ? "neg" : ""}`} style={{ width: Math.max(4, (Math.abs(h.contribution_pp) / maxC) * 96) }} />
                   </td>
                 </tr>

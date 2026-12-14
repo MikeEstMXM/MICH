@@ -1,0 +1,21 @@
+[project]
+name = "mich-paper-trader"
+version = "0.1.0"
+description = "MICH paper trader: runs citronix options strategies in one Alpaca paper account, one book per strategy"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # what citronix's strategy classes import (the code itself is vendored at the pinned commit, see build.sh)
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.2",
+    "pyarrow>=16",
+    "jsonschema>=4.18",
+    "tzdata",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "vendor/citronix"]

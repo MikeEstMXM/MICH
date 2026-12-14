@@ -1,0 +1,676 @@
+"""The trader: syncs with Alpaca, runs the books, books the fills, reconciles.
+
+One `Trader` owns the store and the Alpaca client. Everything it does is a method here; service.py only decides *when*.
+See docs/decisions.md (Paper trading) for why it is built this way.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from collections.abc import Callable
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import lifecycle
+from .alpaca import AlpacaClient, AlpacaError, DuplicateClientOrderId, NotFound, is_option, parse_occ
+from .config import Settings
+from .db import Store, mult, now_iso
+from .market import Market, MarketDataError, Quote, fetch_market, mark_quotes, quote_of, spot_from_snapshot
+from .planner import (OrderPiece, UNDERLYING, account_coverage_ok, coverage_problems, incremental_split, make_cid, net,
+                      option_limit, pieces_for, short_call_contracts, split_fill, stock_limit)
+from .strategies import (CATALOG, BookView, Plan, citronix_commit, label_of, minimum_allocation, normalise_settings,
+                         plan_book)
+
+ET = ZoneInfo("America/New_York")
+TERMINAL = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended", "unsent", "skipped"}
+
+
+class Refused(Exception):
+    """A command that is refused, with a message for the person."""
+
+
+class Trader:
+    def __init__(self, cfg: Settings, store: Store, client: AlpacaClient, *, now: Callable[[], datetime] | None = None,
+                 sleep: Callable[[float], None] = time.sleep, notifier: Callable[[dict], None] | None = None):
+        self.cfg, self.store, self.client = cfg, store, client
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._sleep = sleep
+        self._notifier = notifier
+        self.governors: dict = {}
+        self._minimums: dict | None = None
+
+    # ---- time and events ------------------------------------------------------------------------------------------
+    def now(self) -> datetime:
+        return self._now()
+
+    def today_et(self) -> date:
+        return self.now().astimezone(ET).date()
+
+    def event(self, level: str, kind: str, message: str, **data) -> None:
+        eid = self.store.add_event(level, kind, message, data)
+        if level in ("warning", "error", "critical") and self._notifier:
+            try:
+                self._notifier({"id": eid, "level": level, "kind": kind, "message": message, "data": data, "ts": now_iso()})
+                self.store.x("UPDATE events SET notified=1 WHERE id=?", eid)
+            except Exception:  # a broken notifier must never stop the trader
+                pass
+
+    # ---- account identity -----------------------------------------------------------------------------------------
+    def initialise(self, *, force: bool = False) -> bool:
+        """First start (or after an explicit re-init): record this account and start with all its cash unallocated."""
+        s = self.store
+        if s.initialised and not force:
+            return True
+        acct = self.client.get_account()
+        positions = self.client.get_positions()
+        orders = self.client.get_open_orders()
+        if positions or orders:
+            s.set_flag("needs_reinit", True, "the account has positions or open orders; flatten it, then re-init")
+            self.event("critical", "init_refused", "cannot initialise: the paper account is not flat", positions=len(positions),
+                       open_orders=len(orders))
+            return False
+        with s.tx():
+            s.set("account_number", acct["account_number"])
+            s.set("account_created_at", acct.get("created_at", ""))
+            s.set("init_at", now_iso())
+            s.set("inst", hashlib.sha1(f"{acct['account_number']}{now_iso()}{time.time_ns()}".encode()).hexdigest()[:4])
+            s.set("unallocated_cash", repr(float(acct["cash"])))
+            s.set("recon_fill_count", "0")
+            s.set_flag("needs_reinit", False)
+            s.set_flag("out_of_sync", False)
+        self.event("info", "initialised", f"books initialised on account {acct['account_number']} with ${float(acct['cash']):,.2f}")
+        return True
+
+    def check_identity(self) -> bool:
+        """False (and needs_reinit set) when Alpaca's account is not the one the books were built on."""
+        s = self.store
+        if s.flag("needs_reinit"):
+            return False
+        acct = self.client.get_account()
+        problem = None
+        if acct.get("account_number") != s.get("account_number"):
+            problem = f"account number changed ({s.get('account_number')} -> {acct.get('account_number')})"
+        elif s.get("account_created_at") and acct.get("created_at") != s.get("account_created_at"):
+            problem = "the account was re-created (created_at changed)"
+        else:
+            last = s.one("SELECT alpaca_id FROM orders WHERE alpaca_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+            if last:
+                try:
+                    self.client.get_order(last["alpaca_id"])
+                except NotFound:
+                    problem = "an order we sent no longer exists at Alpaca (account history was wiped)"
+        if problem:
+            s.setj("new_account", {"number": acct.get("account_number"), "cash": float(acct.get("cash") or 0), "at": now_iso()})
+            s.set_flag("needs_reinit", True, problem)
+            self.event("critical", "needs_reinit", f"paper account reset detected: {problem}. Trading is stopped until re-init.")
+            return False
+        return True
+
+    def reinit(self, requested_by: str = "") -> dict:
+        """Explicit re-initialisation: archive the books (copy, never delete), start fresh on the current account."""
+        s = self.store
+        acct = self.client.get_account()
+        if self.client.get_positions() or self.client.get_open_orders():
+            raise Refused("the paper account has positions or open orders; flatten it first")
+        arch = self.cfg.archive
+        arch.mkdir(parents=True, exist_ok=True)
+        old = s.get("account_number") or "none"
+        dest = arch / f"books-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{old}.db"
+        if s.path != ":memory:":
+            dst = sqlite3.connect(str(dest))
+            s.db.backup(dst)
+            dst.close()
+        with s.tx():
+            for t in ("positions", "fills", "nav", "orders", "runs", "activities", "books", "meta"):
+                s.x(f"DELETE FROM {t}")
+            s.set("schema", "1")
+        ok = self.initialise(force=True)
+        self.event("warning", "reinit", f"books archived to {dest.name} and re-initialised on {acct['account_number']} by {requested_by or 'cli'}")
+        return {"archived": dest.name, "initialised": ok}
+
+    # ---- sync: activities, orders, reconciliation -----------------------------------------------------------------
+    def ingest_activities(self) -> dict:
+        s = self.store
+        cursor = s.get("activity_cursor") or s.get("init_at") or "1970-01-01T00:00:00Z"
+        # a day of overlap: ids are deduplicated, and late-posted rows (assignments appear overnight) are not missed
+        after = (datetime.fromisoformat(cursor.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        acts = self.client.get_activities(after=after)
+        init_ts = s.get("init_at") or "1970-01-01T00:00:00Z"
+        with s.tx():
+            counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event)
+            if acts:
+                s.set("activity_cursor", max(lifecycle._ts(a) for a in acts))
+        return counts
+
+    def sync_orders(self) -> None:
+        """Pick up fills of our own orders that arrived after the run (partial fills, slow fills) and settle unsent ones."""
+        for o in self.store.q("SELECT * FROM orders WHERE status NOT IN ('filled','canceled','expired','rejected','skipped','unsent') "
+                              "OR booked_qty != filled_qty ORDER BY id"):
+            try:
+                if not o["alpaca_id"]:
+                    try:
+                        alp = self.client.get_order_by_cid(o["cid"])
+                    except NotFound:
+                        self.store.x("UPDATE orders SET status='unsent', updated_at=? WHERE id=?", now_iso(), o["id"])
+                        continue
+                    self.store.x("UPDATE orders SET alpaca_id=? WHERE id=?", alp["id"], o["id"])
+                else:
+                    alp = self.client.get_order(o["alpaca_id"])
+                self._apply_order_state(o["id"], alp)
+            except AlpacaError as e:
+                self.event("warning", "order_sync_failed", f"order {o['cid']}: {e}")
+
+    def reconcile(self, *, after_run: bool = False) -> dict:
+        """Sum of the books plus unallocated cash against Alpaca's positions and cash."""
+        s = self.store
+        acct = self.client.get_account()
+        alp: dict[str, int] = {}
+        for p in self.client.get_positions():
+            alp[p["symbol"]] = int(float(p["qty"]))
+        books: dict[str, int] = {}
+        for r in s.q("SELECT symbol, SUM(qty) q FROM positions GROUP BY symbol"):
+            if r["q"]:
+                books[r["symbol"]] = r["q"]
+        diffs = {sym: {"books": books.get(sym, 0), "alpaca": alp.get(sym, 0)}
+                 for sym in set(books) | set(alp) if books.get(sym, 0) != alp.get(sym, 0)}
+        book_cash = s.one("SELECT COALESCE(SUM(cash),0) c FROM books WHERE status IN ('starting','running','stopping')")["c"]
+        drift = round(float(acct["cash"]) - (book_cash + s.unallocated), 2)
+        fills_n = s.one("SELECT COUNT(*) n FROM fills WHERE source IN ('run','foreign_fill')")["n"]
+        new_fills = fills_n - int(s.get("recon_fill_count") or 0)
+        tol = 2.0 + 0.05 * max(new_fills, 0)
+        res = {"ok": not diffs and abs(drift) <= tol, "position_diffs": diffs, "cash_drift": drift, "tolerance": round(tol, 2),
+               "alpaca_cash": float(acct["cash"]), "books_cash": round(book_cash, 2), "unallocated": round(s.unallocated, 2)}
+        if res["ok"]:
+            if drift:
+                s.add_unallocated(drift)
+                self.event("info", "fees_absorbed", f"cash drift {drift:+.2f} (regulatory fees and rounding) moved to unallocated cash")
+            s.set("recon_fill_count", fills_n)
+            if s.flag("out_of_sync"):
+                s.set_flag("out_of_sync", False)
+                self.event("info", "out_of_sync_cleared", "books match Alpaca again; Start is allowed")
+        else:
+            why = []
+            if diffs:
+                why.append("positions differ: " + ", ".join(f"{k} books {v['books']} alpaca {v['alpaca']}" for k, v in sorted(diffs.items())[:6]))
+            if abs(drift) > tol:
+                why.append(f"cash differs by {drift:+.2f} (tolerance {tol:.2f})")
+            msg = "; ".join(why)
+            if not s.flag("out_of_sync") or s.get("flag_out_of_sync_reason") != msg:
+                self.event("critical", "out_of_sync", f"books do not match Alpaca: {msg}. Start is blocked. For @ledger.", **res)
+            s.set_flag("out_of_sync", True, msg)
+        s.setj("last_reconcile", {**res, "at": now_iso()})
+        return res
+
+    def sync(self) -> bool:
+        """Everything that must be true before trading: same account, activities booked, orders settled, books == Alpaca."""
+        if not self.store.initialised:
+            return False
+        if not self.check_identity():
+            return False
+        self.ingest_activities()
+        self.sync_orders()
+        self.reconcile()
+        return not (self.store.flag("out_of_sync") or self.store.flag("needs_reinit"))
+
+    # ---- orders: send, wait, book ---------------------------------------------------------------------------------
+    def _apply_order_state(self, order_id: int, alp: dict) -> None:
+        """Record Alpaca's view of one of our orders and book any new fills to the books."""
+        s = self.store
+        row = s.one("SELECT * FROM orders WHERE id=?", order_id)
+        filled = int(float(alp.get("filled_qty") or 0))
+        avg = float(alp["filled_avg_price"]) if alp.get("filled_avg_price") else 0.0
+        status = alp.get("status", row["status"])
+        s.x("UPDATE orders SET alpaca_id=?, status=?, filled_qty=?, filled_avg=?, updated_at=? WHERE id=?",
+            alp["id"], status, filled, avg or None, now_iso(), order_id)
+        row = s.one("SELECT * FROM orders WHERE id=?", order_id)
+        if filled > row["booked_qty"]:
+            self._book_fills(row, alp)
+
+    def _book_fills(self, row: sqlite3.Row, alp: dict) -> None:
+        s = self.store
+        sign = 1 if row["side"] == "buy" else -1
+        filled, booked = row["filled_qty"], row["booked_qty"]
+        requests = {int(k): v for k, v in json.loads(row["requests"]).items()}
+        done = {r["book_id"]: r["q"] for r in s.q("SELECT book_id, SUM(qty) q FROM fills WHERE order_id=? GROUP BY book_id", row["id"])}
+        total_req = sum(requests.values())
+        alloc = incremental_split(requests, done, sign * filled, sign * booked) if total_req else {}
+        delta = filled - booked
+        avg_new = row["filled_avg"] or 0.0
+        px = (filled * avg_new - booked * row["booked_avg"]) / delta if delta else avg_new
+        ts = (alp.get("filled_at") or alp.get("updated_at") or now_iso())
+        with s.tx():
+            for book, q in alloc.items():
+                if q:
+                    s.apply_fill(book, symbol=row["symbol"], qty=q, price=round(px, 6), ts=ts, source="run",
+                                 order_id=row["id"], run_id=row["run_id"], ref=row["cid"])
+            s.x("UPDATE orders SET booked_qty=?, booked_avg=? WHERE id=?", filled, avg_new, row["id"])
+
+    def _send(self, order_id: int, payload: dict) -> None:
+        """Send one persisted order. A duplicate client_order_id means it already went out: fetch it, never mint a new id."""
+        try:
+            alp = self.client.submit_order(payload)
+        except DuplicateClientOrderId:
+            alp = self.client.get_order_by_cid(payload["client_order_id"])
+            if (alp.get("symbol"), alp.get("side"), str(int(float(alp.get("qty") or 0)))) != (payload["symbol"], payload["side"], payload["qty"]):
+                self.store.x("UPDATE orders SET status='rejected', error=?, updated_at=? WHERE id=?",
+                             "client_order_id belongs to a different order at Alpaca", now_iso(), order_id)
+                self.event("error", "cid_collision", f"client_order_id {payload['client_order_id']} already exists at Alpaca for a different order; not booked")
+                return
+        except AlpacaError as e:
+            self.store.x("UPDATE orders SET status='rejected', error=?, updated_at=? WHERE id=?", str(e)[:300], now_iso(), order_id)
+            self.event("warning", "order_rejected", f"{payload['symbol']} {payload['side']} {payload['qty']}: {e}", cid=payload["client_order_id"])
+            return
+        self._apply_order_state(order_id, alp)
+
+    def _wait(self, order_ids: list[int]) -> None:
+        deadline = time.monotonic() + self.cfg.phase_timeout_s
+        pending = list(order_ids)
+        while pending:
+            nxt = []
+            for oid in pending:
+                row = self.store.one("SELECT * FROM orders WHERE id=?", oid)
+                if row["status"] in TERMINAL or not row["alpaca_id"]:
+                    continue
+                self._apply_order_state(oid, self.client.get_order(row["alpaca_id"]))
+                if self.store.one("SELECT status FROM orders WHERE id=?", oid)["status"] not in TERMINAL:
+                    nxt.append(oid)
+            pending = nxt
+            if pending:
+                if time.monotonic() >= deadline:
+                    break
+                self._sleep(self.cfg.poll_s)
+        for oid in pending:  # not filled in time: cancel what is left, then book whatever filled meanwhile
+            row = self.store.one("SELECT * FROM orders WHERE id=?", oid)
+            self.client.cancel_order(row["alpaca_id"])
+            for _ in range(10):
+                alp = self.client.get_order(row["alpaca_id"])
+                self._apply_order_state(oid, alp)
+                if alp.get("status") in TERMINAL:
+                    break
+                self._sleep(0.5)
+
+    def _positions_now(self) -> dict[str, int]:
+        return {p["symbol"]: int(float(p["qty"])) for p in self.client.get_positions()}
+
+    def _quote_for(self, symbols: list[str], stock: Quote | None) -> Callable[[str], Quote | None]:
+        opts = mark_quotes(self.client, [x for x in symbols if is_option(x)])
+        return lambda sym: stock if sym == UNDERLYING else opts.get(sym)
+
+    def _stock_quote(self) -> Quote | None:
+        return quote_of(self.client.get_stock_snapshot(UNDERLYING))
+
+    def _caps(self, phase: str, pieces: list[OrderPiece], run_summary: dict) -> list[OrderPiece]:
+        """Re-check, with what is actually booked and held right now, that a phase cannot break the coverage or cash rules."""
+        s = self.store
+        out: list[OrderPiece] = []
+        alp = self._positions_now()
+        for pc in pieces:
+            req = dict(pc.requests)
+            qty = sum(req.values())
+            if phase == "B" and pc.symbol == UNDERLYING and qty < 0:
+                free = max(0, alp.get(UNDERLYING, 0) - 100 * short_call_contracts(alp))
+                if -qty > free:
+                    req = split_fill(req, -free) if free else {}
+                    run_summary["notes"].append(f"share sale cut from {-qty} to {free}: short calls still need the shares")
+            elif phase == "C2" and parse_occ(pc.symbol):
+                p = parse_occ(pc.symbol)
+                capped: dict[int, int] = {}
+                for book, r in req.items():
+                    pos = s.positions(book)
+                    if p["type"] == "call":
+                        cap = max(0, pos.get(UNDERLYING, 0) // 100 - short_call_contracts(pos))
+                    else:  # short put: covered by a long put at the same or a higher strike, or by its own cash
+                        longs = sum(q for sym, q in pos.items() if (pp := parse_occ(sym)) and pp["type"] == "put" and q > 0
+                                    and pp["strike"] >= p["strike"])
+                        shorts = sum(-q for sym, q in pos.items() if (pp := parse_occ(sym)) and pp["type"] == "put" and q < 0
+                                     and pp["strike"] <= p["strike"])
+                        cash = s.book(book)["cash"]
+                        cap = max(0, longs - shorts) + max(0, int((cash - self.cfg.cash_reserve) // (100 * p["strike"])))
+                    capped[book] = max(r, -cap) if r < 0 else r
+                req = {b: q for b, q in capped.items() if q}
+                if p["type"] == "call":
+                    acct_free = max(0, alp.get(UNDERLYING, 0) // 100 - short_call_contracts(alp))
+                    tot = -sum(req.values())
+                    if tot > acct_free:
+                        req = split_fill(req, -acct_free) if acct_free else {}
+                if sum(req.values()) != sum(pc.requests.values()):
+                    run_summary["notes"].append(f"{pc.symbol}: short open cut from {-sum(pc.requests.values())} to {-sum(req.values())} (coverage)")
+            if sum(req.values()) == 0:
+                continue
+            out.append(OrderPiece(pc.symbol, pc.side, abs(sum(req.values())), pc.intent, req, pc.phase))
+        return out
+
+    def _run_phase(self, run_id: int, day: str, phase: str, pieces: list[OrderPiece], summary: dict, *, round_no: int = 1) -> None:
+        """Send one phase's net orders, wait, book the fills. Round 1 prices between mid and the touch (closes at the touch);
+        whatever did not fill is re-quoted once at the touch under a new, equally deterministic id (suffix 'b')."""
+        if not pieces:
+            return
+        if round_no == 1:
+            pieces = self._caps(phase, pieces, summary)
+            if not pieces:
+                return
+        s = self.store
+        stock_q = self._stock_quote()
+        qf = self._quote_for([p.symbol for p in pieces], stock_q)
+        aggr = 1.0 if (phase == "A" or round_no == 2) else self.cfg.option_aggressiveness
+        ids: list[int] = []
+        sends: list[tuple[int, dict]] = []
+        for i, pc in enumerate(pieces):
+            cid = make_cid(day, self.store.get("inst") or "0000", run_id, phase, i, "b" if round_no == 2 else "")
+            if pc.symbol == UNDERLYING:
+                px, why = stock_limit(pc.side, stock_q, self.cfg.stock_limit_cap)
+            else:
+                px, why = option_limit(pc.side, qf(pc.symbol), aggr, self.cfg.max_spread_frac)
+            cur = s.x("INSERT INTO orders(run_id,phase,cid,symbol,side,qty,intent,limit_price,requests,status,created_at,updated_at,error) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", run_id, phase, cid, pc.symbol, pc.side, pc.qty, pc.intent, px,
+                      json.dumps(pc.requests, sort_keys=True), "planned" if px else "skipped", now_iso(), now_iso(), why or None)
+            oid = int(cur.lastrowid or 0)
+            if px is None:
+                summary["notes"].append(f"{pc.symbol} {pc.side} {pc.qty} skipped: {why}")
+                continue
+            payload = {"symbol": pc.symbol, "qty": str(pc.qty), "side": pc.side, "type": "limit", "time_in_force": "day",
+                       "limit_price": f"{px:.2f}", "client_order_id": cid}
+            if pc.intent:
+                payload["position_intent"] = pc.intent
+            sends.append((oid, payload))
+            ids.append(oid)
+        for oid, payload in sends:
+            self._send(oid, payload)
+        self._wait(ids)
+        again: list[OrderPiece] = []
+        for oid in ids:
+            r = s.one("SELECT * FROM orders WHERE id=?", oid)
+            summary["orders"].append({k: r[k] for k in ("cid", "symbol", "side", "qty", "limit_price", "status", "filled_qty", "filled_avg", "error")})
+            left = r["qty"] - r["filled_qty"]
+            if left > 0 and r["status"] in ("canceled", "expired") and round_no == 1:
+                sign = 1 if r["side"] == "buy" else -1
+                reqs = {int(k): v for k, v in json.loads(r["requests"]).items()}
+                done = {b["book_id"]: b["q"] for b in s.q("SELECT book_id, SUM(qty) q FROM fills WHERE order_id=? GROUP BY book_id", oid)}
+                remaining = {b: q - done.get(b, 0) for b, q in reqs.items() if q - done.get(b, 0)}
+                if remaining and sum(remaining.values()) == sign * left:
+                    again.append(OrderPiece(r["symbol"], r["side"], left, r["intent"], remaining, phase))
+        if again:
+            self._run_phase(run_id, day, phase, again, summary, round_no=2)
+
+    # ---- one run --------------------------------------------------------------------------------------------------
+    def run(self, kind: str = "decide", trigger: str = "schedule", only: set[int] | None = None, attempt: int = 1) -> dict:
+        s = self.store
+        day = self.today_et().isoformat()
+        cur = s.x("INSERT INTO runs(day,kind,trigger,attempt,started_at,status) VALUES(?,?,?,?,?,'running')", day, kind, trigger, attempt, now_iso())
+        run_id = int(cur.lastrowid or 0)
+        summary: dict = {"orders": [], "notes": [], "books": {}}
+        status = "error"
+        try:
+            status = self._run(run_id, day, only, summary)
+        except MarketDataError as e:
+            status = "no_data"
+            summary["notes"].append(str(e))
+            self.event("warning", "run_no_data", f"run {run_id} skipped: {e}")
+        except Exception as e:  # noqa: BLE001 - a run must end in a recorded state, whatever happened
+            summary["notes"].append(f"{type(e).__name__}: {e}")
+            self.event("error", "run_failed", f"run {run_id} failed: {type(e).__name__}: {e}", run=run_id)
+            try:
+                self.sync_orders()  # whatever was sent before the failure must still be booked
+            except Exception:  # noqa: BLE001
+                pass
+        s.x("UPDATE runs SET finished_at=?, status=?, summary=? WHERE id=?", now_iso(), status, json.dumps(summary, default=str), run_id)
+        return {"run": run_id, "status": status, **summary}
+
+    def _run(self, run_id: int, day: str, only: set[int] | None, summary: dict) -> str:
+        s = self.store
+        if not s.initialised:
+            return "not_initialised"
+        synced = self.sync()
+        stops_only = False
+        if not synced:
+            if s.flag("needs_reinit") or not s.flag("out_of_sync"):
+                return "blocked"
+            stops_only = True   # out of sync: only stops that pass the coverage check may trade
+        if not self.client.get_clock().get("is_open"):
+            return "market_closed"
+        books = [b for b in s.live_books() if only is None or b["id"] in only]
+        if stops_only:
+            books = [b for b in books if b["status"] == "stopping" and self.stop_blocked_reason(b["id"]) is None]
+        if not books:
+            return "idle"
+        market = fetch_market(self.client, self.today_et(), now=self.now(), history_days=self.cfg.history_days,
+                              max_age_s=self.cfg.quote_max_age_s)
+        held = sorted({sym for b in books for sym in s.positions(b["id"]) if is_option(sym)})
+        extra = mark_quotes(self.client, [h for h in held if h not in market.quotes])
+
+        def quotes(sym: str) -> Quote | None:
+            return market.quotes.get(sym) or extra.get(sym)
+
+        plans: dict[int, Plan] = {}
+        for b in books:
+            pos = s.position_rows(b["id"])
+            if b["status"] == "stopping":
+                plan = Plan(d_shares=-pos[UNDERLYING]["qty"] if UNDERLYING in pos else 0,
+                            d_options={sym: -r["qty"] for sym, r in pos.items() if is_option(sym)},
+                            state=json.loads(b["state"] or "{}"))
+            else:
+                view = BookView(b["strategy"], json.loads(b["settings"]), b["cash"],
+                                {sym: (r["qty"], r["avg_price"]) for sym, r in pos.items()}, json.loads(b["state"] or "{}"), b["id"])
+                try:
+                    plan = plan_book(view, market, self.today_et(), quotes, self.governors, self.cfg.cash_reserve)
+                except Exception as e:  # noqa: BLE001
+                    plan = Plan(ok=False, notes=[f"strategy failed: {type(e).__name__}: {e}"])
+                    self.event("error", "strategy_failed", f"{b['strategy']} (book {b['id']}): {type(e).__name__}: {e}")
+            plans[b["id"]] = plan
+            summary["books"][b["id"]] = {"strategy": b["strategy"], **plan.as_json(), "ok": plan.ok}
+        # coverage: each book's short calls are covered only by its own shares
+        after = {}
+        for b in books:
+            pl = plans[b["id"]]
+            if not pl.ok or b["status"] == "stopping":
+                continue
+            pos = dict(s.positions(b["id"]))
+            pos[UNDERLYING] = pos.get(UNDERLYING, 0) + pl.d_shares
+            for sym, d in pl.d_options.items():
+                pos[sym] = pos.get(sym, 0) + d
+            after[b["id"]] = pos
+        for bid, why in coverage_problems(after).items():
+            plans[bid] = Plan(ok=False, notes=[f"coverage: {why}"])
+            summary["books"][bid]["ok"] = False
+            self.event("warning", "coverage_refused", f"book {bid}: plan dropped, {why}")
+        s.x("UPDATE runs SET plan=? WHERE id=?", json.dumps(summary["books"], default=str), run_id)
+
+        requests = {bid: {**({UNDERLYING: p.d_shares} if p.d_shares else {}), **p.d_options}
+                    for bid, p in plans.items() if p.ok and not p.empty}
+        nets = net(requests)
+        alp = self._positions_now()
+        by_phase: dict[str, list[OrderPiece]] = {"A": [], "B": [], "C1": [], "C2": []}
+        for sym, req in nets.items():
+            for pc in pieces_for(sym, req, alp.get(sym, 0)):
+                by_phase[pc.phase].append(pc)
+        # account-level coverage before anything is sent
+        sim = dict(alp)
+        for pcs in by_phase.values():
+            for pc in pcs:
+                sim[pc.symbol] = sim.get(pc.symbol, 0) + (pc.qty if pc.side == "buy" else -pc.qty)
+        if not account_coverage_ok(sim):
+            self.event("error", "coverage_refused", "the netted orders would leave short calls uncovered at the account level; run aborted", sim=sim)
+            summary["notes"].append("account-level coverage check failed; nothing sent")
+            return "refused"
+        for phase in ("A", "B", "C1", "C2"):
+            self._run_phase(run_id, day, phase, by_phase[phase], summary)
+        # state and status
+        self.sync_orders()
+        for b in books:
+            pl = plans[b["id"]]
+            if b["status"] == "stopping":
+                continue
+            if pl.ok:
+                st = dict(pl.state)
+                filled_ok = self._fully_filled(run_id, b["id"], pl)
+                if not filled_ok:
+                    st["active_expiration"] = None   # an incomplete entry is unwound and redone at the next run
+                    summary["notes"].append(f"book {b['id']}: plan only partly filled")
+                s.set_state(b["id"], {**st, "note": ""})
+            else:
+                st = json.loads(b["state"] or "{}")
+                st["note"] = "; ".join(pl.notes)
+                s.set_state(b["id"], st)
+            if b["status"] == "starting":
+                s.x("UPDATE books SET status='running' WHERE id=?", b["id"])
+        self.finalise_stops()
+        self.reconcile(after_run=True)
+        return "done_stops_only" if stops_only else "done"
+
+    def _fully_filled(self, run_id: int, book_id: int, plan: Plan) -> bool:
+        got: dict[str, int] = {}
+        for r in self.store.q("SELECT symbol, SUM(qty) q FROM fills WHERE book_id=? AND run_id=? AND source='run' GROUP BY symbol", book_id, run_id):
+            got[r["symbol"]] = r["q"]
+        want = dict(plan.d_options)
+        if plan.d_shares:
+            want[UNDERLYING] = plan.d_shares
+        return all(got.get(sym, 0) == q for sym, q in want.items())
+
+    # ---- books: start, stop, finish -------------------------------------------------------------------------------
+    def finalise_stops(self) -> None:
+        """A stopping book with nothing left to close hands its cash back to the unallocated pool."""
+        s = self.store
+        for b in s.q("SELECT * FROM books WHERE status='stopping'"):
+            if s.positions(b["id"]):
+                continue
+            with s.tx():
+                s.add_unallocated(b["cash"])
+                s.x("UPDATE books SET status='stopped', final_nav=?, cash=0, stopped_at=? WHERE id=?", b["cash"], now_iso(), b["id"])
+            self.event("info", "book_stopped", f"book {b['id']} ({b['strategy']}) stopped; ${b['cash']:,.2f} released")
+
+    def minimums(self, *, fresh: bool = False, market: Market | None = None) -> dict:
+        """Per-strategy minimum allocation at the current SPY price (cached for cfg.minimums_refresh_s)."""
+        cache = self._minimums
+        if cache and not fresh and time.time() - cache["_t"] < self.cfg.minimums_refresh_s:
+            return cache
+        mk = market or fetch_market(self.client, self.today_et(), now=self.now(), history_days=self.cfg.history_days,
+                                    max_age_s=10 * 86400 if not self.client.get_clock().get("is_open") else self.cfg.quote_max_age_s)
+        out = {}
+        for key in CATALOG:
+            st = normalise_settings(key, None)
+            out[key] = {"label": label_of(key), **minimum_allocation(key, st, mk, mk.option_quote, self.cfg.cash_reserve, self.governors)}
+        self._minimums = {"_t": time.time(), "as_of": mk.fetched_at, "spot": mk.spot, "strategies": out}
+        self.store.setj("minimums", {k: v for k, v in self._minimums.items() if k != "_t"})
+        return self._minimums
+
+    def start_book(self, strategy: str, settings: dict | None, amount: float | None, command_id: str = "") -> dict:
+        s = self.store
+        if not s.initialised:
+            raise Refused("the trader is not initialised yet")
+        if s.flag("needs_reinit"):
+            raise Refused("the paper account was reset or changed; re-init is required before anything starts")
+        if s.flag("out_of_sync"):
+            raise Refused("the books do not match Alpaca (out_of_sync); Start is blocked until they do")
+        if strategy not in CATALOG:
+            raise Refused(f"unknown strategy {strategy!r}")
+        try:
+            eff = normalise_settings(strategy, settings)
+        except ValueError as e:
+            raise Refused(str(e)) from None
+        if not self.client.get_clock().get("is_open"):
+            clock_note = "market closed: the first orders go out at the next scheduled run"
+        else:
+            clock_note = ""
+        market = fetch_market(self.client, self.today_et(), now=self.now(), history_days=self.cfg.history_days,
+                              max_age_s=10 * 86400 if clock_note else self.cfg.quote_max_age_s)
+        mn = minimum_allocation(strategy, eff, market, market.option_quote, self.cfg.cash_reserve, self.governors)
+        if mn.get("amount") is None:
+            raise Refused(f"{label_of(strategy)} cannot open a leg at today's SPY price: {mn.get('reason')}")
+        floor = float(mn["amount"])
+        amt = floor if amount is None else float(amount)
+        if amt < floor * 0.995:   # the minimum moves with SPY between the page and the click; the probe below is exact
+            raise Refused(f"amount ${amt:,.0f} is below the minimum for {label_of(strategy)} with these settings: ${floor:,.0f}")
+        if amt > s.unallocated + 1e-6:
+            raise Refused(f"amount ${amt:,.0f} is more than the unallocated paper cash: ${s.unallocated:,.2f}")
+        probe = plan_book(BookView(strategy, eff, amt, {}), market, self.today_et(), market.option_quote, self.governors, self.cfg.cash_reserve)
+        if not (probe.ok and probe.opened):
+            raise Refused(f"at ${amt:,.0f} {label_of(strategy)} cannot open a leg today (the strategy spends everything on shares "
+                          f"and leaves too little for the options); the nearest amount that works is about ${floor:,.0f}")
+        with s.tx():
+            cur = s.x("INSERT INTO books(strategy,label,status,settings,citronix_commit,amount,cash,state,start_spot,started_at,command_id) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?)", strategy, label_of(strategy), "starting", json.dumps(eff, sort_keys=True),
+                      citronix_commit(), amt, amt, "{}", market.spot, now_iso(), command_id)
+            bid = int(cur.lastrowid or 0)
+            s.add_unallocated(-amt)
+            s.x("INSERT INTO nav(book_id,day,kind,spot,cash,stock_value,option_value,nav) VALUES(?,?,?,?,?,?,?,?)",
+                bid, self.today_et().isoformat(), "start", market.spot, amt, 0.0, 0.0, amt)
+        self.event("info", "book_started", f"book {bid}: {label_of(strategy)} started with ${amt:,.2f} (minimum ${floor:,.0f})", settings=eff)
+        return {"book": bid, "strategy": strategy, "amount": amt, "minimum": floor, "settings": eff, "note": clock_note}
+
+    def stop_blocked_reason(self, book_id: int) -> str | None:
+        """While the books do not match Alpaca, closing a book is allowed only if it cannot strand another book's short calls:
+        the other books must still be covered by their own shares, and Alpaca must actually hold what this book would close."""
+        s = self.store
+        mine = s.positions(book_id)
+        alp = self._positions_now()
+        others = {b["id"]: s.positions(b["id"]) for b in s.live_books() if b["id"] != book_id}
+        bad = coverage_problems(others)
+        if bad:
+            return "closing it is not safe while out of sync: other book(s) " + ", ".join(f"{b}: {w}" for b, w in sorted(bad.items()))
+        for sym, q in mine.items():
+            if (alp.get(sym, 0) > 0) != (q > 0) or abs(alp.get(sym, 0)) < abs(q):
+                return f"closing it is not safe while out of sync: the book holds {q} {sym} but Alpaca holds {alp.get(sym, 0)}"
+        after = dict(alp)
+        for sym, q in mine.items():
+            after[sym] = after.get(sym, 0) - q
+        if not account_coverage_ok(after):
+            return "closing it is not safe while out of sync: it would leave short calls in the account without shares"
+        return None
+
+    def stop_book(self, book_id: int) -> dict:
+        s = self.store
+        row = s.book(int(book_id))
+        if row is None or row["status"] not in ("starting", "running", "stopping"):
+            raise Refused("no running book with that id")
+        if (s.flag("out_of_sync") or s.flag("needs_reinit")) and s.positions(row["id"]):
+            why = "the paper account was reset; re-init first" if s.flag("needs_reinit") else self.stop_blocked_reason(row["id"])
+            if why:
+                self.event("critical", "stop_refused", f"Stop of book {row['id']} ({row['strategy']}) refused: {why}. For @ledger.")
+                raise Refused(why)
+        s.x("UPDATE books SET status='stopping', stop_reason='requested' WHERE id=?", row["id"])
+        self.finalise_stops()
+        return {"book": row["id"], "status": s.book(row["id"])["status"]}
+
+    # ---- marking --------------------------------------------------------------------------------------------------
+    def mark_nav(self, kind: str = "eod") -> dict:
+        """NAV of every live book at the latest marks: cash + shares at the SPY price + options at the quote mid."""
+        s = self.store
+        day = self.today_et().isoformat()
+        snap = self.client.get_stock_snapshot(UNDERLYING)
+        daily = snap.get("dailyBar") or {}
+        spot = float(daily.get("c") or 0) if (daily.get("t") or "")[:10] == day else 0.0
+        if not spot:
+            spot, _ = spot_from_snapshot(snap, self.now(), 10 * 86400)
+        out = {}
+        marks: dict[str, float] = {UNDERLYING: spot}
+        books = s.live_books()
+        syms = sorted({sym for b in books for sym in s.positions(b["id"]) if is_option(sym)})
+        qs = mark_quotes(self.client, syms)
+        for b in books:
+            pos = s.position_rows(b["id"])
+            stock = pos[UNDERLYING]["qty"] * spot if UNDERLYING in pos else 0.0
+            opt = 0.0
+            for sym, r in pos.items():
+                if is_option(sym):
+                    q = qs.get(sym)
+                    mark = q.mid if q else r["avg_price"]
+                    marks[sym] = mark
+                    if q is None:
+                        self.event("warning", "mark_missing", f"no quote for {sym}: marked at its entry price")
+                    opt += r["qty"] * 100 * mark
+            nav = b["cash"] + stock + opt
+            s.x("INSERT INTO nav(book_id,day,kind,spot,cash,stock_value,option_value,nav) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(book_id,day,kind) DO UPDATE SET spot=excluded.spot, cash=excluded.cash, stock_value=excluded.stock_value, "
+                "option_value=excluded.option_value, nav=excluded.nav", b["id"], day, kind, spot, b["cash"], stock, opt, nav)
+            out[b["id"]] = round(nav, 2)
+        s.setj("marks", {"day": day, "at": now_iso(), "marks": marks})
+        return out
+
+    def eod(self) -> dict:
+        ok = self.sync()
+        navs = self.mark_nav("eod") if self.store.initialised and not self.store.flag("needs_reinit") else {}
+        self.finalise_stops()
+        return {"synced": ok, "nav": navs}

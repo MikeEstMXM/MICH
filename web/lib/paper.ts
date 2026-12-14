@@ -54,7 +54,10 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 export const getPaperState = async (signal?: AbortSignal): Promise<PaperState> => {
   const s = await getJson<PaperState>("/api/options/paper", signal);
-  if (!s || typeof s !== "object" || !Array.isArray(s.books) || !s.status) throw new OptionsError("offline");
+  // a partial snapshot is the same as no snapshot: the Start block and the page read these keys without checking them again
+  const ok = s && typeof s === "object" && Array.isArray(s.books) && s.status && typeof s.status === "object" && typeof s.unallocated === "number"
+    && s.trader && typeof s.trader === "object" && s.minimums && typeof s.minimums === "object" && s.minimums.strategies && typeof s.minimums.strategies === "object";
+  if (!ok) throw new OptionsError("offline");
   return s;
 };
 
@@ -66,7 +69,9 @@ async function post(path: string, body: unknown): Promise<CommandResult> {
   if (res.type === "opaqueredirect" || res.status === 401) return { ok: false, kind: "signin", message: "" };
   let data: { status?: string; error?: { message?: string } } = {};
   try { data = await res.json(); } catch { /* not JSON */ }
-  if (res.ok) return { ok: true, pending: res.status === 202 || data.status === "pending" };
+  // only the API's own answer counts: a 200 from a login page or a proxy is not an accepted command
+  if (res.ok && (data.status === "accepted" || data.status === "pending")) return { ok: true, pending: data.status === "pending" };
+  if (res.ok) return { ok: false, kind: "down", message: "Could not reach the paper trader" };
   const message = data.error?.message ?? "";
   if (res.status === 422 || res.status === 409) return { ok: false, kind: "refused", message: message || "Refused" };
   return { ok: false, kind: "down", message: res.status === 403 ? "Not allowed" : message || "Could not reach the paper trader" };
@@ -96,7 +101,12 @@ export function anchors(books: PaperBook[]): Map<number, string> {
 const ETF = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
 const ETT = new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 /** The New York calendar day of an instant, "2026-12-14". A bare date passes through. */
-export const etDay = (iso: string): string => (/^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : ETF.format(new Date(iso)));
+export const etDay = (iso: string): string => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  // the trader stamps a row that only has a date as midnight UTC: that is the date itself, not the evening before in New York
+  if (iso.endsWith("T00:00:00Z")) return iso.slice(0, 10);
+  return ETF.format(new Date(iso));
+};
 export const etTime = (iso: string): string => ETT.format(new Date(iso));
 /** "14 Dec, 16:05 ET", or "16:05 ET" on `today`. */
 export function etWhen(iso: string, today: string): string {
@@ -146,14 +156,17 @@ const strikeText = (k: number) => (Number.isInteger(k) ? String(k) : k.toFixed(2
 export const legName = (o: Occ) => `${o.right} ${strikeText(o.strike)}`;
 
 export const daysTo = (expiry: string, today: string): number => Math.round((Date.parse(expiry + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 864e5);
-const dayWord = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
+const dayWord = (n: number) => { const d = Math.max(0, n); return `${d} ${d === 1 ? "day" : "days"}`; };
 
 export interface PositionRow { key: string; name: string; sub: string | null; qty: number | null; value: number | null; cash?: boolean }
 /** Shares first, then the option legs by expiry (puts before calls, low strikes first), then Cash. */
 export function positionRows(b: PaperBook, today: string): PositionRow[] {
   const shares: PositionRow[] = [], legs: { r: PositionRow; expiry: string; right: string; strike: number }[] = [];
   for (const p of b.positions) {
-    const o = p.kind === "option" ? parseOcc(p.symbol) : null;
+    let o = p.kind === "option" ? parseOcc(p.symbol) : null;
+    if (!o && p.kind === "option" && p.strike != null && p.expiry && (p.right === "call" || p.right === "put")) { // the API's own fields
+      o = { root: "", expiry: p.expiry, right: p.right === "call" ? "Call" : "Put", strike: p.strike };
+    }
     if (o) {
       legs.push({ expiry: o.expiry, right: o.right, strike: o.strike, r: { key: p.symbol, name: legName(o), sub: `${fd(o.expiry)} \u00b7 ${dayWord(daysTo(o.expiry, today))}`, qty: p.qty, value: p.value } });
     } else if (p.kind === "stock") {
@@ -232,7 +245,7 @@ export function bounds(min: number, free: number): { min: number; free: number }
 }
 
 /** Digits only, no leading zeros, capped so a paste cannot overflow. "" stays "". */
-export const cleanAmount = (raw: string): string => raw.replace(/\D/g, "").replace(/^0+/, "").slice(0, 10);
+export const cleanAmount = (raw: string): string => raw.split(".")[0].replace(/\D/g, "").replace(/^0+/, "").slice(0, 10);
 export const amountText = (digits: string): string => (digits ? Number(digits).toLocaleString("en-US") : "");
 export const amountValue = (digits: string): number => (digits ? Number(digits) : 0);
 export const startLabel = (amount: number): string => `Start with ${usd(amount)}`;

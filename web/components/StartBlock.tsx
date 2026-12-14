@@ -8,8 +8,8 @@ import { Icon } from "./Icon";
 
 /** Start paper trading, after Settings on /options. Idle button -> amount panel (default and floor = the strategy's minimum, cap =
  *  free cash) -> "Start with $X". Spec: design/paper/spec.md section 2. */
-export function StartBlock({ code, label, state, onStarted, onSignedOut }: {
-  code: string; label: string; state: PaperState | null; onStarted: () => void; onSignedOut: () => void;
+export function StartBlock({ code, label, state, onStarted, onRefresh, onSignedOut }: {
+  code: string; label: string; state: PaperState | null; onStarted: () => void; onRefresh: () => void; onSignedOut: () => void;
 }) {
   const view = startView(state, code);
   const [open, setOpen] = useState(false);
@@ -19,6 +19,7 @@ export function StartBlock({ code, label, state, onStarted, onSignedOut }: {
   const opener = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);
+  const sending = useRef(false); // one Start at a time, whatever the taps do before React redraws
 
   // the panel takes focus when it opens (the amount); closing it returns focus to the button that opened it
   useEffect(() => {
@@ -58,14 +59,15 @@ export function StartBlock({ code, label, state, onStarted, onSignedOut }: {
   const amount = amountValue(digits), low = amount < min, high = amount > free, bad = low || high;
   const close = () => { if (!busy) { setOpen(false); setError(""); } };
   const go = async () => {
-    if (bad || busy) return;
-    setBusy(true); setError("");
+    if (bad || busy || sending.current) return;
+    sending.current = true; setBusy(true); setError("");
     const r = await startPaper(code, amount);
-    setBusy(false);
+    sending.current = false; setBusy(false);
     if (r.ok) { setOpen(false); onStarted(); return; }
     if (r.kind === "signin") { onSignedOut(); return; }
     setError(r.message);
-    onStarted(); // the minimum or the free cash may have moved: look again
+    onRefresh(); // the minimum or the free cash may have moved: look again
+    setTimeout(() => { input.current?.focus(); }, 0); // the disabled input dropped focus; give it back
   };
   return sec(
     <div className="start-panel" role="group" aria-label={`Start ${label}`}

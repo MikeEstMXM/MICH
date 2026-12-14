@@ -63,7 +63,7 @@ describe("Start view", () => {
     expect(startView(free({ books: [book({ status: "stopped" })] }), "SPY_30D_95_110_COLLAR").kind).toBe("open");
   });
   it("amount input: digits only, thousands separators, whole dollars", () => {
-    expect(cleanAmount("$1,234.56abc")).toBe("123456");
+    expect(cleanAmount("$1,234.56abc")).toBe("1234");
     expect(cleanAmount("007")).toBe("7");
     expect(cleanAmount("99999999999999")).toHaveLength(10);
     expect(amountText("1234567")).toBe("1,234,567");
@@ -72,7 +72,7 @@ describe("Start view", () => {
 });
 
 const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el);
-const startEl = (s: PaperState | null) => createElement(StartBlock, { code: "SPY_30D_95_110_COLLAR", label: "Collar 95/110", state: s, onStarted: () => {}, onSignedOut: () => {} });
+const startEl = (s: PaperState | null) => createElement(StartBlock, { code: "SPY_30D_95_110_COLLAR", label: "Collar 95/110", state: s, onStarted: () => {}, onRefresh: () => {}, onSignedOut: () => {} });
 
 describe("Start block markup", () => {
   it("idle: one quiet secondary button", () => {
@@ -89,7 +89,7 @@ describe("Start block markup", () => {
     const reinit = html(startEl(free({ status: { state: "needs_reinit", out_of_sync: false, needs_reinit: true } })));
     expect(reinit).toContain('<a class="start-why link" href="/options/paper"');
     expect(reinit).toContain("Paper account reset");
-    const na = html(createElement(StartBlock, { code: "TREND_PUT_SPREAD", label: "Trend put spread", state: free(), onStarted: () => {}, onSignedOut: () => {} }));
+    const na = html(createElement(StartBlock, { code: "TREND_PUT_SPREAD", label: "Trend put spread", state: free(), onStarted: () => {}, onRefresh: () => {}, onSignedOut: () => {} }));
     expect(na).toContain("Not available");
     expect(na).toContain("disabled");
   });
@@ -203,12 +203,12 @@ describe("paper page markup", () => {
     expect(h).toContain("$1,000,000");
   });
   it("a running strategy: headline, chart section, positions, trades, settings, Stop", () => {
-    const h = html(createElement(PaperStrategy, { book: live[0], id: "SPY_30D_95_110_COLLAR", params: [{ key: "target_dte", label: "Target expiry", value: "30 days" }], onStopped: () => {}, onSignedOut: () => {} }));
+    const h = html(createElement(PaperStrategy, { book: live[0], id: "SPY_30D_95_110_COLLAR", params: [{ key: "target_dte", label: "Target expiry", value: "30 days" }], onStopped: () => {}, dup: false, onSignedOut: () => {} }));
     for (const s of ['id="SPY_30D_95_110_COLLAR"', "$75,000 <span class=\"sep-dot\">", "14 Dec \u2192 15 Dec 2026", "$75,420", "SPY +1.0%", "Growth since start", "Positions", "Recent trades", "Settings", "As started on 14 Dec", "Target expiry", "30 days", ">Stop<"]) expect(h).toContain(s);
     expect(h).not.toMatch(/Lin|Log|Drawdown/);
   });
   it("a just-started book: first run line, no chart, no trades, cash row only", () => {
-    const h = html(createElement(PaperStrategy, { book: live[1], id: "DELTA_BUDGET_COLLAR", params: undefined, onStopped: () => {}, onSignedOut: () => {} }));
+    const h = html(createElement(PaperStrategy, { book: live[1], id: "DELTA_BUDGET_COLLAR", params: undefined, onStopped: () => {}, dup: false, onSignedOut: () => {} }));
     expect(h).toContain("started 15 Dec 2026");
     expect(h).toContain("First run 16 Dec, 10:00 ET");
     expect(h).not.toContain("chart-block");
@@ -217,7 +217,7 @@ describe("paper page markup", () => {
     expect(h).toMatch(/<tr class="cash"><td>Cash<\/td><td class="q"><\/td><td>\$90,000<\/td>/);
   });
   it("a stopping book shows the plain line instead of Stop", () => {
-    const h = html(createElement(PaperStrategy, { book: book({ status: "stopping", stopping_at: "2026-12-16T15:00:00Z" }), id: "A", params: undefined, onStopped: () => {}, onSignedOut: () => {} }));
+    const h = html(createElement(PaperStrategy, { book: book({ status: "stopping", stopping_at: "2026-12-16T15:00:00Z" }), id: "A", params: undefined, onStopped: () => {}, dup: false, onSignedOut: () => {} }));
     expect(h).toContain("Stopping");
     expect(h).toContain("closes 16 Dec, 10:00 ET");
     expect(h).not.toContain(">Stop<");
@@ -291,3 +291,58 @@ describe("client", () => {
     expect(JSON.parse((m.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)).toEqual({ confirm: "reinit" });
   });
 });
+
+describe("fixes from the independent review", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const reply = (status: number, body: unknown, ct = "application/json") =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": ct } });
+  it("a 200 that is not the API's own answer is not an accepted command", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => reply(200, "<html>sign in</html>", "text/html")));
+    expect(await startPaper("A", 1)).toMatchObject({ ok: false, kind: "down" });
+    vi.stubGlobal("fetch", vi.fn(async () => reply(200, { something: "else" })));
+    expect(await stopPaper(1)).toMatchObject({ ok: false, kind: "down" });
+  });
+  it("a snapshot missing a key the pages read is 'offline', not a crash", async () => {
+    const partial = { schema: 1, books: [], status: { state: "ok" }, unallocated: 5, trader: { alive: true }, minimums: { strategies: {} } };
+    vi.stubGlobal("fetch", vi.fn(async () => reply(200, partial)));
+    await expect(getPaperState()).resolves.toMatchObject({ unallocated: 5 });
+    for (const drop of ["trader", "minimums", "unallocated", "status"]) {
+      const bad: Record<string, unknown> = { ...partial }; delete bad[drop];
+      vi.stubGlobal("fetch", vi.fn(async () => reply(200, bad)));
+      await expect(getPaperState()).rejects.toMatchObject({ kind: "offline" });
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => reply(200, { ...partial, minimums: { strategies: null } })));
+    await expect(getPaperState()).rejects.toMatchObject({ kind: "offline" });
+  });
+  it("a pasted decimal amount keeps its dollars, not its cents", () => {
+    expect(cleanAmount("$1,234.56")).toBe("1234");
+    expect(cleanAmount("00072100.99")).toBe("72100");
+    expect(cleanAmount("1e21")).toBe("121");
+    expect(cleanAmount("0")).toBe("");
+  });
+  it("a fill stamped midnight UTC is that date, not the evening before in New York", () => {
+    expect(etDay("2026-12-18T00:00:00Z")).toBe("2026-12-18");
+    expect(etDay("2026-12-18T03:00:00Z")).toBe("2026-12-17");
+  });
+  it("an option position that is not an OCC symbol uses the API's own strike, right and expiry", () => {
+    const b = book({ positions: [{ symbol: "SPY1 261218C00775000", kind: "option", right: "call", strike: 775, expiry: "2026-12-18", qty: -2, avg_price: 1, mark: 1, value: -200 }] });
+    const rows = positionRows(b, "2026-12-14");
+    expect(rows[0]).toMatchObject({ name: "Call 775", qty: -2, value: -200 });
+    expect(rows.length).toBe(2); // the leg and Cash: Stop's 'closes N positions' agrees with the table
+  });
+  it("an expired leg that is still held reads 0 days, not a negative number", () => {
+    const b = book({ positions: [{ symbol: "SPY261211C00775000", kind: "option", right: "call", strike: 775, expiry: "2026-12-11", qty: -2, avg_price: 1, mark: 1, value: -200 }] });
+    expect(positionRows(b, "2026-12-14")[0].sub).toContain("0 days");
+  });
+  it("two books of one strategy are told apart by their start day, in the list, the title and the Stop confirm", () => {
+    const a = book({ id: 1, started: "2026-11-18T15:00:00Z" }), c = book({ id: 2, started: "2026-12-14T15:00:00Z" });
+    const list = html(createElement(PaperAccountList, { books: [a, c], ids: anchors([a, c]), unallocated: 1000 }));
+    expect(list).toContain("from 18 Nov");
+    expect(list).toContain("from 14 Dec");
+    const one = html(createElement(PaperAccountList, { books: [a], ids: anchors([a]), unallocated: 1000 }));
+    expect(one).not.toContain("from ");
+    const t = html(createElement(PaperStrategy, { book: c, id: "X-2", dup: true, params: undefined, onStopped: () => {}, onSignedOut: () => {} }));
+    expect(t).toContain("from 14 Dec");
+  });
+});
+

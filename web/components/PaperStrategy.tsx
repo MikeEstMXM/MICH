@@ -13,8 +13,8 @@ const qtyText = (q: number) => (q < 0 ? MINUS + Math.abs(q) : q > 0 ? "+" + q : 
 
 /** One running strategy: laid out like a backtest result (title, headline, growth chart), then positions, recent trades,
  *  the settings it started with, and Stop. Spec: design/paper/spec.md section 3. */
-export function PaperStrategy({ book, id, params, onStopped, onSignedOut }: {
-  book: PaperBook; id: string; params: OptionsParam[] | undefined; onStopped: () => void; onSignedOut: () => void;
+export function PaperStrategy({ book, id, dup, params, onStopped, onSignedOut }: {
+  book: PaperBook; id: string; dup: boolean; params: OptionsParam[] | undefined; onStopped: () => void; onSignedOut: () => void;
 }) {
   const today = etDay(new Date().toISOString());
   const f = useMemo(() => figures(book), [book]);
@@ -23,6 +23,8 @@ export function PaperStrategy({ book, id, params, onStopped, onSignedOut }: {
   const [cursor, setCursor] = useState<number | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false); // the trader took the Stop; the button stays away until the book says so too
+  const sending = useRef(false);
   const [error, setError] = useState("");
   const stopBtn = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -33,20 +35,22 @@ export function PaperStrategy({ book, id, params, onStopped, onSignedOut }: {
   const n = f.series ? f.series.dates.length : 0, k = Math.min(cursor ?? n - 1, n - 1);
   const inYear = f.lastDate.slice(0, 4) === startDay.slice(0, 4);
   const left = openPositions(book);
+  const tag = dup ? ` (${fdm(startDay)})` : ""; // two books of one strategy are told apart by their start day
   const stopAt = book.stopping_at ? etWhen(book.stopping_at, today) : "";
 
   const doStop = async () => {
-    setBusy(true); setError("");
+    if (sending.current) return;
+    sending.current = true; setBusy(true); setError("");
     const r = await stopPaper(book.id);
-    setBusy(false);
-    if (r.ok) { setConfirm(false); onStopped(); return; }
+    sending.current = false; setBusy(false);
+    if (r.ok) { setConfirm(false); setSent(true); onStopped(); return; }
     if (r.kind === "signin") { onSignedOut(); return; }
     setError(r.message);
   };
 
   return (
-    <section className="paper-strat" id={id} aria-label={book.label}>
-      <div className="strat-title"><span className="nm">{book.label}</span><span className="code">{book.code}</span></div>
+    <section className="paper-strat" id={id} aria-label={book.label + tag}>
+      <div className="strat-title"><span className="nm">{book.label}</span><span className="code">{dup ? joinMeta([book.code, `from ${fdm(startDay)}`]) : book.code}</span></div>
       <div className="headline">
         <p className="meta">{isNew
           ? joinMeta([usd(book.allocated), `started ${fd(startDay)}`])
@@ -106,10 +110,10 @@ export function PaperStrategy({ book, id, params, onStopped, onSignedOut }: {
         </details>
       )}
       <div className="stop-sec">
-        {stopping ? (
+        {stopping || sent ? (
           <p className="start-fact"><span>{joinMeta(["Stopping", stopAt ? `closes ${stopAt.includes(",") ? "" : "at "}${stopAt}` : ""])}</span></p>
         ) : confirm ? (
-          <ConfirmPanel label={`Stop ${book.label}`} confirm={`Stop ${book.label}`} busyLabel={"Stopping\u2026"} busy={busy} error={error}
+          <ConfirmPanel label={`Stop ${book.label}${tag}`} confirm={`Stop ${book.label}${tag}`} busyLabel={"Stopping\u2026"} busy={busy} error={error}
             what={left > 0 ? joinMeta([`Closes ${left} ${left === 1 ? "position" : "positions"}`, `about ${usd(f.value)} back to unallocated`]) : `${usd(f.value)} back to unallocated`}
             onConfirm={() => void doStop()} onCancel={() => { setConfirm(false); setError(""); }} />
         ) : (

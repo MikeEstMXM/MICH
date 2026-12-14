@@ -64,6 +64,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ pat
     if (!from || !hosts.includes(from)) return json({ error: { code: "forbidden", message: "Cross-site request refused." } }, 403);
   }
   if (req.headers.get("sec-fetch-site") === "cross-site") return json({ error: { code: "forbidden", message: "Cross-site request refused." } }, 403);
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY) return json({ error: { code: "body_too_large", message: "the body is too large" } }, 413);
   const body = await req.text();
   if (body.length > MAX_BODY) return json({ error: { code: "body_too_large", message: "the body is too large" } }, 413);
   const headers: Record<string, string> = { accept: "application/json", "content-type": "application/json" };

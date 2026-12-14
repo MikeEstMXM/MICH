@@ -8,7 +8,7 @@ export function ConfirmPanel({ label, what, confirm, busyLabel, busy, error, cla
   onConfirm: () => void; onCancel: () => void;
 }) {
   const btn = useRef<HTMLButtonElement>(null);
-  useEffect(() => { btn.current?.focus(); }, []);
+  useEffect(() => { if (!busy) btn.current?.focus(); }, [busy]); // on open, and again when a failed command frees the button
   return (
     <div className={`confirm-panel${className ? ` ${className}` : ""}`} role="group" aria-label={label}
       onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.preventDefault(); onCancel(); } }}>

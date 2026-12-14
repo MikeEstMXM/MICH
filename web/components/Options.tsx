@@ -181,7 +181,7 @@ export function Options() {
               {resFail ? <Panel kind={resFail} onRetry={() => setRetry((n) => n + 1)} />
                 : slow || !shown ? (slow ? <Skeleton /> : null)
                 : <OptionsResults result={shown.data} strategy={meta.strategies.find((x) => x.key === shown.data.strategy.key) ?? strategy} log={log} setLog={setLog}
-                  start={<StartBlock key={shown.data.strategy.key} code={shown.data.strategy.key} label={shown.data.strategy.label} state={paper} onStarted={startedSoon} onSignedOut={() => setFail("signin")} />} />}
+                  start={<StartBlock key={shown.data.strategy.key} code={shown.data.strategy.key} label={shown.data.strategy.label} state={paper} onStarted={startedSoon} onRefresh={() => void loadPaper()} onSignedOut={() => setFail("signin")} />} />}
             </>
           )}
         </section>

@@ -25,7 +25,7 @@ export function PaperPage() {
   const [meta, setMeta] = useState<OptionsMeta | null>(null);
   const [fail, setFail] = useState<Failure | null>(null);
   const [theme, flipTheme] = useTheme();
-  const [reinit, setReinit] = useState<"closed" | "confirm" | "busy">("closed");
+  const [reinit, setReinit] = useState<"closed" | "confirm" | "busy" | "sent">("closed");
   const [reinitErr, setReinitErr] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const reinitBtn = useRef<HTMLButtonElement>(null);
@@ -33,11 +33,15 @@ export function PaperPage() {
   const scrolled = useRef(false);
   const metaTried = useRef(false);
 
+  const seq = useRef(0); // a slow, older answer never overwrites a newer one
   const load = useCallback(async (first = false) => {
+    const mine = ++seq.current;
     try {
       const s = await getPaperState();
+      if (mine !== seq.current) return;
       setState(s); setFail(null);
     } catch (e) {
+      if (mine !== seq.current) return;
       const kind = e instanceof OptionsError ? e.kind : "offline";
       if (kind === "signin") setFail("signin");
       else if (first) setFail("offline"); // a later poll that fails leaves what is on screen
@@ -69,7 +73,9 @@ export function PaperPage() {
   useEffect(() => {
     if (scrolled.current || !live.length || !location.hash) return;
     scrolled.current = true;
-    document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+    let id = location.hash.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* a malformed hash is used as it is */ }
+    document.getElementById(id)?.scrollIntoView();
   }, [live.length]);
 
   const refreshSoon = () => { void load(); setTimeout(() => void load(), 3000); setTimeout(() => void load(), 10000); };
@@ -78,7 +84,7 @@ export function PaperPage() {
   const doReinit = async () => {
     setReinit("busy"); setReinitErr("");
     const r = await reinitPaper();
-    if (r.ok) { setReinit("closed"); setToast("Re-initialised"); refreshSoon(); return; }
+    if (r.ok) { setReinit("sent"); setToast("Re-initialised"); refreshSoon(); return; }
     setReinit("confirm");
     if (r.kind === "signin") setFail("signin"); else setReinitErr(r.message);
   };
@@ -88,10 +94,9 @@ export function PaperPage() {
     <>
       <OptionsBar current="paper" theme={theme} flipTheme={flipTheme} />
       <div className="app">
-        {state && !fail && !needsReinit && (
+        {state && !fail && (
           <aside className="view builder picker paper-side" aria-label="Paper account">
-            {status}
-            <PaperAccountList books={live} ids={ids} unallocated={state.unallocated} />
+            {!needsReinit && <>{status}<PaperAccountList books={live} ids={ids} unallocated={state.unallocated} /></>}
           </aside>
         )}
         <section className={`view results${needsReinit && !fail ? " reinit-page" : ""}`} aria-label="Paper trading" aria-live="polite">
@@ -100,7 +105,9 @@ export function PaperPage() {
           {!fail && state && needsReinit && (
             <>
               {status}
-              {reinit === "closed" ? (
+              {reinit === "sent" ? (
+                <p className="start-fact"><span>{"Re-initialising\u2026"}</span></p>
+              ) : reinit === "closed" ? (
                 <div className="reinit"><button ref={reinitBtn} className="btn btn-secondary" onClick={() => { setReinitErr(""); setReinit("confirm"); }}>Re-initialise</button></div>
               ) : (
                 <ConfirmPanel className="reinit" label="Re-initialise" confirm="Re-initialise" busyLabel={"Re-initialising\u2026"} busy={reinit === "busy"} error={reinitErr}
@@ -116,7 +123,7 @@ export function PaperPage() {
                 <>
                   <PaperAccountList books={live} ids={ids} unallocated={state.unallocated} />
                   {live.map((b) => (
-                    <PaperStrategy key={b.id} book={b} id={ids.get(b.id) ?? b.code} params={meta?.strategies.find((x) => x.key === b.code)?.params}
+                    <PaperStrategy key={b.id} book={b} id={ids.get(b.id) ?? b.code} dup={live.filter((x) => x.code === b.code).length > 1} params={meta?.strategies.find((x) => x.key === b.code)?.params}
                       onStopped={() => { setToast("Stopped"); refreshSoon(); }} onSignedOut={() => setFail("signin")} />
                   ))}
                 </>

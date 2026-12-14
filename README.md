@@ -8,7 +8,7 @@ Public, no login, read-only. Live at mich.g1zoolu.com once @system-manager has d
 
 ```
 api/                 Python 3.12: mich_engine (the simulator) and mich_api (FastAPI + DuckDB over the Parquet files)
-web/                 Next.js + Tailwind UI to the MikeEstMXM design system
+web/                 Next.js + Tailwind UI to the MikeEstMXM design system (vendored in web/ds, version in web/ds/VERSION)
 deploy/              compose.example.yaml for @system-manager
 histdata/            Offline tools that built the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership)
 archive/dashboard/   The old personal portfolio dashboard (Next.js + FastAPI), kept for reference and for the

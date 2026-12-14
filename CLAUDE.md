@@ -11,8 +11,11 @@ about 20.5k symbols, about 8.5k of them delisted).
 - `api/mich_engine`: the simulator. Pure Python, standard library only, no I/O. Must never import `mich_api`, FastAPI or
   DuckDB (a test enforces it).
 - `api/mich_api`: the HTTP layer. Catalogue of securities, DuckDB reads, validation, caps, JSON shaping.
-- `web`: Next.js + Tailwind. Design comes from `~/code/MikeEstMXM/design-system` (tokens v4) and the mock in
-  `~/boss/projects/mich-sim/design/`; `web/app/sim.css` is the mock's reference CSS, ported.
+- `web`: Next.js + Tailwind. Design comes from `~/code/MikeEstMXM/design-system`, vendored in `web/ds` (commit in
+  `web/ds/VERSION`) and the mock in `~/boss/projects/mich-sim/design/`; `web/app/sim.css` is the mock's reference CSS, ported.
+  The page wears the cohesion style: app bar (name MICH, build/results tabs on phones), `joinMeta()` separator dots
+  (`web/lib/meta.ts`), and one `<SignOff />` last in `.app` whose motto text is read from `ds/components/sign-off/motto.json`
+  (Latin only; never type it into a template, never add a translation in any attribute or comment). See `docs/decisions.md`, Web.
 - `histdata/`: offline tools that built the data (Python, one `uv` project each: universe, bars, crosscheck, report, sp500). Not deployed. Data never goes in git.
 - `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
   mix it into the new app.

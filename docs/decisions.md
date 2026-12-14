@@ -108,6 +108,26 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
   it lands on results and runs. Edit on a landing run replaces the history entry instead of going back out of the site.
 - **`noindex` + `Disallow: /`** until the owner decides: a share URL per portfolio would otherwise become thousands of
   crawlable near-duplicates.
+- **Cohesion style (batch 1, branch `cohesion/batch1`).** The page wears the family's app bar, separator dot and sign-off from
+  `web/ds` (vendored from design-system, commit in `web/ds/VERSION`; update by copying `styles.css`, `tokens/`, `fonts/` and
+  `components/{thread,app-bar,sign-off,theme}`).
+  - Bar: name `MICH`, "home" to `https://g1zoolu.com`, actions Share and the Day/Dusk toggle. On phones the old Edit/Results
+    header became two tabs, **build** and **results** (`<button aria-pressed>` in `.appbar-tabs`, since they switch
+    `body[data-view]`, not pages). **results** is disabled until a run exists; pressing it pushes the run's URL again, so
+    Back still returns to the builder. Desktop shows both panes, so the tabs are hidden.
+  - Sign-off: one `<SignOff />` as the last child of `.app`. Phone: it follows whichever view shows. Desktop: it sits under the
+    results column (grid row 2). It is last on the page, so it comes **after the footnote on Results** (the spec said "after
+    the stats grid", which would have left the events, contribution table and footnote below the sign-off) and after the
+    Run bar on Build. Motto text is read from `ds/components/sign-off/motto.json` (`current`); Latin only, no translation
+    in any attribute or comment. A test pins that the current entry exists.
+  - Separator dot: `lib/meta.ts` `joinMeta(parts)` puts ` <span class="sep-dot">·</span> ` between parts (spaces matter:
+    the dot has `font-size: 0`, so its `em` margin is nothing without them) and skips empty parts. Ratios ("3 / 50") and
+    arrows are not separators and stay.
+  - Own Day/Dusk script kept (`mich-theme` in localStorage); `ds/components/theme/theme.js` is vendored but not loaded.
+  - The DS draws the app-bar name link 30px tall; `.appbar-title` gets 7px vertical padding in `sim.css` to reach the 44px
+    target without moving the name. Worth fixing in the design system itself.
+  - Big figure (`.headline .big`) uses `--display-soft-figure` plus lining/tabular numerals; every other Fraunces title gets
+    soft + wonky from the token rules (no `font:` shorthand sets Fraunces in `sim.css`).
 - **The strategy list comes from `/api/meta`**, so adding a strategy needs no UI change. The design's "More strategies later"
   placeholder was dropped for launch.
 

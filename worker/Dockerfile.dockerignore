@@ -1,0 +1,10 @@
+*
+!api/mich_engine
+!api/mich_composer
+!worker/pyproject.toml
+!worker/uv.lock
+!worker/vendor/citronix
+!worker/mich_worker
+!worker/tests
+**/__pycache__
+**/*.pyc

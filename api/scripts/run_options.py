@@ -42,13 +42,10 @@ HERE = Path(__file__).resolve().parent
 API_DIR = HERE.parent
 sys.path.insert(0, str(API_DIR))  # MICH's own metrics: mich_engine is pure standard library
 
-from mich_engine.metrics import Metrics, compute_metrics, drawdown_series  # noqa: E402
+from mich_composer.shape import AMOUNT, BENCHMARK, SCHEMA, SHORT_YEAR_MIN, convert, stats_dict  # noqa: E402,F401  (the shape lives in mich_composer.shape)
+from mich_engine.metrics import Metrics, compute_metrics, drawdown_series  # noqa: E402,F401
 
-SCHEMA = 1
-AMOUNT = 10_000  # every series starts here, like MICH's default "amount"
 ENGINE = {"initial_capital": 100_000.0, "risk_free_rate": 0.045}  # what citronix's CLI passes
-BENCHMARK = {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"}
-SHORT_YEAR_MIN = 0.95  # a calendar-year period (2020, 2022 are ~0.997 y) still gets a CAGR; MICH itself blanks anything under 1 y
 
 # key -> (class name in citronix, label). Order is the order shown in the app.
 STRATEGIES: list[tuple[str, str, str]] = [
@@ -101,70 +98,6 @@ SKIP_PARAMS = {"self", "name", "description", "underlying_symbol", "execution_de
 # --------------------------------------------------------------------------------------------------------------------
 # conversion (pure: no citronix import, so it is testable without the 1.1 GB of data)
 # --------------------------------------------------------------------------------------------------------------------
-def _f(x: float | None, nd: int = 6) -> float | None:
-    return None if x is None else round(x, nd)
-
-
-def _iso(d: date | None) -> str | None:
-    return d.isoformat() if d else None
-
-
-def stats_dict(m: Metrics, end_value: float) -> dict:
-    """The keys, rounding and meaning of `stats` in /api/backtest (mich_api/service.py), plus `cagr_under_year`."""
-    dd = m.max_drawdown
-    cagr, short = m.cagr, False
-    if cagr is None and m.years >= SHORT_YEAR_MIN and end_value > 0:
-        # MICH's own rule blanks CAGR under one year. A calendar-year period is ~0.997 y: annualise it the same way
-        # (end / start) ** (1 / years) - 1 and say so, so the page shows the number instead of a dash.
-        cagr, short = (end_value / AMOUNT) ** (1.0 / m.years) - 1.0, True
-    return {
-        "end_value": round(end_value, 2), "total_return": _f(m.total_return), "cagr": _f(cagr), "cagr_under_year": short,
-        "years": round(m.years, 4), "volatility": _f(m.volatility), "sharpe": _f(m.sharpe),
-        "max_drawdown": {"depth": _f(dd.depth), "peak_date": _iso(dd.peak_date), "trough_date": _iso(dd.trough_date),
-                         "recovery_date": _iso(dd.recovery_date), "sessions_to_trough": dd.sessions_peak_to_trough,
-                         "sessions_to_recovery": dd.sessions_trough_to_recovery},
-    }
-
-
-def _curve(run: dict) -> tuple[list[date], list[float]]:
-    """Dates and NAV scaled so the run starts at AMOUNT (citronix starts at 100,000)."""
-    scale = AMOUNT / run["initial_capital"]
-    pts = run["equity_curve"]
-    return [date.fromisoformat(p["date"]) for p in pts], [p["nav"] * scale for p in pts]
-
-
-def convert(strategy: dict, period: dict, run: dict, bench_run: dict) -> dict:
-    """One citronix run (+ the benchmark run of the same period) -> a MICH-shaped result.
-
-    `strategy` is the manifest entry (key, label, description, params), `period` the manifest period entry.
-    """
-    dates, eq = _curve(run)
-    bdates, beq = _curve(bench_run)
-    if dates != bdates:
-        raise ValueError(f"{strategy['key']} {period['id']}: the strategy and the benchmark do not cover the same sessions")
-    if len(dates) < 2:
-        raise ValueError(f"{strategy['key']} {period['id']}: fewer than two sessions")
-    if any(not (0 < v < math.inf) for v in eq) or any(not (0 < v < math.inf) for v in beq):
-        raise ValueError(f"{strategy['key']} {period['id']}: a non-positive or non-finite NAV")
-    m, bm = compute_metrics(dates, eq, AMOUNT), compute_metrics(dates, beq, AMOUNT)
-    return {
-        "schema": SCHEMA,
-        "strategy": {k: strategy[k] for k in ("key", "label", "description", "params")},
-        "benchmark": dict(BENCHMARK),
-        "period": {k: period[k] for k in ("id", "label")},
-        "amount": AMOUNT,
-        "range": {"from": _iso(dates[0]), "to": _iso(dates[-1]), "sessions": len(dates)},
-        "series": {
-            "dates": [d.isoformat() for d in dates],
-            "portfolio": [round(x, 2) for x in eq],
-            "benchmark": [round(x, 2) for x in beq],
-            "drawdown": [round(x, 5) for x in drawdown_series(eq, AMOUNT)],
-            "benchmark_drawdown": [round(x, 5) for x in drawdown_series(beq, AMOUNT)],
-        },
-        "stats": {"portfolio": stats_dict(m, eq[-1]), "benchmark": stats_dict(bm, beq[-1])},
-    }
-
-
 def _fmt_value(name: str, v) -> str:
     unit = PARAM_LABELS.get(name, ("", ""))[1]
     if isinstance(v, bool):
@@ -275,7 +208,7 @@ def _git(citronix_dir: Path, *args: str) -> str:
 def code_version() -> str:
     """Changes when this script or MICH's metrics change, so a rerun is not skipped after either."""
     h = hashlib.sha256()
-    for p in (Path(__file__), API_DIR / "mich_engine" / "metrics.py"):
+    for p in (Path(__file__), API_DIR / "mich_engine" / "metrics.py", API_DIR / "mich_composer" / "shape.py"):
         h.update(p.read_bytes())
     return h.hexdigest()[:16]
 

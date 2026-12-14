@@ -16,6 +16,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY mich_engine ./mich_engine
+COPY mich_composer ./mich_composer
 COPY mich_api ./mich_api
 
 # Test image: `docker build --target test -t mich-sim-api-test api && docker run --rm mich-sim-api-test`

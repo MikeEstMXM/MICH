@@ -123,6 +123,24 @@ no minimum) and **`/options/paper`**: the account (running strategies with retur
 out-of-sync / account-reset states with Re-initialise. Files: `web/components/Paper*.tsx`, `StartBlock.tsx`, `ConfirmPanel.tsx`, `OptionsBar.tsx`, `web/lib/paper.ts`, `web/app/paper.css`. The web proxy passes the three POSTs
 (JSON, same origin) and nothing else. Design and screenshots: `~/boss/projects/mich-options/design/paper/`.
 
+## Strategy composer (private)
+
+Compose a SPY options strategy from blocks (core, up to four legs, optional conditions), preview it, backtest it on 2010-2023 and save it next to the
+built-ins. Spec: `docs/composer-spec.md`. Plan: `~/boss/projects/mich-options/composer-plan.md`; design: `~/boss/projects/mich-options/design/composer/spec.md`.
+Built so far: the spec, the compiler, the worker and the API (the screen `/options/compose` is the next card).
+
+- `api/mich_composer/` (stdlib only): the spec (`spec.py`), the sentence and code line (`describe.py`), the preview (`preview.py`: payoff curve, per-leg strike and premium today, minimum
+  capital), the templates, and the result shape shared with the pre-run script (`shape.py`).
+- `worker/` is **`mich-options-worker`**: citronix (vendored at `worker/CITRONIX_COMMIT`) + the options data mounted read-only, a one-at-a-time queue, a results cache keyed by
+  (citronix commit, code version, spec hash, from, to), and `mich_worker/compiler.py`, which compiles a spec into a citronix `HistoricalStrategy` subclass. See `worker/README.md`.
+- `api/mich_api/composer.py` + routes in `main.py` (all Access JWT + allowed email, JSON and same-site only; the API never imports citronix):
+  `GET /api/options/templates`, `POST /api/options/preview` `{spec}`, `POST /api/options/run` `{spec|strategy, from, to}` -> `{id, status, ahead, ...}`,
+  `GET /api/options/run/<id>` (status, `ahead`, short `error`, and the `/api/options/result` shape when done),
+  `GET|POST /api/options/strategies` (POST with `id` overwrites), `DELETE /api/options/strategies/<id>`. Saved strategies (SQLite `composer.db` in `MICH_COMPOSER_DIR`, host `~/data/mich/composer/`) appear in
+  `/api/options/meta` as `mine` entries (key `MINE_XXXXXXXX`) with the five standard periods pre-run by the worker on save, and `/api/options/result?strategy=MINE_...&period=...` serves them.
+  A person's own Run goes ahead of the save-time pre-runs in the worker queue.
+- Env: `MICH_COMPOSER_DIR` (API, writable, SQLite), `MICH_WORKER_URL` (API, e.g. `http://mich-options-worker:8080`). Unset = saved strategies and runs answer 503; preview and templates still work.
+
 ## Deploy
 
 Not deployed from here. See `deploy/compose.example.yaml` and "Deploying" in `CLAUDE.md`. In short: build `api/` and
@@ -144,6 +162,9 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_OPTIONS_DIR` | api | `/data/mich/options-results` | Pre-run options results (mount read-only; optional) |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` | api | unset | Cloudflare Access check for `/api/options/*`; all three or none (none = those routes answer 503) |
 | `MICH_PAPER_DIR` | api, paper trader | unset (api) / `/data/mich/paper` (trader) | Spool directory: the API mounts `inbox/` read-write and `public/` read-only; the trader mounts the whole directory |
+| `MICH_COMPOSER_DIR` | api | unset | Saved strategies (SQLite `composer.db`); writable mount, host `~/data/mich/composer/`, directory owned by uid 10001. Unset = save/run answer 503 |
+| `MICH_WORKER_URL` | api | unset | The options worker, `http://mich-options-worker:8080` on the private `composer` network |
+| `MICH_WORKER_CACHE` / `MICH_WORKER_JOB_TIMEOUT_S` / `MICH_WORKER_MAX_QUEUE` | worker | `/cache` / `240` / `30` | Results cache directory (writable), per-job timeout, waiting jobs allowed |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 
 There are no secrets (the Access AUD tag and team domain are identifiers, not credentials). Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the

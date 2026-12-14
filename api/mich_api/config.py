@@ -50,3 +50,6 @@ class Settings:
     access: AccessSettings | None = field(default_factory=_access_from_env)
     # paper trading hand-off (/api/options/paper*): the trader's spool directory (public/ read-only, inbox/ writable). Unset = 503.
     paper_dir: Path | None = field(default_factory=lambda: Path(os.environ["MICH_PAPER_DIR"]) if os.environ.get("MICH_PAPER_DIR") else None)
+    # strategy composer: saved strategies (SQLite) and the link to the options worker. Unset = those routes answer 503; preview and templates need neither.
+    composer_dir: Path | None = field(default_factory=lambda: Path(os.environ["MICH_COMPOSER_DIR"]) if os.environ.get("MICH_COMPOSER_DIR") else None)
+    worker_url: str | None = field(default_factory=lambda: os.environ.get("MICH_WORKER_URL") or None)

@@ -322,27 +322,6 @@ def test_overwriting_a_strategy_takes_its_old_window_numbers_away_at_once_even_w
     assert matched(c) == {}
 
 
-def test_a_job_the_worker_cannot_report_on_is_asked_for_again_not_waited_on_for_ever(tmp_path):
-    calls = []
-
-    def call(method, path, body=None):
-        calls.append((method, path))
-        if method == "GET":
-            return 500, {}
-        return 202, {"job": {"id": "j1", "status": "queued"}}
-    m = mt.Matched(call)
-    import sqlite3
-    db = sqlite3.connect(":memory:", isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.executescript(mt.SCHEMA_SQL)
-    want = [mt.Target("TREND_PUT_SPREAD", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
-    m.sync(db, want, "v1")
-    m.advance(db, want, "v1", lambda e: e)
-    assert db.execute("select status, job_id from matched_runs").fetchone()[:] == ("queued", "j1")
-    m.advance(db, want, "v1", lambda e: e)            # the worker answers 500 for it
-    assert db.execute("select status, job_id from matched_runs").fetchone()[:] == ("pending", None)
-
-
 def test_a_run_started_for_an_old_spec_never_lands_on_the_new_one(tmp_path):
     import sqlite3
     sent = []
@@ -381,6 +360,100 @@ def test_a_finished_run_is_not_written_over_by_a_slower_answer(tmp_path):
     m.advance(db, want, "v", lambda e: e)
     m.advance(db, want, "v", lambda e: e)
     assert db.execute("select status, cagr from matched_runs").fetchone()[:] == ("done", 0.1)
+
+
+def memdb():
+    import sqlite3
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(mt.SCHEMA_SQL)
+    return db
+
+
+def test_an_unreadable_manifest_or_a_worker_that_will_not_say_leaves_the_numbers_alone(tmp_path, qworker):
+    from mich_api.errors import ApiError
+    broken = {"on": False}
+
+    def keys():
+        if broken["on"]:
+            raise ApiError(503, "options_unavailable", "being rewritten")
+        return list(KEYS)
+    c = Composer(tmp_path / "composer", WorkerClient(qworker.url, timeout=3), lambda: PERIODS, lambda sym: (700.0, "2023-12-29"), keys)
+    settle(c, qworker)
+    before = matched(c)
+    assert len(before["QQQ"]["2010-2023"]) == 3
+    broken["on"] = True                                          # the host pre-run is rewriting manifest.json for a moment
+    c.reconcile(force=True)
+    assert matched(c) == before
+    with c._db() as db:
+        assert db.execute("select count(*) from matched_runs").fetchone()[0] == 4
+    broken["on"] = False
+    c.worker._health = (0.0, None)
+    qworker.symbols and qworker.stop()                           # and now the worker does not answer either
+    c.reconcile(force=True)
+    assert matched(c) == before
+
+
+def test_a_pass_that_is_already_running_is_not_waited_for_by_a_read(tmp_path, qworker):
+    c = make(tmp_path, qworker)
+    n = len(qworker.runner.calls)
+    with c._matched_lock:                                        # the background loop is in the middle of a pass
+        c.reconcile(force=True)
+        c.meta_extra()
+    assert qworker.runner.calls[n:] == [] and qworker.jobs.stats()["known_jobs"] == 0     # nothing was sent from the request thread
+
+
+def test_a_worker_that_keeps_answering_500_for_a_job_does_not_starve_the_rest_and_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(mt, "SILENT_FOR_S", -1)
+    sent = []
+
+    def call(method, path, body=None):
+        if method == "GET":
+            return 500, {}
+        sent.append(body["builtin"])
+        return 202, {"job": {"id": f"j{len(sent)}", "status": "queued"}}
+    db = memdb()
+    m = mt.Matched(call)
+    want = [mt.Target(f"S{i}", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29") for i in range(6)]
+    m.sync(db, want, "v")
+    for _ in range(12):
+        m.advance(db, want, "v", lambda e: e)
+    assert set(sent) == {f"S{i}" for i in range(6)}              # all six were sent, not only the first three
+    assert {r["status"] for r in db.execute("select status from matched_runs")} <= {"failed", "queued", "pending"}
+    assert db.execute("select count(*) from matched_runs where error like '%could not report%'").fetchone()[0] >= 3
+
+
+def test_a_worker_that_answers_500_to_a_new_job_is_waited_for_not_counted_against_the_run():
+    db = memdb()
+    m = mt.Matched(lambda method, path, body=None: (503, {"error": {"message": "starting"}}))
+    want = [mt.Target("S0", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
+    m.sync(db, want, "v")
+    for _ in range(5):
+        m.advance(db, want, "v", lambda e: e)
+    assert db.execute("select status, attempts from matched_runs").fetchone()[:] == ("pending", 0)
+
+
+def test_a_failed_run_waiting_for_its_next_try_still_counts_as_pending():
+    db = memdb()
+    m = mt.Matched(lambda *a, **k: (202, {}))
+    want = [mt.Target("S0", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
+    m.sync(db, want, "v")
+    db.execute("update matched_runs set status='failed', attempts=1")
+    assert m.pending(db) == 1
+    db.execute("update matched_runs set attempts=?", (mt.MAX_ATTEMPTS,))
+    assert m.pending(db) == 0
+
+
+def test_a_saved_strategy_s_numbers_count_only_for_the_spec_they_were_run_for():
+    db = memdb()
+    m = mt.Matched(lambda *a, **k: (202, {}))
+    want = [mt.Target("MINE_AAAAAAAA", "QQQ", "2010-2023", "hashA", "2012-01-03", "2023-12-29", {}), mt.Target("MINE_BBBBBBBB", "QQQ", "2010-2023", "hashB", "2012-01-03", "2023-12-29", {}),
+            mt.Target("TREND_PUT_SPREAD", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
+    m.sync(db, want, "v")
+    db.execute("update matched_runs set status='done', cagr=0.1, max_dd=-0.1")
+    got = m.summary(db, {"MINE_AAAAAAAA": "hashA_NEW"})       # A was overwritten since; B was deleted
+    assert set(got["QQQ"]["2010-2023"]) == {"TREND_PUT_SPREAD"}
+    assert set(m.summary(db, {"MINE_AAAAAAAA": "hashA", "MINE_BBBBBBBB": "hashB"})["QQQ"]["2010-2023"]) == {"MINE_AAAAAAAA", "MINE_BBBBBBBB", "TREND_PUT_SPREAD"}
 
 
 def test_meta_says_how_many_window_runs_are_still_going(tmp_path, qworker):

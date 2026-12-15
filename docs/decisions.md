@@ -489,7 +489,9 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
   `composer.db`. A row is stamped with what it is for (the strategy's spec hash or `builtin`, the window, the worker's `<citronix>-<code version>` from `/healthz`); a stamp that no longer matches (spec overwritten, QQQ data changed, new worker
   code) queues it again and the old numbers go at once; a row is only written while its stamp is still what the current plan says, and never over a finished one (a save that lands mid-pass cannot get the old spec's numbers).
   A save that changes a spec drops that strategy's rows in the same transaction (so the old numbers are gone even if the worker is down); a delete or overwrite cancels waiting runs; a rename keeps them. At most 3 are on the worker at a time so a
-  save's pre-runs and a Run are never behind a wall of them. A failed run (a timeout, a worker hiccup) is queued again after 10 minutes, 3 tries in all, then stays failed; a job the worker cannot report on is asked for again. A worker that is down leaves the table as it is.
+  save's pre-runs and a Run are never behind a wall of them. A failed run (a timeout, a worker hiccup) is queued again after 10 minutes, 3 tries in all, then stays failed; a 404 for a job (the worker forgot it) sends it again, other worker errors wait (15 minutes without a good answer = a failed try), a 429/5xx on sending waits without using a try.
+  A pass plans only from facts it could read (one `/healthz` answer for bounds and version, the manifest for the built-in list): if either is missing the table is left exactly as it is, never emptied. Only one pass runs at a time, and a read that finds one running skips the part (the loop does it), so a page never waits for the worker.
+  The numbers served for a saved strategy count only if the row is of its current spec hash.
   **Driven without a viewer:** the app's own Composer is reconciled by a small background loop every 5 s (`main.drive`; `reconcile` is cheap when nothing is open, and also runs on any read, at most every 2 s), so a deploy fills the picker
   without anyone opening the page. The page also asks for the meta again every 5 s while `matched_pending` > 0.
 - **What the page reads.** `/api/options/meta` gains `matched: {QQQ: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}` (done runs only) and `matched_pending` (how many are still to go). `StrategyList` (`web/components/OptionsPicker.tsx`): when a row's index starts earlier
@@ -498,7 +500,7 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
   not wired). Rows are not marked as "re-run over 2012–23": the chip label says so and no mark was designed. A run that failed three times stays a dash with no reason shown.
   SPY buy and hold's window numbers come from the built-ins' runs, so with no built-in listed (or all of them failed) that row is a dash too. A QQQ strategy's page while the worker is down labels its chips 2010–23 (the API reports QQQ unavailable; as before this change).
   An independent review (fresh subagent) found: the page did not drive the runs (now the loop and the poll), an old spec's result could land on a new row and old numbers outlived an overwrite while the worker was down, failed runs were never retried, a stuck poll answer held an in-flight slot for ever,
-  `builtins.py` was not in the worker's code version; all fixed with tests.
+  `builtins.py` was not in the worker's code version; all fixed with tests. A second pass over those fixes found: one unreadable manifest or health answer could empty the table (now the pass leaves it alone), a worker answering 500 for a job starved the other rows, reads blocked behind a pass, the page's poll restarted the result fetch every 5 s (a poll that finds nothing new keeps the meta object), a save racing a pass could show the old spec's numbers for a moment; all fixed with tests.
 
 ## Dead ends
 

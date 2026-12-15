@@ -58,10 +58,13 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         state["slots"] = state["service"].slots
         log.info("catalogue ready: %d securities, %s..%s, %.1fs", len(cat.securities), cat.first_session,
                  cat.last_session, time.monotonic() - t)
+        stop = threading.Event()
         if drive_composer and comp.configured and comp.worker.base:   # the window-matched runs go on without anyone looking at the page
-            threading.Thread(target=drive, name="composer-reconcile", daemon=True).start()
-        yield
-        driver_stop.set()
+            threading.Thread(target=drive, args=(stop,), name="composer-reconcile", daemon=True).start()
+        try:
+            yield
+        finally:
+            stop.set()
         state["service"].store.close()
 
     app = FastAPI(title="MICH Sim API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -90,11 +93,10 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
 
     comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spot, builtin_keys)
     drive_composer = composer is None   # only the app's own Composer (a test's is driven by the test)
-    driver_stop = threading.Event()
 
-    def drive() -> None:
+    def drive(stop: threading.Event) -> None:
         """Keep the pre-runs moving every few seconds (`reconcile` is also what any read triggers, at most every 2 s; it is cheap when nothing is open)."""
-        while not driver_stop.wait(DRIVE_EVERY_S):
+        while not stop.wait(DRIVE_EVERY_S):
             try:
                 comp.reconcile()
             except Exception:  # noqa: BLE001  (a bug must not stop the loop)

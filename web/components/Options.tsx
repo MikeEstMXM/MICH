@@ -105,17 +105,19 @@ export function Options() {
   // ---- a saved strategy whose period is still being run: look again until it lands (the page shows the skeleton meanwhile) ----
   const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
   const thisRun = strategy?.runs?.[sel?.p ?? ""]; // this period's own run: a failed one is final even while the others are still going
+  // a poll that finds nothing new keeps the meta object it has: the effects that key on it (the result fetch, the paper state) must not restart every few seconds
+  const keepIfSame = useCallback((m: OptionsMeta) => setMeta((prev) => (prev && JSON.stringify(prev) === JSON.stringify(m) ? prev : m)), []);
   const waiting = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && thisRun !== "failed" && Object.values(strategy?.runs ?? {}).some((r) => r !== "failed" && r !== "done"));
   useEffect(() => {
     if (!waiting) return;
-    const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
+    const t = setInterval(() => { getOptionsMeta().then(keepIfSame).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
     return () => clearInterval(t);
   }, [waiting]);
   // ---- the picker's window-matched numbers (SPY rows on a QQQ page) are still being run: look again until they land ----
   const matchedPending = (meta?.matched_pending ?? 0) > 0;
   useEffect(() => {
     if (!matchedPending) return;
-    const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, MATCHED_POLL_MS);
+    const t = setInterval(() => { getOptionsMeta().then(keepIfSame).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, MATCHED_POLL_MS);
     return () => clearInterval(t);
   }, [matchedPending]);
   const runFailed = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && !waiting);

@@ -121,10 +121,21 @@ class WorkerClient:
         self._health = (time.monotonic(), h)
         return h
 
+    @staticmethod
+    def _version_of(h: dict) -> str:
+        return f"{str(h.get('citronix') or '')[:12]}-{h.get('code_version') or ''}"
+
     def version(self) -> str:
         """What the worker's results are stamped with (its citronix commit and code version, from /healthz): a window-matched run of another version is run again."""
-        h = self.health() or {}
-        return f"{str(h.get('citronix') or '')[:12]}-{h.get('code_version') or ''}"
+        return self._version_of(self.health() or {})
+
+    def snapshot(self) -> tuple[dict[str, tuple[str, str]], str] | None:
+        """(bounds, version) from ONE /healthz answer, so a pass over the window-matched runs plans and stamps with the same facts. None = the worker cannot say."""
+        h = self.health()
+        syms = ((h or {}).get("runner") or {}).get("symbols")
+        if not h or not isinstance(syms, dict) or not syms:
+            return None
+        return ({s: (v["first"], v["last"]) for s, v in syms.items() if isinstance(v, dict) and "first" in v and "last" in v}, self._version_of(h))
 
     def bounds(self) -> dict[str, tuple[str, str]] | None:
         """{symbol: (first, last)} of the options data the worker has, from its /healthz (cached with it). None = the worker is down or too old to say."""
@@ -463,32 +474,35 @@ class Composer:
             return
 
     # -- window-matched runs (see mich_api/matched.py) --
-    def _matched_targets(self, db: sqlite3.Connection, periods: list[dict]) -> list[mt.Target]:
-        """The runs that should exist now: every built-in the picker lists and every readable saved strategy, over each other index's window."""
-        try:
-            keys = self._builtins()
-        except ApiError:
-            keys = []
-        subjects: list[tuple[str, str, str, dict | None]] = [(k, sp.DEFAULT_UNDERLYING, "builtin", None) for k in keys]
+    def _matched_targets(self, db: sqlite3.Connection, periods: list[dict], bounds: dict[str, tuple[str, str]]) -> list[mt.Target]:
+        """The runs that should exist now: every built-in the picker lists and every readable saved strategy, over each other index's window.
+        Raises ApiError when the built-in list cannot be read (the manifest is being rewritten): the caller then leaves the table alone."""
+        subjects: list[tuple[str, str, str, dict | None]] = [(k, sp.DEFAULT_UNDERLYING, "builtin", None) for k in self._builtins()]
         for r in db.execute("select * from strategies order by created_at, id"):
             if self._ok(r):
                 spec = _load(r["spec"])
                 subjects.append((r["id"], spec["underlying"], sp.spec_hash(spec), spec))
         ok = lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days >= sp.MIN_RANGE_DAYS   # noqa: E731
-        return mt.targets(periods, self.worker.bounds(), subjects, ok)
+        return mt.targets(periods, bounds, subjects, ok)
 
     def _reconcile_matched(self, db: sqlite3.Connection, periods: list[dict]) -> None:
-        bounds = self.worker.bounds()
-        if bounds is None:
-            return   # the worker cannot say what data it has: leave the table as it is
-        with self._matched_lock:
-            want = self._matched_targets(db, periods)
-            version = self.worker.version()
-            stale = self._matched.sync(db, want, version)
+        """One pass: plan, bring the table in line, move the runs along. Plans only from facts it could read (one health answer, the manifest): if either is
+        missing the table is left exactly as it is, never emptied. Only one pass runs at a time; a read that finds one running skips the part (the 5 s loop does it)."""
+        snap = self.worker.snapshot()
+        if snap is None:
+            return   # the worker cannot say what data it has
+        if not self._matched_lock.acquire(blocking=False):
+            return
+        try:
+            bounds, version = snap
             try:
-                self._matched.advance(db, want, version, short_error)
-            finally:
-                self._cancel(stale)
+                want = self._matched_targets(db, periods, bounds)
+            except ApiError:
+                return
+            self._cancel(self._matched.sync(db, want, version))
+            self._matched.advance(db, want, version, short_error)
+        finally:
+            self._matched_lock.release()
 
     def _advance(self, db: sqlite3.Connection, r: sqlite3.Row, spec: dict, per: dict) -> None:
         job = None
@@ -551,7 +565,7 @@ class Composer:
                     if v["status"] == "done":
                         summary.setdefault(p, {})[e["key"]] = {"cagr": v["cagr"], "max_dd": v["max_dd"]}
                         results.append({"strategy": e["key"], "period": p})
-            return {"strategies": out_s, "summary": summary, "results": results, "matched": self._matched.summary(db), "matched_pending": self._matched.pending(db)}
+            return {"strategies": out_s, "summary": summary, "results": results, "matched": self._matched.summary(db, {x["key"]: x["spec_hash"] for x in out_s}), "matched_pending": self._matched.pending(db)}
 
     def result(self, sid: str, period_id: str) -> bytes:
         """A saved strategy's standard-period result, in the same bytes shape as a built-in's."""

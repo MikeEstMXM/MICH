@@ -32,6 +32,7 @@ create table if not exists matched_runs (
 MAX_IN_FLIGHT = 3        # queued or running on the worker at once: a person's save or Run is never stuck behind a wall of these
 MAX_ATTEMPTS = 3         # a run that failed (a timeout, a worker hiccup) is tried again after RETRY_AFTER_S, this many times in all; then it stays failed
 RETRY_AFTER_S = 600
+SILENT_FOR_S = 900       # an open run the worker has not been able to report on for this long is given up on (a failed attempt)
 OPEN = ("queued", "running")
 BENCH_KEY = "SPY_BUY_HOLD"   # the picker's benchmark row (mich_composer.shape.BENCHMARK["key"])
 
@@ -139,8 +140,12 @@ class Matched:
             where = "where subject=? and symbol=? and period=? and ident=? and version=? and status not in ('done','failed')"
             if r["status"] in OPEN and r["job_id"]:
                 code, out = self.call("GET", f"/jobs/{r['job_id']}")
-                if code != 200:   # 404: the worker restarted and forgot it; anything else: it cannot say. Ask for it again (an identical job still on the worker is joined, not repeated)
+                if code == 404:   # the worker restarted and forgot it: ask for it again
                     db.execute(f"update matched_runs set status='pending', job_id=null, updated_at=? {where}", (_now(), *guard))
+                    continue
+                if code != 200:   # it cannot say right now: keep waiting, but not for ever (every good answer renews updated_at)
+                    if r["updated_at"] <= (datetime.now(timezone.utc) - timedelta(seconds=SILENT_FOR_S)).strftime("%Y-%m-%dT%H:%M:%SZ"):
+                        self._failed(db, where, guard, "the worker could not report on it", r["job_id"])
                     continue
                 job = out["job"]
             else:
@@ -149,8 +154,8 @@ class Matched:
                 body: dict = {"from": t.d_from, "to": t.d_to, "ref": t.subject, "priority": "background"}
                 body.update({"spec": t.spec} if t.spec is not None else {"builtin": t.subject})
                 code, out = self.call("POST", "/jobs", body)
-                if code == 429:
-                    continue   # queue full: stay pending
+                if code == 429 or code >= 500:
+                    continue   # queue full, or the worker is not well right now: stay pending, no try used
                 if code not in (200, 202) or "job" not in out:
                     self._failed(db, where, guard, short_error((out.get("error") or {}).get("message", "the worker refused the job")))
                     continue
@@ -172,15 +177,18 @@ class Matched:
     # -- what the page reads --
     @staticmethod
     def pending(db: sqlite3.Connection) -> int:
-        """How many runs are still going or waiting (a failed one is not: it stays a dash)."""
-        return db.execute("select count(*) from matched_runs where status not in ('done','failed')").fetchone()[0]
+        """How many runs are still going or waiting, including failed ones that will be tried again (one that is given up on is not: it stays a dash)."""
+        return db.execute("select count(*) from matched_runs where status not in ('done','failed') or (status='failed' and attempts < ?)", (MAX_ATTEMPTS,)).fetchone()[0]
 
     @staticmethod
-    def summary(db: sqlite3.Connection) -> dict:
+    def summary(db: sqlite3.Connection, saved: dict[str, str]) -> dict:
         """{symbol: {period: {subject | SPY_BUY_HOLD: {cagr, max_dd}}}} for the runs that are done. A run still going (or failed) has no entry: the picker shows a dash.
-        The benchmark row is SPY buy and hold over the same window, read from any built-in's run (they all carry it)."""
+        The benchmark row is SPY buy and hold over the same window, read from any built-in's run (they all carry it).
+        `saved` = {saved strategy id: its current spec hash}: a saved strategy's row counts only if it is of that spec (a save may have changed it since the run was planned)."""
         out: dict[str, dict[str, dict]] = {}
         for r in db.execute("select * from matched_runs where status='done' order by subject"):
+            if r["subject"].startswith("MINE_") and saved.get(r["subject"]) != r["ident"]:
+                continue
             cell = out.setdefault(r["symbol"], {}).setdefault(r["period"], {})
             cell[r["subject"]] = {"cagr": r["cagr"], "max_dd": r["max_dd"]}
             if r["bench_cagr"] is not None and r["bench_max_dd"] is not None:

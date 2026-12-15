@@ -62,6 +62,7 @@
 /* A row you tap to edit: what | where (the little price line) | value */
 .cmp-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 72px 56px; align-items: center; gap: 2px var(--space-3);
   min-height: var(--sim-row-h); padding: var(--space-2) var(--space-4); text-align: left; transition: background var(--duration-fast) var(--ease-out); }
+.cmp-list .cmp-row:focus-visible { outline-offset: -2px; } /* inside the card: the list clips the default outset ring to a stray accent line between rows */
 .cmp-row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .cmp-row[aria-expanded="true"] { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .cmp-row[aria-expanded="true"] .nm { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 5px; }

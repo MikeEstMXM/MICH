@@ -8,6 +8,9 @@ import { DrawdownChart, EquityChart } from "./Charts";
 /** The three blocks every results screen shares: headline, chart block (equity + drawdown), stats grid.
  *  Used by the public simulator (Results) and the private options page (OptionsResults). */
 
+/** An overlay from another index reads `Collar 95/110 \u00b7 SPY`: keep `95/110 \u00b7 SPY` together so a narrow stat cell never ends a line on the dot. */
+const keepIndex = (label: string) => label.replace(" \u00b7 ", "\u00a0\u00b7\u00a0");
+
 export function Headline({ amount, from, to, p, b, bench, tail, overlay }: {
   amount: number; from: string; to: string; p: Stats; b: Stats; bench: string; tail?: string; overlay?: Overlay | null;
 }) {
@@ -16,7 +19,7 @@ export function Headline({ amount, from, to, p, b, bench, tail, overlay }: {
     <div className="headline">
       <p className="meta">{joinMeta([usd(amount), `${fd(from)} → ${fd(to)}`])}</p>
       <p className="big">{usd(p.end_value)}</p>
-      <p className="delta"><span className={cls(p.total_return)}>{pct(p.total_return)}</span><span className="vs">{bench} {pct(b.total_return)}</span>{overlay && <span className="vs">{overlay.label} {pct(overlay.stats.total_return)}</span>}</p>
+      <p className="delta"><span className={cls(p.total_return)}>{pct(p.total_return)}</span><span className="vs">{bench} {pct(b.total_return)}</span>{overlay && <span className="vs">{keepIndex(overlay.label)} {pct(overlay.stats.total_return)}</span>}</p>
       <p className="verdict">
         {beat >= 0 ? `Beat ${bench} by ${(beat * 100).toFixed(1)} points` : `Trailed ${bench} by ${Math.abs(beat * 100).toFixed(1)} points`}
         , with a deepest fall of {pctU(p.max_drawdown.depth)}.{tail ? ` ${tail}` : ""}
@@ -77,7 +80,7 @@ export function ChartBlock({ amount, series, p, bench, seriesLabel, events, hint
 export function StatsGrid({ p, b, bench, minYears = 1, overlay }: { p: Stats; b: Stats; bench: string; minYears?: number; overlay?: Overlay | null }) {
   const dd = p.max_drawdown, bdd = b.max_drawdown, o = overlay?.stats;
   const cagr = p.years >= minYears && p.cagr != null;
-  const oc = (text: string | null | undefined) => (overlay && text != null ? <span className="c o">{overlay.label} {text}</span> : null); // the overlay's own line in a cell
+  const oc = (text: string | null | undefined) => (overlay && text != null ? <span className="c o">{keepIndex(overlay.label)} {text}</span> : null); // the overlay's own line in a cell
   return (
     <div className="stats">
       <div className="stat"><span className="k">Total return</span><span className={`v ${cls(p.total_return)}`}>{pct(p.total_return)}</span><span className="c">{bench} {pct(b.total_return)}</span>{oc(o && pct(o.total_return))}</div>

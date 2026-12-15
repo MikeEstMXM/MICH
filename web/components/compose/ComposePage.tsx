@@ -4,12 +4,12 @@ import type { Limits, Preview, Saved, Spec, Template } from "@/lib/compose";
 import { ComposeError, deleteStrategy, getSaved, getTemplates, previewSpec, saveStrategy } from "@/lib/compose";
 import type { Dates } from "@/lib/compose-draft";
 import {
-  autoName, clone, DRAFT_KEY, factsOfSpec, isPct, localCurve, parseDraft, runLabel, sameSpec, setStrikePct, validDates, whyBlocked,
+  autoName, clone, DRAFT_KEY, isPct, localCurve, parseDraft, runLabel, sameSpec, setStrikePct, validDates, whyBlocked,
 } from "@/lib/compose-draft";
+import { chooseOpening, isDirty, type SavedRef } from "@/lib/compose-state";
 import type { OptionsMeta } from "@/lib/options";
 import { getOptionsMeta, hasResult, OptionsError } from "@/lib/options";
 import { useTheme } from "@/lib/useTheme";
-import { MOVES } from "@/lib/compose-draft";
 import { OptionsBar } from "../OptionsBar";
 import { Loading, Panel, type Failure } from "../OptionsPanels";
 import { SignOff } from "../SignOff";
@@ -26,6 +26,11 @@ import { useRunner, type Finished } from "./useRunner";
 
 const DEFAULT_PERIOD = "2010-2023";
 
+/** The draft kept in this browser, or null (nothing, junk, or storage that is blocked). */
+function readDraft() {
+  try { return parseDraft(localStorage.getItem(DRAFT_KEY)); } catch { return null; }
+}
+
 /** /options/compose: build a strategy from rows, watch its shape and sentence follow, run it, save it. Design: design/composer/spec.md.
  *  The draft is a spec (docs/composer-spec.md) and goes to the API as it is; the API's preview supplies the sentence, the minimum, the
  *  shape and the facts. */
@@ -40,8 +45,7 @@ export function ComposePage() {
   const [view, setView] = useState<"start" | "compose">("start");
   const [spec, setSpec] = useState<Spec | null>(null); // the draft
   const [kept, setKept] = useState(false); // a draft exists to go back to from Start
-  // what the draft was saved as: `base` is the draft object that was saved or loaded (clean while the draft is still that object), `hash` the API's spec hash of it
-  const [saved, setSaved] = useState<{ id: string; name: string; hash: string; base: Spec | null } | null>(null);
+  const [saved, setSaved] = useState<SavedRef | null>(null); // what the draft was saved as (see lib/compose-state.ts)
   const [open, setOpenRaw] = useState<Open>(null);
   const [period, setPeriod] = useState(DEFAULT_PERIOD);
   const [custom, setCustom] = useState<Dates | null>(null);
@@ -71,22 +75,11 @@ export function ComposePage() {
       const [m, t, s] = await Promise.all([getOptionsMeta(), getTemplates(), getSaved()]);
       setMeta(m); setTemplates(t.templates); setLimits(t.limits);
       const q = new URLSearchParams(location.search);
-      const id = q.get("id"), key = q.get("t");
       const periods = m.periods.map((p) => p.id);
-      if (!periods.includes(DEFAULT_PERIOD) && periods[0]) setPeriod(periods[0]);
-      const byId = id ? s.strategies.find((x) => x.id === id) : undefined;
-      const tmpl = key ? t.templates.find((x) => x.id === key) : undefined;
-      if (byId) { const draft = clone(byId.spec); setSpec(draft); setSaved({ id: byId.id, name: byId.name, hash: byId.spec_hash, base: draft }); setView("compose"); setKept(true); }
-      else if (tmpl) { setSpec(clone(tmpl.spec)); setView("compose"); setKept(true); }
-      else {
-        const d = parseDraft(localStorage.getItem(DRAFT_KEY));
-        if (d) {
-          const was = d.savedId ? s.strategies.find((x) => x.id === d.savedId) : undefined; // deleted since? then it is an unsaved draft
-          setSpec(d.spec); setSaved(was ? { id: was.id, name: was.name, hash: was.spec_hash, base: null } : null); setView("compose"); setKept(true);
-          if (periods.includes(d.period)) setPeriod(d.period);
-          if (d.custom && validDates(d.custom, t.limits.date_min, t.limits.date_max, t.limits.min_range_days)) setCustom(d.custom);
-        }
-      }
+      const open = chooseOpening({ id: q.get("id"), t: q.get("t") }, s.strategies, t.templates, readDraft());
+      setSpec(open.spec); setSaved(open.saved); setView(open.view); setKept(open.kept);
+      setPeriod(open.period && periods.includes(open.period) ? open.period : periods.includes(DEFAULT_PERIOD) ? DEFAULT_PERIOD : periods[0] ?? DEFAULT_PERIOD);
+      setCustom(open.custom && validDates(open.custom, t.limits.date_min, t.limits.date_max, t.limits.min_range_days) ? open.custom : null);
       setReady(true);
     } catch (e) { setFail(e instanceof ComposeError || e instanceof OptionsError ? (e.kind === "signin" ? "signin" : "offline") : "offline"); }
   }, []);
@@ -101,14 +94,23 @@ export function ComposePage() {
   useEffect(() => { document.body.classList.toggle("start-view", view === "start"); }, [view]);
   useEffect(() => {
     const bar = document.querySelector<HTMLElement>(".appbar");
-    const set = () => document.documentElement.style.setProperty("--cmp-bar-h", `${bar?.offsetHeight ?? 116}px`);
+    const root = document.documentElement;
+    // on a phone the shape sticks under the bar: keyboard focus and scrollIntoView must stop below it, not under it
+    const set = () => {
+      root.style.setProperty("--cmp-bar-h", `${bar?.offsetHeight ?? 116}px`);
+      const shape = shapeRef.current;
+      if (innerWidth < 960 && shape) root.style.scrollPaddingTop = `${(bar?.offsetHeight ?? 116) + shape.offsetHeight + 8}px`;
+      else root.style.removeProperty("scroll-padding-top");
+    };
     const onScroll = () => {
       const el = shapeRef.current;
       el?.classList.toggle("stuck", innerWidth < 960 && el.getBoundingClientRect().top <= (bar?.offsetHeight ?? 116) + 1 && scrollY > 0);
     };
     set();
+    const ro = new ResizeObserver(set);
+    if (shapeRef.current) ro.observe(shapeRef.current);
     addEventListener("resize", set); addEventListener("scroll", onScroll, { passive: true });
-    return () => { removeEventListener("resize", set); removeEventListener("scroll", onScroll); };
+    return () => { ro.disconnect(); removeEventListener("resize", set); removeEventListener("scroll", onScroll); root.style.removeProperty("scroll-padding-top"); };
   }, [ready]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 1800); return () => clearTimeout(t); }, [toast]);
 
@@ -149,7 +151,8 @@ export function ComposePage() {
     setResult(r);
     if (innerWidth < 960) requestAnimationFrame(() => document.getElementById("res")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }, []);
-  const { run, start } = useRunner(finished, () => setFail("signin"));
+  const { run, start, reset } = useRunner(finished, () => setFail("signin"));
+  useEffect(() => { reset(); }, [spec, reset]); // a failed run is about the draft it ran
   useEffect(() => {
     if (run.status !== "running") return;
     setNow(Date.now());
@@ -160,14 +163,14 @@ export function ComposePage() {
   const why = whyBlocked(facts) ?? (pv.error === "offline" ? ["Can't reach MICH"] : null);
   const blocked = !!facts.some((f) => f.blocking);
   const onRun = () => {
-    if (!spec || !dates || blocked || !datesOk) return;
+    if (!spec || !dates || blocked || !datesOk || !current) return;
     setOpenRaw(null);
     void start(spec, dates.from, dates.to, custom ? null : period);
   };
 
   // ---- overlay -----------------------------------------------------------------------------------------------------------------------------------
   const builtinSpecs = useMemo(() => Object.fromEntries(templates.filter((t) => t.builtin).map((t) => [t.builtin as string, t.spec])), [templates]);
-  const { overlay, failed: overlayFailed } = useOverlay(overlayKey, result, meta, builtinSpecs);
+  const { overlay, failed: overlayFailed, loading: overlayLoading } = useOverlay(overlayKey, result, meta, builtinSpecs);
   useEffect(() => { if (overlayFailed) { setOverlayKey(""); setToast("Can't load that overlay"); } }, [overlayFailed]);
   useEffect(() => { if (overlayKey && meta && !meta.strategies.some((s) => s.key === overlayKey)) setOverlayKey(""); }, [overlayKey, meta]); // it was deleted
   const canOverlay = (key: string): boolean => {
@@ -197,7 +200,10 @@ export function ComposePage() {
   const dragStrike = useCallback((leg: number, pct: number) => edit((s) => setStrikePct(s, leg, pct)), [edit]);
 
   const pickTemplate = (t: Template) => {
-    setSpec(clone(t.spec)); setSaved(null); setResult(null); setOverlayKey(""); setOpenRaw(null); setSavePanel(false); setConfirmDelete(false);
+    const draft = clone(t.spec);
+    const known = tmplPreviews[t.id];
+    if (known) pv.seed(draft, known); // its words are already in hand: no moment of the previous strategy's sentence under the new title
+    setSpec(draft); setSaved(null); setResult(null); setOverlayKey(""); setOpenRaw(null); setSavePanel(false); setConfirmDelete(false);
     setView("compose"); setKept(true);
     scrollTo(0, 0);
   };
@@ -206,7 +212,7 @@ export function ComposePage() {
   // ---- save and delete -----------------------------------------------------------------------------------------------------------------------------
   const title = saved ? saved.name : spec ? autoName(spec) : "";
   const fresh = current && !refused && !!preview; // the API has seen exactly this draft
-  const dirty = !saved || !spec || !(spec === saved.base || (fresh && preview.spec_hash === saved.hash));
+  const dirty = isDirty(saved, spec, fresh ? preview.spec_hash : null);
   const refreshMeta = () => { getOptionsMeta().then(setMeta).catch(() => { /* the overlay list stays as it was */ }); };
   const openSave = () => { setName(saved ? saved.name : title); setSaveError(""); setSavePanel(true); };
   const doSave = async () => {
@@ -220,7 +226,10 @@ export function ComposePage() {
       setSavePanel(false); setToast("Saved"); refreshMeta();
     } catch (e) {
       if (e instanceof ComposeError && e.kind === "signin") setFail("signin");
-      else setSaveError(e instanceof ComposeError ? (e.kind === "offline" ? "Could not reach MICH" : e.message) : "Could not save");
+      else {
+        if (e instanceof ComposeError && e.status === 404) { setSaved(null); refreshMeta(); } // deleted elsewhere: the next Save makes a new one
+        setSaveError(e instanceof ComposeError ? (e.kind === "offline" ? "Could not reach MICH" : e.message) : "Could not save");
+      }
     }
     setSaving(false);
   };
@@ -232,6 +241,7 @@ export function ComposePage() {
       setSaved(null); setConfirmDelete(false); setToast("Deleted"); refreshMeta();
     } catch (e) {
       if (e instanceof ComposeError && e.kind === "signin") setFail("signin");
+      else if (e instanceof ComposeError && e.status === 404) { setSaved(null); setConfirmDelete(false); setToast("Deleted"); refreshMeta(); } // already gone
       else { setConfirmDelete(false); setToast(e instanceof ComposeError && e.kind === "refused" ? e.message : "Could not delete"); }
     }
     setDeleting(false);
@@ -308,15 +318,15 @@ export function ComposePage() {
             </div>
             {!start_ && spec && (
               <div className="actionbar cmp-actions">
-                <ComposeActions runLabel={runLabel(period, custom)} run={runView} why={why} canRun={!blocked && datesOk} dirty={dirty} savePanel={savePanel} name={name} setName={setName}
+                <ComposeActions runLabel={runLabel(period, custom)} run={runView} why={why} canRun={!blocked && datesOk && current} dirty={dirty} savePanel={savePanel} name={name} setName={setName}
                   saving={saving} saveError={saveError} onRun={onRun} onOpenSave={openSave} onSave={() => void doSave()} onCancelSave={() => setSavePanel(false)} />
               </div>
             )}
           </aside>
         </div>
-        <div className="cmp-result-wrap cmp-col" ref={resultRef} aria-live="polite">
+        <div className="cmp-result-wrap cmp-col" ref={resultRef}>
           {!start_ && result && (
-            <ComposeResult result={result.data} meta={meta} stale={stale || running} running={running} overlay={overlay} overlayKey={overlayKey} canOverlay={canOverlay}
+            <ComposeResult result={result.data} meta={meta} stale={stale || running} running={running} overlay={overlay} overlayLoading={overlayLoading} overlayKey={overlayKey} canOverlay={canOverlay}
               onOverlay={setOverlayKey} onRunAgain={onRun} log={log} setLog={setLog} />
           )}
           {!start_ && !result && running && <ResultSkeleton />}

@@ -1,39 +1,36 @@
 "use client";
-import { useEffect, useState } from "react";
-import type { Preview, Refused, Spec } from "@/lib/compose";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Preview, Spec } from "@/lib/compose";
 import { ComposeError, previewSpec } from "@/lib/compose";
-
-export interface PreviewState {
-  /** the spec object this answer is for: a draft that has changed since is a different object, so `for === spec` says the answer is current */
-  for: Spec | null;
-  /** the last spec the API accepted (kept while the draft is refused or the next answer is on its way) */
-  preview: Preview | null;
-  /** why the API refused `for`, as facts */
-  refused: Refused | null;
-  /** the preview could not be had: offline, or the Access session lapsed */
-  error: "offline" | "signin" | null;
-}
+import { NO_PREVIEW, previewReduce, type PreviewState } from "@/lib/compose-state";
 
 const DEBOUNCE_MS = 150;
+const RETRY_MS = 3000;
 
 /** The preview of the draft: the API's sentence, curve, legs, minimum and facts, asked ~150 ms after the last change (the first one at once).
- *  A slower, older answer never overwrites a newer one. */
-export function usePreview(spec: Spec | null): PreviewState {
-  const [state, setState] = useState<PreviewState>({ for: null, preview: null, refused: null, error: null });
+ *  A slower, older answer never overwrites a newer one; an ask that fails is asked again every few seconds until it answers. `seed` hands it an
+ *  answer already in hand (a template's) so the page does not show the previous strategy's words under the new title while the ask is out. */
+export function usePreview(spec: Spec | null): PreviewState & { seed: (spec: Spec, preview: Preview) => void } {
+  const [state, setState] = useState<PreviewState>(NO_PREVIEW);
+  const [again, setAgain] = useState(0);
+  const asked = useRef(false);
   useEffect(() => {
     if (!spec) return;
     const ctl = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
-      previewSpec(spec, ctl.signal).then((r) => {
-        if (ctl.signal.aborted) return;
-        setState((s) => ("preview" in r ? { for: spec, preview: r.preview, refused: null, error: null } : { for: spec, preview: s.preview, refused: r.refused, error: null }));
+      previewSpec(spec, ctl.signal).then((result) => {
+        if (!ctl.signal.aborted) setState((s) => previewReduce(s, { kind: "answer", spec, result }));
       }).catch((e) => {
         if (ctl.signal.aborted || (e as Error).name === "AbortError") return;
-        setState((s) => ({ ...s, for: spec, error: e instanceof ComposeError && e.kind === "signin" ? "signin" : "offline" }));
+        const error = e instanceof ComposeError && e.kind === "signin" ? "signin" : "offline";
+        setState((s) => previewReduce(s, { kind: "error", error }));
+        if (error === "offline") retry = setTimeout(() => setAgain((n) => n + 1), RETRY_MS);
       });
-    }, state.for ? DEBOUNCE_MS : 0);
-    return () => { clearTimeout(timer); ctl.abort(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `state.for` only decides the first delay
-  }, [spec]);
-  return state;
+    }, asked.current ? DEBOUNCE_MS : 0);
+    asked.current = true;
+    return () => { clearTimeout(timer); clearTimeout(retry); ctl.abort(); };
+  }, [spec, again]);
+  const seed = useCallback((s: Spec, p: Preview) => setState((prev) => previewReduce(prev, { kind: "seed", spec: s, preview: p })), []);
+  return { ...state, seed };
 }

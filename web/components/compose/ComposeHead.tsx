@@ -13,7 +13,7 @@ function Sentence({ text, className }: { text: string; className?: string }) {
     prev.current = text;
   }, [text]);
   return (
-    <p className={`cmp-sentence${className ? ` ${className}` : ""}`} aria-live="polite">
+    <p className={`cmp-sentence${className ? ` ${className}` : ""}`}>
       {a}{mid && <mark key={text}>{mid}</mark>}{b}
     </p>
   );

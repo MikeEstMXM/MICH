@@ -38,5 +38,6 @@ export function useRunner(onDone: (r: Finished) => void, onSignedOut: () => void
       setRun({ status: "failed", error: said ?? (e instanceof ComposeError ? "can't reach MICH" : "the run failed") });
     }
   }, []);
-  return { run, start };
+  const reset = useCallback(() => setRun((prev) => (prev.status === "failed" ? { status: "idle" } : prev)), []); // a failure is about the draft it ran: edit the draft and it goes
+  return { run, start, reset };
 }

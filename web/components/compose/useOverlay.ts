@@ -13,14 +13,22 @@ import type { Finished } from "./useRunner";
 export function useOverlay(key: string, base: Finished | null, meta: OptionsMeta | null, builtinSpecs: Record<string, Spec>) {
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [failed, setFailed] = useState(0); // a counter: every failure is a new event for the page to react to
+  const [loading, setLoading] = useState(false);
   const cache = useRef(new Map<string, OptionsResult>());
   const data = base?.data;
+  // the list is refreshed after a Save or a Delete: that must not restart an overlay in flight, so the effect keys on what it reads of the list, not on the list
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
+  const listed = meta?.strategies.find((s) => s.key === key);
+  const sig = listed ? `${listed.spec_hash ?? ""}|${listed.mine ? 1 : 0}` : "";
 
   useEffect(() => {
     setOverlay(null);
+    const meta = metaRef.current;
     if (!key || !base || !data || !meta) return;
     const strategy = meta.strategies.find((s) => s.key === key);
     if (!strategy) return;
+    setLoading(true);
     const ctl = new AbortController();
     const id = `${key}|${strategy.spec_hash ?? ""}|${base.from}|${base.to}`;
     (async () => {
@@ -34,11 +42,11 @@ export function useOverlay(key: string, base: Finished | null, meta: OptionsMeta
       }
       const o = alignOverlay(data, other, strategy.label);
       if (!o) throw new Error("different sessions");
-      if (!ctl.signal.aborted) setOverlay(o);
-    })().catch((e) => { if (!ctl.signal.aborted && (e as Error).name !== "AbortError") setFailed((n) => n + 1); });
-    return () => ctl.abort();
+      if (!ctl.signal.aborted) { setOverlay(o); setLoading(false); }
+    })().catch((e) => { if (!ctl.signal.aborted && (e as Error).name !== "AbortError") { setFailed((n) => n + 1); setLoading(false); } });
+    return () => { ctl.abort(); setLoading(false); };
     // `base` is covered by `data` and the dates it was run over
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, data, meta, builtinSpecs]);
-  return { overlay, failed };
+  }, [key, data, sig, builtinSpecs]);
+  return { overlay, failed, loading };
 }

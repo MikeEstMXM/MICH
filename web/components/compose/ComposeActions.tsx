@@ -43,7 +43,7 @@ export function ComposeActions({ runLabel, run, why, canRun, dirty, savePanel, n
     <>
       <div className="row">
         <button type="button" className={`btn btn-primary${busy ? " busy" : ""}`} disabled={!canRun || busy} aria-busy={busy || undefined} onClick={onRun}>
-          {run.status === "queued" ? <><span className="spinner" aria-hidden="true" />{joinMeta(["Waiting", run.ahead == null ? "" : `${run.ahead} ahead`])}</>
+          {run.status === "queued" ? <><span className="spinner" aria-hidden="true" />{joinMeta(["Waiting", run.ahead ? `${run.ahead} ahead` : ""])}</>
             : run.status === "running" ? <><span className="spinner" aria-hidden="true" />Running <span className="el">{clock(run.elapsed)}</span></>
             : runLabel}
         </button>

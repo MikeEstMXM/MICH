@@ -20,6 +20,8 @@
 .cmp-sentence mark { background: none; color: inherit; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 5px;
   text-decoration-color: var(--accent); animation: chg 1.6s var(--ease-out) .25s forwards; }
 @keyframes chg { to { text-decoration-color: transparent; } }
+/* reduced motion switches the fade off, which would leave the underline for good: no underline then */
+@media (prefers-reduced-motion: reduce) { .cmp-sentence mark { text-decoration: none; } }
 .cmp-min { margin-top: var(--space-2); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
 
 /* ---------- The shape: payoff at expiry ---------- */
@@ -169,6 +171,7 @@
 .run-fact .text-btn { min-height: 32px; padding: 0 var(--space-1); font-family: var(--font-sans); }
 .overlay-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-6); }
 .overlay-row .label { flex: none; }
+.overlay-row .input.loading { opacity: .55; }
 .input.select { position: relative; padding: 0; min-width: 0; flex: 0 1 240px; }
 .input.select select { all: unset; width: 100%; height: 100%; line-height: calc(var(--sim-control-h) - 2px); padding: 0 40px 0 var(--space-3); font-size: 16px; color: var(--ink); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .input.select .i { position: absolute; right: var(--space-3); top: 50%; margin-top: -10px; color: var(--ink-muted); pointer-events: none; }

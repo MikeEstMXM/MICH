@@ -202,4 +202,16 @@ describe("same strategy, saved facts, the stored draft", () => {
       JSON.stringify({ spec: { ...d.spec, when: [] } }), JSON.stringify({ spec: { ...d.spec, core: null } })]) expect(parseDraft(junk as string | null)).toBeNull();
     expect(parseDraft(JSON.stringify({ spec: d.spec, custom: { from: 1 } }))?.custom).toBeNull();
   });
+  it("refuses a stored spec whose leg is the wrong shape (the page formats every number in it)", () => {
+    const leg = { side: "buy", type: "put", strike: { pct_of_spot: 95 }, qty: { per_100_shares: 1 } };
+    const mk = (over: object, when: object = {}) => JSON.stringify({ spec: { version: 1, core: { spy_pct: 100 }, dte: 30, legs: [{ ...leg, ...over }], when } });
+    expect(parseDraft(mk({}))).not.toBeNull();
+    expect(parseDraft(mk({ strike: { delta: 0.25 }, qty: { risk_budget_pct: 1.5 }, exit: { type: "take_profit_pct", pct: 50 } }))).not.toBeNull();
+    for (const bad of [{ strike: {} }, { strike: { pct: 95 } }, { strike: { delta: "x" } }, { strike: { pct_of_spot: null } }, { qty: {} }, { qty: { per_100_shares: "1" } },
+      { side: "hold" }, { type: "future" }, { exit: {} }, { exit: { type: "take_profit_pct" } }, { exit: "expiry" }]) expect(parseDraft(mk(bad)), JSON.stringify(bad)).toBeNull();
+    expect(parseDraft(mk({}, { iv: { side: "above" } }))).toBeNull();
+    expect(parseDraft(mk({}, { spy_vs_sma: { side: "up", days: 50 } }))).toBeNull();
+    expect(parseDraft(mk({}, { iv: { side: "below", pct: 30 }, spy_vs_sma: { side: "above", days: 200 } }))).not.toBeNull();
+    expect(parseDraft(JSON.stringify({ spec: { version: 1, core: { spy_pct: 100 }, dte: "30", legs: [], when: {} } }))).toBeNull();
+  });
 });

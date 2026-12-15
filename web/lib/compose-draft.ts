@@ -261,12 +261,26 @@ export function runLabel(period: string, custom: Dates | null): string {
 export const DRAFT_KEY = "mich-compose-draft";
 export interface Draft { spec: Spec; from: string | null; savedId: string | null; savedName: string | null; period: string; custom: Dates | null }
 
-/** Structural check on something read back from storage: enough that the page cannot crash on it. The API still validates the spec itself. */
+const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const sideOk = (x: unknown) => x === "above" || x === "below";
+function legOk(l: unknown): boolean {
+  if (!obj(l) || (l.side !== "buy" && l.side !== "sell") || (l.type !== "put" && l.type !== "call")) return false;
+  if (!obj(l.strike) || !(num(l.strike.pct_of_spot) || num(l.strike.delta))) return false;
+  if (!obj(l.qty) || !(num(l.qty.per_100_shares) || num(l.qty.risk_budget_pct))) return false;
+  if (l.exit === undefined) return true;
+  const x = l.exit;
+  if (!obj(x)) return false;
+  return x.type === "expiry" || (x.type === "close_at_dte" && num(x.dte)) || ((x.type === "take_profit_pct" || x.type === "stop_loss_pct") && num(x.pct));
+}
+/** Structural check on something read back from storage: enough that the page cannot crash on it (every number the page formats is a finite
+ *  number, every object it reads exists). The API still validates the spec itself. */
 export function isSpec(x: unknown): x is Spec {
-  const o = x as Spec | null;
-  const leg = (l: Leg) => l && (l.side === "buy" || l.side === "sell") && (l.type === "put" || l.type === "call") && l.strike && typeof l.strike === "object" && l.qty && typeof l.qty === "object";
-  return !!o && typeof o === "object" && o.version === 1 && !!o.core && typeof o.core.spy_pct === "number" && typeof o.dte === "number"
-    && Array.isArray(o.legs) && o.legs.length <= MAX_LEGS && o.legs.every(leg) && !!o.when && typeof o.when === "object" && !Array.isArray(o.when);
+  if (!obj(x) || x.version !== 1 || !obj(x.core) || !num(x.core.spy_pct) || !num(x.dte) || !Array.isArray(x.legs) || x.legs.length > MAX_LEGS || !x.legs.every(legOk) || !obj(x.when)) return false;
+  const w = x.when;
+  if (w.spy_vs_sma !== undefined && !(obj(w.spy_vs_sma) && sideOk(w.spy_vs_sma.side) && num(w.spy_vs_sma.days))) return false;
+  if (w.iv !== undefined && !(obj(w.iv) && sideOk(w.iv.side) && num(w.iv.pct))) return false;
+  return true;
 }
 export function parseDraft(raw: string | null): Draft | null {
   try {

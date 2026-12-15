@@ -103,8 +103,8 @@ export function Options() {
 
   // ---- a saved strategy whose period is still being run: look again until it lands (the page shows the skeleton meanwhile) ----
   const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
-  const runs = Object.values(strategy?.runs ?? {});
-  const waiting = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && runs.some((r) => r !== "failed" && r !== "done"));
+  const thisRun = strategy?.runs?.[sel?.p ?? ""]; // this period's own run: a failed one is final even while the others are still going
+  const waiting = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && thisRun !== "failed" && Object.values(strategy?.runs ?? {}).some((r) => r !== "failed" && r !== "done"));
   useEffect(() => {
     if (!waiting) return;
     const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);

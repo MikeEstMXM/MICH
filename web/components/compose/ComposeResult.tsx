@@ -21,13 +21,13 @@ export function ResultSkeleton() {
 }
 
 /** The overlay choice: None, the built-ins, Mine. An option that cannot cover these dates stays listed but cannot be picked. */
-function OverlaySelect({ meta, value, can, onChange }: { meta: OptionsMeta; value: string; can: (key: string) => boolean; onChange: (key: string) => void }) {
+function OverlaySelect({ meta, value, can, onChange, loading }: { meta: OptionsMeta; value: string; can: (key: string) => boolean; onChange: (key: string) => void; loading: boolean }) {
   const opt = (s: { key: string; label: string }) => <option key={s.key} value={s.key} disabled={!can(s.key)}>{s.label}</option>;
   const mine = mineOf(meta);
   return (
     <div className="overlay-row">
       <label className="label" htmlFor="cmp-overlay">Overlay</label>
-      <span className="input select">
+      <span className={`input select${loading ? " loading" : ""}`} aria-busy={loading || undefined}>
         <select id="cmp-overlay" value={value} onChange={(e) => onChange(e.target.value)}>
           <option value="">None</option>
           <optgroup label="Strategies">{builtinsOf(meta).map(opt)}</optgroup>
@@ -41,8 +41,8 @@ function OverlaySelect({ meta, value, can, onChange }: { meta: OptionsMeta; valu
 
 /** The result of a run: the /options result (no Settings: the composer above is the settings) with an overlay choice between headline and charts.
  *  After a change it stays, dimmed, with `Before your last change \u00b7 Run again`. */
-export function ComposeResult({ result, meta, stale, running, overlay, overlayKey, canOverlay, onOverlay, onRunAgain, log, setLog }: {
-  result: OptionsResult; meta: OptionsMeta | null; stale: boolean; running: boolean; overlay: Overlay | null; overlayKey: string; canOverlay: (key: string) => boolean;
+export function ComposeResult({ result, meta, stale, running, overlay, overlayLoading, overlayKey, canOverlay, onOverlay, onRunAgain, log, setLog }: {
+  result: OptionsResult; meta: OptionsMeta | null; stale: boolean; running: boolean; overlay: Overlay | null; overlayLoading: boolean; overlayKey: string; canOverlay: (key: string) => boolean;
   onOverlay: (key: string) => void; onRunAgain: () => void; log: boolean; setLog: (v: boolean) => void;
 }) {
   const p = result.stats.portfolio, b = result.stats.benchmark;
@@ -50,7 +50,7 @@ export function ComposeResult({ result, meta, stale, running, overlay, overlayKe
     <section className={`cmp-result${stale ? " stale" : ""}`} id="res" aria-label="Result" aria-busy={running || undefined}>
       {stale && !running && <p className="run-fact">{joinMeta(["Before your last change", <button key="r" type="button" className="text-btn" onClick={onRunAgain}>Run again</button>])}</p>}
       <Headline amount={result.amount} from={result.range.from} to={result.range.to} p={p} b={b} bench={BENCH} overlay={overlay} />
-      {meta && <OverlaySelect meta={meta} value={overlayKey} can={canOverlay} onChange={onOverlay} />}
+      {meta && <OverlaySelect meta={meta} value={overlayKey} can={canOverlay} onChange={onOverlay} loading={overlayLoading} />}
       <ChartBlock key={`${result.range.from}|${result.range.to}`} amount={result.amount} series={result.series} p={p} bench={BENCH} seriesLabel="Strategy" events={[]} hint={false} benchDrawdown
         log={log} setLog={setLog} chartLabel={`Growth of the strategy against ${BENCH}`} overlay={overlay} />
       <StatsGrid p={p} b={b} bench={BENCH} minYears={0.95} overlay={overlay} />

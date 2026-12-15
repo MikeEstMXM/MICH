@@ -26,15 +26,21 @@ export function PeriodSwitch({ meta, sel, onPick }: { meta: OptionsMeta; sel: Se
  *  being run for one reads as a dash. Used inside the phone sheet and as the desktop left column. */
 export function StrategyList({ meta, sel, firstColumn, onPick }: { meta: OptionsMeta; sel: Selection; firstColumn: string; onPick: (s: string) => void }) {
   const sum = meta.summary[sel.p] ?? {};
-  const cells = (key: string, ok: boolean) => {
-    const v = ok ? sum[key] : undefined;
+  // The chips are labelled for the strategy on the page (a QQQ strategy's `2010-2023` reads `2012\u201323`). A row on an index whose data starts earlier ran the longer span under that
+  // chip id, so its numbers would sit under a label that is not theirs: they read as a dash there. (The other direction, a QQQ row under an SPY page's chip, is shown as it is.)
+  const start = (s?: OptionsStrategy) => meta.composer?.symbols?.[s ? strategySym(s) : "SPY"]?.date_min ?? null;
+  const pageStart = start(meta.strategies.find((x) => x.key === sel.s));
+  const chipFrom = meta.periods.find((p) => p.id === sel.p)?.from ?? null;
+  const longer = (s?: OptionsStrategy) => { const own = start(s); return !!pageStart && !!own && !!chipFrom && own < pageStart && chipFrom < pageStart; };
+  const cells = (key: string, ok: boolean, s?: OptionsStrategy) => {
+    const v = ok && !longer(s) ? sum[key] : undefined;
     return [<span className="n" key="c">{v ? pct(v.cagr) : DASH}</span>, <span className="n dd" key="d">{v ? pctU(v.max_dd) : DASH}</span>];
   };
   const row = (s: OptionsStrategy) => (
     <li key={s.key}>
       <button className="strat-row" aria-current={s.key === sel.s ? "true" : undefined} onClick={() => onPick(s.key)}>
         <span className="who"><span className="nm">{s.label}</span><span className="code">{s.mine ? codeLine(s.code_line ?? "") : s.key}</span></span>
-        {cells(s.key, hasResult(meta, s.key, sel.p))}
+        {cells(s.key, hasResult(meta, s.key, sel.p), s)}
       </button>
     </li>
   );

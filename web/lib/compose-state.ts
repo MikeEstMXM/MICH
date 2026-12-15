@@ -34,13 +34,14 @@ export interface SavedRef { id: string; name: string; hash: string; /** the inde
 export interface Opening { spec: Spec | null; saved: SavedRef | null; view: "start" | "compose"; kept: boolean; period: string | null; custom: Draft["custom"]; /** the index Start opens on */ index: Sym }
 
 /** What the page opens with. `?id=` names a saved strategy: the server's version, unless this browser holds a draft of that very strategy (an edit not saved yet
- *  survives a reload). `?t=` is a template. Otherwise the draft kept in this browser (a saved id that no longer exists is dropped), otherwise Start. */
+ *  survives a reload; a draft switched to another index does not, the link opens the strategy as saved). `?t=` is a template. Otherwise the draft kept in this browser (a saved id that no longer exists is dropped), otherwise Start. */
 export function chooseOpening(q: { id: string | null; t: string | null; index?: string | null }, saved: Saved[], templates: Template[], stored: Draft | null): Opening {
   const byId = q.id ? saved.find((x) => x.id === q.id) : undefined;
   const ref = (x: Saved, base: Spec | null): SavedRef => ({ id: x.id, name: x.name, hash: x.spec_hash, sym: symOf(x.spec), base });
-  const index: Sym = isSym(q.index) ? q.index : "SPY";
+  const wanted = q.index?.toUpperCase();
+  const index: Sym = isSym(wanted) ? wanted : "SPY";
   if (byId) {
-    if (stored && stored.savedId === byId.id) return { spec: stored.spec, saved: ref(byId, null), view: "compose", kept: true, period: stored.period, custom: stored.custom, index: symOf(stored.spec) };
+    if (stored && stored.savedId === byId.id && symOf(stored.spec) === symOf(byId.spec)) return { spec: stored.spec, saved: ref(byId, null), view: "compose", kept: true, period: stored.period, custom: stored.custom, index: symOf(stored.spec) };
     const draft = clone(byId.spec);
     return { spec: draft, saved: ref(byId, draft), view: "compose", kept: true, period: null, custom: null, index: symOf(draft) };
   }

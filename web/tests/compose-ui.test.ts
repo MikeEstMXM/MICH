@@ -323,7 +323,7 @@ describe("the overlay choices on the page", () => {
     range: { from: "2012-01-03", to: "2023-12-29", sessions: 2 }, series: { dates: ["2012-01-03", "2023-12-29"], portfolio: [10000, 20000], benchmark: [10000, 30000], drawdown: [0, 0], benchmark_drawdown: [0, 0] },
     stats: { portfolio: { end_value: 20000, total_return: 1, cagr: 0.1, years: 12, volatility: 0.15, sharpe: 0.8, max_drawdown: { depth: -0.3, peak_date: "2012-01-03", trough_date: "2012-06-01", recovery_date: null } } as Stats,
       benchmark: { end_value: 30000, total_return: 2, cagr: 0.2, years: 12, volatility: 0.2, sharpe: 0.9, max_drawdown: { depth: -0.35, peak_date: "2012-01-03", trough_date: "2012-06-01", recovery_date: null } } as Stats } });
-  const select = (groups: ReturnType<typeof overlayGroups>) => html(h(ComposeResult, { result: r(), groups, stale: false, running: false, overlay: null, overlayLoading: false, overlayKey: "", onOverlay: noop, onRunAgain: noop, log: false, setLog: noop }));
+  const select = (groups: ReturnType<typeof overlayGroups>) => html(h(ComposeResult, { result: r(), groups, can: () => true, stale: false, running: false, overlay: null, overlayLoading: false, overlayKey: "", onOverlay: noop, onRunAgain: noop, log: false, setLog: noop }));
   it("on a QQQ run: no built-ins of its own, its Mine, then SPY's buy and hold, built-ins and Mine with the ticker", () => {
     const g = overlayGroups(meta, "QQQ", "2012-01-03", "2023-12-29", bounds);
     expect(g.map((x) => x.label)).toEqual(["Mine", "SPY"]);

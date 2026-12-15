@@ -2,9 +2,9 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as html } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { OptionsMeta, OptionsResult } from "../lib/options";
-import { alignOverlay, benchmarkAsResult, bhSym, sameRange } from "../lib/overlay";
+import { alignOverlay, benchmarkAsResult, bhSym, canOverlay, sameRange } from "../lib/overlay";
 import { allBounds, boundsOf, chipFor, clampDates, offeredSyms, periodLabel, strategySym, symOf } from "../lib/symbols";
-import { PeriodSwitch } from "../components/OptionsPicker";
+import { PeriodSwitch, StrategyList } from "../components/OptionsPicker";
 import type { Stats } from "../lib/types";
 
 const QQQ = { min: "2012-01-03", max: "2023-12-29" }, SPY = { min: "2010-01-04", max: "2023-12-29" };
@@ -56,9 +56,15 @@ describe("an overlay from another index", () => {
     expect(o.portfolio).toEqual([10000, 10000, 11000, 12000]); expect(o.drawdown).toHaveLength(4); expect(o.label).toBe("Collar 95/110 \u00b7 SPY");
     expect(o.stats).toBe(other.stats.portfolio); // its own statistics, over its own sessions
   });
-  it("it still has to start and end where the run does", () => {
-    expect(alignOverlay(base, res(["2012-01-04", "2012-01-06"], [1, 2]), "x", true)).toBeNull();
-    expect(alignOverlay(base, res(["2012-01-03", "2012-01-05"], [1, 2]), "x", true)).toBeNull();
+  it("its first and last session may be a few days off the run's (a vendor hole on the run's first or last day), no more than a week", () => {
+    const late = alignOverlay(base, res(["2012-01-04", "2012-01-06"], [20000, 24000]), "x", true)!;     // it lacks the run's first day: its first value is carried back
+    expect(late.portfolio).toEqual([10000, 10000, 10000, 12000]);
+    const early = alignOverlay(base, res(["2012-01-03", "2012-01-05"], [20000, 24000]), "x", true)!;   // it lacks the last day: its last value is carried forward
+    expect(early.portfolio).toEqual([10000, 10000, 12000, 12000]);
+    const wideBase = res(["2012-01-03", "2012-01-30"], [10000, 11000]);
+    expect(alignOverlay(wideBase, res(["2012-01-12", "2012-01-30"], [1, 2]), "x", true)).toBeNull();     // starts 9 days later: not the same run
+    expect(alignOverlay(wideBase, res(["2012-01-03", "2012-01-20"], [1, 2]), "x", true)).toBeNull();
+    expect(alignOverlay(base, res(["2012-01-04", "2012-01-06"], [1, 2]), "x")).toBeNull();               // the same index must match exactly
   });
   it("a day the other index has and the run lacks is skipped", () => {
     const run = res(["2012-01-03", "2012-01-05", "2012-01-06"], [10000, 10200, 10300]);
@@ -84,5 +90,32 @@ describe("/options labels the period chips by the strategy on the page", () => {
   const chips = (s: string) => html(h(PeriodSwitch, { meta, sel: { s, p: "2010-2023" }, onPick: () => {} })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   it("a QQQ strategy's first chip reads 2012\u201323, a built-in's 2010\u201323", () => {
     expect(chips("MINE_Q")).toBe("2012\u201323 2020"); expect(chips("SPY_30D_95_110_COLLAR")).toBe("2010\u201323 2020");
+  });
+  it("and the other index's rows, which ran the longer span under that chip, read as dashes there (not under chips that start inside both windows)", () => {
+    const m2 = { ...meta, summary: { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.09, max_dd: -0.34 }, MINE_Q: { cagr: 0.158, max_dd: -0.325 }, SPY_BUY_HOLD: { cagr: 0.118, max_dd: -0.3 } }, "2020": { SPY_30D_95_110_COLLAR: { cagr: 0.12, max_dd: -0.15 } } } } as unknown as OptionsMeta;
+    const list = (s: string, p: string) => html(h(StrategyList, { meta: m2, sel: { s, p }, firstColumn: "x", onPick: () => {} })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const qqq = list("MINE_Q", "2010-2023");
+    expect(qqq).toContain("+15.8%"); expect(qqq).not.toContain("+9.0%"); expect(qqq).not.toContain("+11.8%");      // SPY's 2010\u201323 numbers are not shown under 2012\u201323
+    expect(list("MINE_Q", "2020")).toContain("+12.0%");                                                              // 2020 is inside both windows
+    expect(list("SPY_30D_95_110_COLLAR", "2010-2023")).toContain("+9.0%");                                           // an SPY page keeps every row
+  });
+});
+
+describe("which overlays can be laid over a run", () => {
+  const meta = {
+    strategies: [{ key: "SPY_30D_95_110_COLLAR", label: "c" }, { key: "BULL_PUT_SPREAD", label: "b" }, { key: "MINE_Q", label: "q", mine: true, underlying: "QQQ" }],
+    periods: [per("2010-2023", "2010-01-04", "2023-12-29"), per("2016-2023", "2016-01-04", "2023-12-29")],
+    results: [{ strategy: "BULL_PUT_SPREAD", period: "2010-2023" }, { strategy: "BULL_PUT_SPREAD", period: "2016-2023" }],
+  } as unknown as OptionsMeta;
+  const templates = { SPY_30D_95_110_COLLAR: {} };
+  it("buy and hold, a saved strategy and a built-in with a template can always be run over the dates", () => {
+    const run = { periodId: null, from: "2013-02-01", to: "2014-02-01" };
+    expect(canOverlay(meta, "BH:SPY", run, templates)).toBe(true); expect(canOverlay(meta, "MINE_Q", run, templates)).toBe(true); expect(canOverlay(meta, "SPY_30D_95_110_COLLAR", run, templates)).toBe(true);
+    expect(canOverlay(meta, "BULL_PUT_SPREAD", run, templates)).toBe(false); expect(canOverlay(meta, "NOPE", run, templates)).toBe(false);
+  });
+  it("any other built-in only from its stored result, and only when the period is exactly the run's dates (QQQ's 2010-2023 starts in 2012)", () => {
+    expect(canOverlay(meta, "BULL_PUT_SPREAD", { periodId: "2016-2023", from: "2016-01-04", to: "2023-12-29" }, templates)).toBe(true);
+    expect(canOverlay(meta, "BULL_PUT_SPREAD", { periodId: "2010-2023", from: "2012-01-03", to: "2023-12-29" }, templates)).toBe(false);
+    expect(canOverlay(meta, "BULL_PUT_SPREAD", { periodId: "2010-2023", from: "2010-01-04", to: "2023-12-29" }, templates)).toBe(true);
   });
 });

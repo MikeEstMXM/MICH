@@ -39,7 +39,10 @@ export function useOverlay(key: string, base: Finished | null, meta: OptionsMeta
       let other = cache.current.get(id);
       if (!other) {
         let stored: OptionsResult | null = null;
-        if (strategy && base.periodId && hasResult(meta, key, base.periodId)) stored = await getOptionsResult({ s: key, p: base.periodId }, ctl.signal);
+        // a stored result the list still shows can be gone or be being run again (404 not_ready): that is not a failure, the strategy is simply run over the dates
+        if (strategy && base.periodId && hasResult(meta, key, base.periodId) && (!strategy.runs || strategy.runs[base.periodId] === "done")) {
+          try { stored = await getOptionsResult({ s: key, p: base.periodId }, ctl.signal); } catch (e) { if ((e as Error).name === "AbortError") throw e; }
+        }
         if (stored && sameRange(stored, data)) other = stored;
         else if (strategy?.mine) other = await runToResult({ strategy: key }, base.from, base.to, ctl.signal);
         else {

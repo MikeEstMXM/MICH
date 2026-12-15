@@ -9,7 +9,7 @@ import {
 import { chooseOpening, isDirty, isForked, type SavedRef } from "@/lib/compose-state";
 import type { OptionsMeta } from "@/lib/options";
 import { getOptionsMeta, OptionsError } from "@/lib/options";
-import { findItem, overlayGroups } from "@/lib/overlay";
+import { canOverlay, findItem, overlayGroups } from "@/lib/overlay";
 import { allBounds, boundsOf, chipFor, clampDates, offeredSyms, symOf, type Sym } from "@/lib/symbols";
 import { useTheme } from "@/lib/useTheme";
 import { OptionsBar } from "../OptionsBar";
@@ -161,11 +161,12 @@ export function ComposePage() {
   const dates: Dates | null = custom ?? (chip ? { from: chip.from, to: chip.to } : null);
   const datesOk = !!limits && !!dates && (custom ? validDates(custom, bounds.min, bounds.max, limits.min_range_days) : true);
   // switching index moves custom dates into the new index's data (From up to its first day); nothing left = back to the first chip
+  const draftBounds = spec ? boundsOf(meta, symOf(spec), fallback) : bounds; // the draft's own index, not the one Start is showing
   useEffect(() => {
     if (!custom || !limits) return;
-    const c = clampDates(custom, bounds, limits.min_range_days);
+    const c = clampDates(custom, draftBounds, limits.min_range_days);
     if (!c || c.from !== custom.from || c.to !== custom.to) setCustom(c);
-  }, [bounds.min, bounds.max]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draftBounds.min, draftBounds.max]); // eslint-disable-line react-hooks/exhaustive-deps
   const resultRef = useRef<HTMLDivElement>(null);
   const finished = useCallback((r: Finished) => {
     setResult(r);
@@ -197,6 +198,7 @@ export function ComposePage() {
   const { overlay, failed: overlayFailed, loading: overlayLoading } = useOverlay(overlayKey, result, meta, groups, builtinSpecs, blankSpec, resultSym);
   useEffect(() => { if (overlayFailed) { setOverlayKey(""); setToast("Can't load that overlay"); } }, [overlayFailed]);
   useEffect(() => { if (overlayKey && meta && !findItem(groups, overlayKey)) setOverlayKey(""); }, [overlayKey, meta, groups]); // it was deleted, or cannot cover these dates
+  const can = (key: string) => !!result && !!meta && canOverlay(meta, key, { periodId: result.periodId, from: result.from, to: result.to }, builtinSpecs);
 
   // ---- editing --------------------------------------------------------------------------------------------------------------------------------------
   const edit = useCallback((f: (s: Spec) => Spec) => { setSpec((s) => (s ? f(s) : s)); }, []);
@@ -306,10 +308,10 @@ export function ComposePage() {
       <OptionsBar current="compose" theme={theme} flipTheme={flipTheme} />
       <div className="app">
         <div className="cmp-work">
-          <ComposeHead key={start_ ? "start" : "compose"} title={headTitle} code={shown?.code_line ?? ""} draft={!saved || forked} start={start_} sym={sym}
+          <ComposeHead key={start_ ? "start" : "compose"} title={headTitle} code={shown?.code_line ?? ""} draft={!saved || forked} start={start_} sym={shown?.underlying ?? sym}
             sentence={shown?.sentence ?? null} amount={shown?.min_capital.amount} spot={shown?.spot} stale={!start_ && !!refused} />
           <section className="cmp-shape cmp-col" id="shape" ref={shapeRef} aria-label="Payoff at expiry">
-            <PayoffChart curve={curve} dte={dte} spot={shown?.spot ?? null} sym={sym} kinks={kinks} openLeg={openLeg} onDrag={dragStrike} label={`Profit or loss at expiry against ${sym}'s move`} />
+            <PayoffChart curve={curve} dte={dte} spot={shown?.spot ?? null} sym={shown?.underlying ?? sym} kinks={kinks} openLeg={openLeg} onDrag={dragStrike} label={`Profit or loss at expiry against ${sym}'s move`} />
           </section>
           <aside className="view builder cmp-blocks" aria-label="Compose">
             <div className="cmp-blocks-in" onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); setOpen(null); } }}>
@@ -353,7 +355,7 @@ export function ComposePage() {
         </div>
         <div className="cmp-result-wrap cmp-col" ref={resultRef}>
           {!start_ && result && (
-            <ComposeResult result={result.data} groups={groups} stale={stale || running} running={running} overlay={overlay} overlayLoading={overlayLoading} overlayKey={overlayKey}
+            <ComposeResult result={result.data} groups={groups} can={can} stale={stale || running} running={running} overlay={overlay} overlayLoading={overlayLoading} overlayKey={overlayKey}
               onOverlay={setOverlayKey} onRunAgain={onRun} log={log} setLog={setLog} />
           )}
           {!start_ && !result && running && <ResultSkeleton />}

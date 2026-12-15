@@ -226,7 +226,7 @@
 .cmp-index + .cmp-sec { margin-top: var(--space-6); }
 /* An overlay from another index reads `Collar 95/110 \u00b7 SPY`. A long legend label stays on one line and its numbers wrap under it, instead of the label breaking mid-name. */
 .cmp-result .legend .item { flex-wrap: wrap; row-gap: 0; }
-.cmp-result .legend .item .lbl { white-space: nowrap; }
+.cmp-result .legend .item .lbl { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 /* Settings of a saved strategy on /options: Edit sits on the right of the heading, then its sentence. */
 .settings-sec.mine .cmp-sentence { margin-top: var(--space-2); }
 .settings-sec.mine .facts { margin-top: var(--space-4); }

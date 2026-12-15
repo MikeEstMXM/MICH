@@ -98,6 +98,7 @@ describe("the index it opens on", () => {
     expect(chooseOpening({ id: null, t: "collar", index: "QQQ" }, [], [tmpl], null)).toMatchObject({ view: "compose", index: "QQQ", spec: { underlying: "QQQ" } });
     expect(chooseOpening({ id: null, t: "collar" }, [], [tmpl], null).spec?.underlying).toBe("SPY");
     expect(chooseOpening({ id: null, t: "collar", index: "IWM" }, [], [tmpl], null).spec?.underlying).toBe("SPY");
+    expect(chooseOpening({ id: null, t: "collar", index: "qqq" }, [], [tmpl], null).spec?.underlying).toBe("QQQ"); // the link's case does not matter
   });
   it("Start opens on the link's index; a saved strategy or a kept draft opens on its own", () => {
     expect(chooseOpening({ id: null, t: null, index: "QQQ" }, [], [tmpl], null)).toMatchObject({ view: "start", index: "QQQ" });
@@ -105,5 +106,9 @@ describe("the index it opens on", () => {
     expect(o.index).toBe("QQQ"); expect(o.saved).toMatchObject({ id: "MINE_Q", sym: "QQQ" });
     expect(chooseOpening({ id: null, t: null }, [], [tmpl], { ...stored(null, 30), spec: { ...mk(30), underlying: "QQQ" } }).index).toBe("QQQ");
     expect(chooseOpening({ id: null, t: null }, [q("QQQ")], [tmpl], { ...stored("MINE_Q", 30), spec: { ...mk(30), underlying: "SPY" } }).saved?.sym).toBe("QQQ"); // its draft is a fork
+    // the link to a saved strategy opens it as saved, not a leftover draft of it that was switched to another index; an unsaved edit on the same index still survives a reload
+    const link = chooseOpening({ id: "MINE_Q", t: null }, [q("QQQ")], [tmpl], { ...stored("MINE_Q", 45), spec: { ...mk(45), underlying: "SPY" } });
+    expect(link.spec).toEqual(q("QQQ").spec); expect(link.saved?.base).toBe(link.spec);
+    expect(chooseOpening({ id: "MINE_Q", t: null }, [q("QQQ")], [tmpl], { ...stored("MINE_Q", 45), spec: { ...mk(45), underlying: "QQQ" } }).spec?.dte).toBe(45);
   });
 });

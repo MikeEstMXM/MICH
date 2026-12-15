@@ -3,7 +3,7 @@ import type { Preview, Refused, Saved, Spec, Template } from "../lib/compose";
 import { chooseOpening, isDirty, NO_PREVIEW, previewReduce, type PreviewState } from "../lib/compose-state";
 import type { Draft } from "../lib/compose-draft";
 
-const mk = (dte: number): Spec => ({ version: 1, core: { spy_pct: 100 }, dte, legs: [], when: {} } as Spec);
+const mk = (dte: number): Spec => ({ version: 2, core: { pct: 100 }, dte, legs: [], when: {} } as Spec);
 const prev = (hash: string) => ({ spec_hash: hash, sentence: "s" } as unknown as Preview);
 const refused = { facts: [] } as unknown as Refused;
 const saved = (id: string, dte: number, hash = "h-" + id) => ({ id, name: id, spec: mk(dte), spec_hash: hash } as unknown as Saved);

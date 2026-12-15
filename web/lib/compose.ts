@@ -1,6 +1,6 @@
 import type { OptionsResult } from "./options";
 
-/** The strategy composer (private, /options/compose): the spec the API validates (docs/composer-spec.md, version 1), the shapes of
+/** The strategy composer (private, /options/compose): the spec the API validates (docs/composer-spec.md, version 2), the shapes of
  *  /api/options/{templates,preview,run,strategies}, and their client. The draft on the page IS a spec, so nothing is translated on
  *  the way to the API. The words and the pure editing rules live in compose-draft.ts. */
 
@@ -10,9 +10,9 @@ export type Strike = { pct_of_spot: number; snap?: "nearest" | "down" | "up" } |
 export type Qty = { per_100_shares: number } | { risk_budget_pct: number };
 export type Exit = { type: "expiry" } | { type: "close_at_dte"; dte: number } | { type: "take_profit_pct"; pct: number } | { type: "stop_loss_pct"; pct: number };
 export interface Leg { side: Side; type: Kind; strike: Strike; qty: Qty; exit?: Exit }
-export interface When { spy_vs_sma?: { side: "above" | "below"; days: number }; iv?: { side: "above" | "below"; pct: number } }
+export interface When { vs_sma?: { side: "above" | "below"; days: number }; iv?: { side: "above" | "below"; pct: number } }
 export interface Spec {
-  version: 1; name?: string; core: { spy_pct: number }; dte: number; legs: Leg[]; when: When;
+  version: 2; name?: string; underlying?: "SPY" | "QQQ"; core: { pct: number }; dte: number; legs: Leg[]; when: When;
   execution?: { slippage: number; no_quote: string };
 }
 

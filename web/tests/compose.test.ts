@@ -7,7 +7,7 @@ import type { Stats } from "../lib/types";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const spec: Spec = { version: 1, core: { spy_pct: 100 }, dte: 30, legs: [], when: {} };
+const spec: Spec = { version: 2, core: { pct: 100 }, dte: 30, legs: [], when: {} };
 const reply = (status: number, body: unknown, extra: Partial<Response> = {}) => ({ status, ok: status >= 200 && status < 300, type: "basic", json: async () => body, ...extra }) as unknown as Response;
 const stub = (...answers: (Response | Error)[]) => {
   const f = vi.fn(async () => { const a = answers.length > 1 ? answers.shift()! : answers[0]; if (a instanceof Error) throw a; return a; });

@@ -19,7 +19,7 @@ import { MOVES } from "../lib/compose-draft";
 const noop = () => {};
 const buy = (type: "put" | "call", pct: number, over: Partial<Leg> = {}): Leg => ({ side: "buy", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...over });
 const sell = (type: "put" | "call", pct: number, over: Partial<Leg> = {}): Leg => ({ side: "sell", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...over });
-const spec = (legs: Leg[], over: Partial<Spec> = {}): Spec => ({ version: 1, core: { spy_pct: 100 }, dte: 30, legs, when: {}, ...over });
+const spec = (legs: Leg[], over: Partial<Spec> = {}): Spec => ({ version: 2, core: { pct: 100 }, dte: 30, legs, when: {}, ...over });
 const txt = (markup: string) => markup.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
 describe("Start from", () => {
@@ -62,10 +62,10 @@ describe("the head", () => {
 describe("the blocks", () => {
   const facts: Fact[] = [{ leg: 1, text: "Needs 100 shares per short call", blocking: true }, { leg: 0, text: "Cancels leg 1", blocking: false }];
   it("Holding: one row; a fill track; says what is in cash", () => {
-    const m = html(h(HoldingBlock, { spec: spec([], { core: { spy_pct: 80 } }), open: null, setOpen: noop, edit: noop }));
+    const m = html(h(HoldingBlock, { spec: spec([], { core: { pct: 80 } }), open: null, setOpen: noop, edit: noop }));
     expect(m).toContain("Holding"); expect(txt(m)).toContain("SPY 20% cash at the T-bill rate 80%");
     expect(m).toContain('aria-expanded="false"'); expect(m).toContain('style="width:80%"');
-    expect(txt(html(h(HoldingBlock, { spec: spec([], { core: { spy_pct: 0 } }), open: null, setOpen: noop, edit: noop })))).toContain("all cash at the T-bill rate");
+    expect(txt(html(h(HoldingBlock, { spec: spec([], { core: { pct: 0 } }), open: null, setOpen: noop, edit: noop })))).toContain("all cash at the T-bill rate");
     expect(txt(html(h(HoldingBlock, { spec: spec([]), open: null, setOpen: noop, edit: noop })))).not.toContain("cash at the T-bill");
   });
   it("Holding open: the editor under the row, one open row", () => {
@@ -101,9 +101,9 @@ describe("the blocks", () => {
   it("Only when: Always with a plus; the condition in words; Add a condition under one", () => {
     const none = html(h(ConditionsBlock, { spec: spec([]), facts: [], open: null, setOpen: noop, edit: noop }));
     expect(txt(none)).toContain("Always");
-    const one = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { spy_vs_sma: { side: "above", days: 200 } } }), facts: [], open: null, setOpen: noop, edit: noop }));
+    const one = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { vs_sma: { side: "above", days: 200 } } }), facts: [], open: null, setOpen: noop, edit: noop }));
     expect(txt(one)).toContain("SPY above its 200-day average"); expect(txt(one)).toContain("Add a condition"); expect(one).not.toContain("Always");
-    const two = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { spy_vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } }), facts: [], open: null, setOpen: noop, edit: noop }));
+    const two = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } }), facts: [], open: null, setOpen: noop, edit: noop }));
     expect(txt(two)).toContain("Implied volatility below 25%"); expect(two).not.toContain("Add a condition");
   });
   it("Only when: a condition with no legs says so", () => {
@@ -111,7 +111,7 @@ describe("the blocks", () => {
     expect(m).toContain('<span class="fact-line">No legs to switch</span>');
   });
   it("Only when: the other kind cannot be picked when it is already there", () => {
-    const m = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { spy_vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } }), facts: [], open: "cond:sma", setOpen: noop, edit: noop }));
+    const m = html(h(ConditionsBlock, { spec: spec([buy("put", 95)], { when: { vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } }), facts: [], open: "cond:sma", setOpen: noop, edit: noop }));
     expect(m).toMatch(/<button[^>]*role="radio"[^>]*disabled=""[^>]*>Volatility/);
   });
 });

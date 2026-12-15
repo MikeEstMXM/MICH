@@ -477,7 +477,7 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
 - **Problem.** The chips keep their ids on every index but relabel (`2010-2023` is `2012–23` on QQQ). An SPY row under that chip holds its 2010–23 numbers, so on a QQQ page it sat under a label that is not its own: a dash (the
   deviation above), i.e. an empty list on the first thing you see when comparing. Max drawdown also could not be compared (SPY's 2011 fall is not in QQQ's window).
 - **Decision: run the SPY strategies over QQQ's window.** For every index P and every chip that starts before P's data, each SPY strategy (the 10 built-ins, SPY buy and hold, every saved SPY strategy) is run from P's first
-  day (taken from the worker's `/healthz`, i.e. from the data) to the chip's end: today `2010-2023` -> 2012-01-03..2023-12-29 and `2010-2015` -> 2012-01-03..2015-12-31, 22 runs for the ten built-ins plus 2 per saved SPY
+  day (taken from the worker's `/healthz`, i.e. from the data) to the chip's end: today `2010-2023` -> 2012-01-03..2023-12-29 and `2010-2015` -> 2012-01-03..2015-12-31, 20 runs for the ten built-ins plus 2 per saved SPY
   strategy (buy and hold comes free with each built-in's run: the same engine run carries it). Chips that start inside both windows (2016-23, 2020, 2022) need nothing.
 - **Reverse direction unchanged** (design note 3, spec §8): QQQ rows on an SPY page under `2010–23`/`2010–15` show their own 2012-start numbers, no mark. Not like for like (max DD especially), accepted by the spec; the API gives the web
   everything it needs to change that.

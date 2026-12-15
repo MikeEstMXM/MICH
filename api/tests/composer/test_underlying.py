@@ -150,7 +150,7 @@ Q = spec(leg("buy", "put", {"pct_of_spot": 95, "snap": "down"}), leg("sell", "ca
 
 def test_the_sentence_the_code_line_and_the_settings_follow_the_symbol():
     assert describe(Q) == "Hold QQQ. Every 30 days, buy a put 5% below and sell a call 10% above, only when QQQ is above its 50-day average."
-    assert code_line(Q) == "+P95 \u2212C110 \u00b7 30d \u00b7 if 1" and code_line(spec(underlying="QQQ")) == "QQQ" and code_line(spec(core=60, underlying="QQQ")) == "60% \u00b7 QQQ"
+    assert code_line(Q) == "QQQ \u00b7 +P95 \u2212C110 \u00b7 30d \u00b7 if 1" and code_line(spec(underlying="QQQ")) == "QQQ" and code_line(spec(core=60, underlying="QQQ")) == "QQQ \u00b7 60%"
     assert describe(spec(core=50, underlying="QQQ")) == "Hold 50% QQQ, the rest in cash."
     p = {x["key"]: x for x in params(Q)}
     assert p["core"] == {"key": "core", "label": "QQQ held", "value": "100%"} and p["when"]["value"] == "QQQ is above its 50-day average"

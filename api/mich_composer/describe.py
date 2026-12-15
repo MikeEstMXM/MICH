@@ -73,12 +73,13 @@ def describe(spec: dict) -> str:
 
 
 def code_line(spec: dict) -> str:
-    """`+P95 \u2212C110 \u00b7 30d`: the short mono line under a name. + buy, \u2212 sell, strike as % or \u0394.25, size as \u00d70.4 or ` 1.5%`."""
+    """`QQQ \u00b7 +P95 \u2212C110 \u00b7 30d`: the short mono line under a name, always led by the strategy's index. `QQQ \u00b7 60% \u00b7 +P95 \u00b7 30d` when less than all of the
+    capital is in shares; `QQQ` (or `QQQ \u00b7 60%`) with no legs. + buy, \u2212 sell, strike as % or \u0394.25, size as \u00d70.4 or ` 1.5%`, then ` \u00b7 if 1` per condition count."""
     s = validate(spec)
     pct, sym = s["core"]["pct"], s["underlying"]
-    head = f"{_n(pct)}% \u00b7 " if pct != 100 else ""
+    head = sym if pct == 100 else f"{sym} \u00b7 {_n(pct)}%"
     if not s["legs"]:
-        return head + sym
+        return head
     parts = []
     for l in s["legs"]:
         k = l["strike"]
@@ -86,7 +87,7 @@ def code_line(spec: dict) -> str:
         q = l["qty"]
         size = f" {_n(q['risk_budget_pct'])}%" if "risk_budget_pct" in q else ("" if q["per_100_shares"] == 1 else f"\u00d7{_n(q['per_100_shares'])}")
         parts.append(f"{'+' if l['side'] == 'buy' else MINUS}{'P' if l['type'] == 'put' else 'C'}{strike}{size}")
-    out = head + " ".join(parts) + f" \u00b7 {s['dte']}d"
+    out = f"{head} \u00b7 " + " ".join(parts) + f" \u00b7 {s['dte']}d"
     n_cond = len(s["when"])
     return out + (f" \u00b7 if {n_cond}" if n_cond else "")
 

@@ -18,6 +18,7 @@ import { SignOff } from "./SignOff";
 import { StartBlock } from "./StartBlock";
 
 const SAVED = "mich-options";
+const MATCHED_POLL_MS = 5000; // while the SPY rows of a QQQ page are still being run for its window
 const SLOW_MS = 250; // a result that takes longer than this gets the skeleton; until then the previous one stays
 
 function Skeleton() {
@@ -110,6 +111,13 @@ export function Options() {
     const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
     return () => clearInterval(t);
   }, [waiting]);
+  // ---- the picker's window-matched numbers (SPY rows on a QQQ page) are still being run: look again until they land ----
+  const matchedPending = (meta?.matched_pending ?? 0) > 0;
+  useEffect(() => {
+    if (!matchedPending) return;
+    const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, MATCHED_POLL_MS);
+    return () => clearInterval(t);
+  }, [matchedPending]);
   const runFailed = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && !waiting);
   // the spec of a saved strategy (for its Settings): fetched once per version of it
   const mineKey = strategy?.mine ? strategy.key : null, mineHash = strategy?.spec_hash;

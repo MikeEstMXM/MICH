@@ -4,7 +4,7 @@ The worker runs one of these over any window when the composer asks for a window
 span); the API only needs the keys. Pure data, no citronix import.
 
 `scripts/run_options.py` keeps its own copy of this list (its file is part of the pre-run's "is it current" check, so editing it would make
-the host rerun everything); a test (`test_options_convert.py`) pins the two lists to each other.
+the host rerun everything); a test (`test_composer_matched.py`) pins the two lists to each other.
 """
 from __future__ import annotations
 

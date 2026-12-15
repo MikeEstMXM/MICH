@@ -272,11 +272,127 @@ def test_a_worker_that_does_not_have_qqq_makes_no_window_runs(tmp_path):
         w.stop()
 
 
+def failed(c):
+    with c._db() as db:
+        return db.execute("select count(*) from matched_runs where status='failed'").fetchone()[0]
+
+
 def test_a_failed_window_run_has_no_numbers_and_does_not_block_the_others(tmp_path, qworker):
     qworker.runner.fail = "boom"
     c = make(tmp_path, qworker)
-    wait(lambda: (c.reconcile(force=True), c._db().execute("select count(*) from matched_runs where status='failed'").fetchone()[0] == 4)[1])
+    wait(lambda: (c.reconcile(force=True), failed(c) == 4)[1])
     assert matched(c) == {}
+
+
+def test_a_failed_window_run_is_tried_again_later_and_given_up_after_a_few_tries(tmp_path, qworker, monkeypatch):
+    qworker.runner.fail = "the runner stopped unexpectedly"
+    c = make(tmp_path, qworker)
+    wait(lambda: (c.reconcile(force=True), failed(c) == 4)[1])
+    c.reconcile(force=True)
+    assert failed(c) == 4 and matched(c) == {}                  # not at once: a failed run waits before its next try
+    monkeypatch.setattr(mt, "RETRY_AFTER_S", -1)                  # (as if the wait were over)
+    qworker.runner.fail = None
+    settle(c, qworker)                                            # the worker is well again: everything lands
+    assert len(matched(c)["QQQ"]["2010-2023"]) == 3
+
+
+def test_a_run_that_keeps_failing_is_given_up_after_three_tries(tmp_path, qworker, monkeypatch):
+    monkeypatch.setattr(mt, "RETRY_AFTER_S", -1)
+    qworker.runner.fail = "boom"
+    c = make(tmp_path, qworker, keys=KEYS[:1])
+    def tried():
+        c.reconcile(force=True)
+        with c._db() as db:
+            return db.execute("select min(attempts) from matched_runs").fetchone()[0] >= mt.MAX_ATTEMPTS
+    wait(tried)
+    n = len(qworker.runner.calls)
+    for _ in range(4):
+        c.reconcile(force=True)
+    assert len(qworker.runner.calls) == n and failed(c) == 2           # no fourth try
+
+
+def test_overwriting_a_strategy_takes_its_old_window_numbers_away_at_once_even_with_the_worker_down(tmp_path, qworker):
+    c = make(tmp_path, qworker, keys=[])
+    sid = c.save({"name": "SPY collar", "spec": COLLAR})[1]["id"]
+    settle(c, qworker)
+    assert sid in matched(c)["QQQ"]["2010-2023"]
+    qworker.stop()
+    c.worker._health = (0.0, None)
+    c.save({"id": sid, "name": "SPY collar", "spec": {**PSC, "name": "SPY collar"}})     # saving an SPY strategy needs no worker
+    assert matched(c) == {}
+
+
+def test_a_job_the_worker_cannot_report_on_is_asked_for_again_not_waited_on_for_ever(tmp_path):
+    calls = []
+
+    def call(method, path, body=None):
+        calls.append((method, path))
+        if method == "GET":
+            return 500, {}
+        return 202, {"job": {"id": "j1", "status": "queued"}}
+    m = mt.Matched(call)
+    import sqlite3
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(mt.SCHEMA_SQL)
+    want = [mt.Target("TREND_PUT_SPREAD", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
+    m.sync(db, want, "v1")
+    m.advance(db, want, "v1", lambda e: e)
+    assert db.execute("select status, job_id from matched_runs").fetchone()[:] == ("queued", "j1")
+    m.advance(db, want, "v1", lambda e: e)            # the worker answers 500 for it
+    assert db.execute("select status, job_id from matched_runs").fetchone()[:] == ("pending", None)
+
+
+def test_a_run_started_for_an_old_spec_never_lands_on_the_new_one(tmp_path):
+    import sqlite3
+    sent = []
+
+    def call(method, path, body=None):
+        sent.append(body)
+        return 200, {"job": {"id": "j1", "status": "done", "summary": {"cagr": 0.11, "max_dd": -0.2, "end_value": 1.0}}}
+    m = mt.Matched(call)
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(mt.SCHEMA_SQL)
+    old = [mt.Target("MINE_X", "QQQ", "2010-2023", "hashA", "2012-01-03", "2023-12-29", {"spec": "A"})]
+    new = [mt.Target("MINE_X", "QQQ", "2010-2023", "hashB", "2012-01-03", "2023-12-29", {"spec": "B"})]
+    m.sync(db, old, "v")
+    m.sync(db, new, "v")                               # a save overwrote the strategy ...
+    m.advance(db, old, "v", lambda e: e)               # ... while a reconcile that began earlier still held the old plan
+    assert sent == [] and db.execute("select status, ident from matched_runs").fetchone()[:] == ("pending", "hashB")
+    m.advance(db, new, "v", lambda e: e)
+    assert [b["spec"] for b in sent] == [{"spec": "B"}] and db.execute("select status from matched_runs").fetchone()[0] == "done"
+
+
+def test_a_finished_run_is_not_written_over_by_a_slower_answer(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(mt.SCHEMA_SQL)
+    want = [mt.Target("TREND_PUT_SPREAD", "QQQ", "2010-2023", "builtin", "2012-01-03", "2023-12-29")]
+
+    def call(method, path, body=None):
+        if method == "POST":
+            return 202, {"job": {"id": "j1", "status": "queued"}}
+        db.execute("update matched_runs set status='done', cagr=0.1, max_dd=-0.1")      # another pass finished it while this one was waiting for the worker
+        return 200, {"job": {"id": "j1", "status": "running"}}                        # ... and this one's answer is the older one
+    m = mt.Matched(call)
+    m.sync(db, want, "v")
+    m.advance(db, want, "v", lambda e: e)
+    m.advance(db, want, "v", lambda e: e)
+    assert db.execute("select status, cagr from matched_runs").fetchone()[:] == ("done", 0.1)
+
+
+def test_meta_says_how_many_window_runs_are_still_going(tmp_path, qworker):
+    gate = qworker.runner.gate = threading.Event()
+    c = make(tmp_path, qworker)
+    try:
+        c.reconcile(force=True)
+        assert c.meta_extra()["matched_pending"] == 4
+    finally:
+        gate.set()
+    settle(c, qworker)
+    assert c.meta_extra()["matched_pending"] == 0
 
 
 # ---- through the API -----------------------------------------------------------------------------------------------------------------------
@@ -284,6 +400,26 @@ def test_the_built_in_list_is_the_one_the_pre_run_script_runs():
     from mich_composer import builtins
     from scripts import run_options as ro
     assert builtins.BUILTINS == ro.STRATEGIES and builtins.BENCHMARK_CLASS == ro.BENCHMARK_CLASS
+
+
+def test_the_app_keeps_the_window_runs_going_without_anyone_reading(settings, tmp_path, access, key, monkeypatch):
+    """The app's own Composer is driven by a background loop: after a deploy the picker fills in although nobody has the page open."""
+    import dataclasses
+    from fastapi.testclient import TestClient
+    from mich_api import main as app_main
+    from mich_api.access import Verifier
+    from ..options_kit import build
+    from .access_kit import Certs, Clock
+    monkeypatch.setattr(app_main, "DRIVE_EVERY_S", 0.1)
+    w = Worker(tmp_path, symbols={**SYMS, "QQQ": {"first": "2010-03-01", "last": "2023-12-29", "sessions": 3000}})
+    try:
+        results = tmp_path / "options-results"
+        build(results)
+        cfg = dataclasses.replace(settings, options_dir=results, access=access, composer_dir=tmp_path / "composer", worker_url=w.url)
+        with TestClient(app_main.create_app(cfg, Verifier(access, fetch=Certs(key), clock=Clock()))):
+            wait(lambda: {n for n, _, _ in w.runner.calls} == set(KEYS), timeout=20)     # no request was made: the loop sent them
+    finally:
+        w.stop()
 
 
 def test_meta_carries_the_matched_numbers_for_the_built_ins_the_manifest_lists(settings, tmp_path, access, key, H):

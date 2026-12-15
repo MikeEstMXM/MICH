@@ -157,6 +157,7 @@ class Composer:
         self.worker, self._periods, self._spot = worker, periods, spot
         self._builtins = builtins or (lambda: [])
         self._matched = mt.Matched(worker.call)
+        self._matched_lock = threading.Lock()   # one pass at a time over the window-matched runs (a save's forced reconcile and a read's must not interleave)
         self._lock = threading.Lock()
         self._last_reconcile = 0.0
         self._sent: list[float] = []
@@ -367,7 +368,7 @@ class Composer:
                     db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
                     fresh = not self._ok(old) or self._hash(old) != h
                     if fresh:
-                        stale = self._open_jobs(db, sid)
+                        stale = self._open_jobs(db, sid) + self._matched.forget(db, sid)   # its window-matched numbers were the old spec's: gone with its other runs
                         db.execute("delete from runs where strategy_id=?", (sid,))
                 if fresh:
                     for per in periods:
@@ -480,9 +481,14 @@ class Composer:
         bounds = self.worker.bounds()
         if bounds is None:
             return   # the worker cannot say what data it has: leave the table as it is
-        want = self._matched_targets(db, periods)
-        self._cancel(self._matched.sync(db, want, self.worker.version()))
-        self._matched.advance(db, want, short_error)
+        with self._matched_lock:
+            want = self._matched_targets(db, periods)
+            version = self.worker.version()
+            stale = self._matched.sync(db, want, version)
+            try:
+                self._matched.advance(db, want, version, short_error)
+            finally:
+                self._cancel(stale)
 
     def _advance(self, db: sqlite3.Connection, r: sqlite3.Row, spec: dict, per: dict) -> None:
         job = None
@@ -526,9 +532,10 @@ class Composer:
     def meta_extra(self) -> dict:
         """{strategies: [...], summary: {period: {id: {cagr, max_dd}}}, results: [{strategy, period}], matched: {...}} for the saved strategies.
         `matched` = {index: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}: the SPY strategies (built-ins and saved) and SPY buy and hold over that
-        index's window of the period, for the picker on that index's pages; a run that is not done yet has no entry."""
+        index's window of the period, for the picker on that index's pages; a run that is not done yet has no entry. `matched_pending` = how many are still to go (the page
+        asks again while it is above 0)."""
         if not self.configured:
-            return {"strategies": [], "summary": {}, "results": [], "matched": {}}
+            return {"strategies": [], "summary": {}, "results": [], "matched": {}, "matched_pending": 0}
         self.reconcile()
         with closing(self._db()) as db:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
@@ -544,7 +551,7 @@ class Composer:
                     if v["status"] == "done":
                         summary.setdefault(p, {})[e["key"]] = {"cagr": v["cagr"], "max_dd": v["max_dd"]}
                         results.append({"strategy": e["key"], "period": p})
-            return {"strategies": out_s, "summary": summary, "results": results, "matched": self._matched.summary(db)}
+            return {"strategies": out_s, "summary": summary, "results": results, "matched": self._matched.summary(db), "matched_pending": self._matched.pending(db)}
 
     def result(self, sid: str, period_id: str) -> bytes:
         """A saved strategy's standard-period result, in the same bytes shape as a built-in's."""

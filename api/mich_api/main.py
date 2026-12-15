@@ -33,6 +33,7 @@ from .search import SearchIndex
 from .store import BarStore
 
 log = logging.getLogger("mich.api")
+DRIVE_EVERY_S = 5.0
 
 # The only state-changing routes: the private paper-trading commands (each one checks the Access JWT and the owner's email).
 PAPER_POSTS = frozenset({"/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit"})
@@ -57,7 +58,10 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         state["slots"] = state["service"].slots
         log.info("catalogue ready: %d securities, %s..%s, %.1fs", len(cat.securities), cat.first_session,
                  cat.last_session, time.monotonic() - t)
+        if drive_composer and comp.configured and comp.worker.base:   # the window-matched runs go on without anyone looking at the page
+            threading.Thread(target=drive, name="composer-reconcile", daemon=True).start()
         yield
+        driver_stop.set()
         state["service"].store.close()
 
     app = FastAPI(title="MICH Sim API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -85,6 +89,16 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         return [x["key"] for x in options.meta()["strategies"] if is_builtin(x["key"])]
 
     comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spot, builtin_keys)
+    drive_composer = composer is None   # only the app's own Composer (a test's is driven by the test)
+    driver_stop = threading.Event()
+
+    def drive() -> None:
+        """Keep the pre-runs moving every few seconds (`reconcile` is also what any read triggers, at most every 2 s; it is cheap when nothing is open)."""
+        while not driver_stop.wait(DRIVE_EVERY_S):
+            try:
+                comp.reconcile()
+            except Exception:  # noqa: BLE001  (a bug must not stop the loop)
+                log.exception("composer reconcile")
 
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
@@ -262,7 +276,8 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         if comp.configured:
             extra = comp.meta_extra()
             meta = {**meta, "strategies": meta["strategies"] + extra["strategies"], "results": meta["results"] + extra["results"],
-                    "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}, "matched": extra["matched"]}
+                    "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}, "matched": extra["matched"],
+                    "matched_pending": extra["matched_pending"]}
         meta = {**meta, "composer": {"enabled": comp.configured and bool(comp.worker.base), "worker_up": comp.worker.health() is not None,
                                      "date_min": sp_spec.DATA_FIRST, "date_max": sp_spec.DATA_LAST, "symbols": comp.symbols()}}
         return JSONResponse(meta, headers=private)

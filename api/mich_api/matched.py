@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 SCHEMA_SQL = """
@@ -27,9 +27,11 @@ create table if not exists matched_runs (
   subject text not null, symbol text not null, period text not null,
   ident text not null, d_from text not null, d_to text not null, version text not null,
   status text not null, job_id text, cagr real, max_dd real, end_value real, bench_cagr real, bench_max_dd real, error text,
-  updated_at text not null, primary key (subject, symbol, period));
+  attempts integer not null default 0, updated_at text not null, primary key (subject, symbol, period));
 """
 MAX_IN_FLIGHT = 3        # queued or running on the worker at once: a person's save or Run is never stuck behind a wall of these
+MAX_ATTEMPTS = 3         # a run that failed (a timeout, a worker hiccup) is tried again after RETRY_AFTER_S, this many times in all; then it stays failed
+RETRY_AFTER_S = 600
 OPEN = ("queued", "running")
 BENCH_KEY = "SPY_BUY_HOLD"   # the picker's benchmark row (mich_composer.shape.BENCHMARK["key"])
 
@@ -109,7 +111,7 @@ class Matched:
                 if r["job_id"] and r["status"] in OPEN:
                     stale.append(r["job_id"])
                 db.execute("update matched_runs set ident=?, d_from=?, d_to=?, version=?, status='pending', job_id=null, cagr=null, max_dd=null, end_value=null, "
-                           "bench_cagr=null, bench_max_dd=null, error=null, updated_at=? where subject=? and symbol=? and period=?",
+                           "bench_cagr=null, bench_max_dd=null, error=null, attempts=0, updated_at=? where subject=? and symbol=? and period=?",
                            (t.ident, t.d_from, t.d_to, version, _now(), *k))
         return stale
 
@@ -120,24 +122,25 @@ class Matched:
         return ids
 
     # -- moving them along --
-    def advance(self, db: sqlite3.Connection, want: list[Target], short_error: Callable[[str | None], str | None]) -> None:
+    def advance(self, db: sqlite3.Connection, want: list[Target], version: str, short_error: Callable[[str | None], str | None]) -> None:
         """Send what is still to send (at most MAX_IN_FLIGHT open at once) and pick up what finished. A worker that is down raises ApiError to the caller,
-        who leaves everything as it is."""
+        who leaves everything as it is. A row is only touched while its stamp is what `want` says it should be (a save may have changed it since), and
+        a finished row is never written over."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=RETRY_AFTER_S)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db.execute("update matched_runs set status='pending', job_id=null where status='failed' and attempts < ? and updated_at <= ?", (MAX_ATTEMPTS, cutoff))
         by_key = {t.key: t for t in want}
         rows = [r for r in db.execute("select * from matched_runs where status not in ('done','failed') order by period desc, symbol, subject")]
         open_now = sum(1 for r in rows if r["status"] in OPEN)
         for r in rows:
             t = by_key.get((r["subject"], r["symbol"], r["period"]))
-            if t is None:
-                continue
+            if t is None or (r["ident"], r["d_from"], r["d_to"], r["version"]) != (t.ident, t.d_from, t.d_to, version):
+                continue   # not (or no longer) what should exist: the next sync deals with it
             guard = (r["subject"], r["symbol"], r["period"], r["ident"], r["version"])
-            where = "where subject=? and symbol=? and period=? and ident=? and version=?"
+            where = "where subject=? and symbol=? and period=? and ident=? and version=? and status not in ('done','failed')"
             if r["status"] in OPEN and r["job_id"]:
                 code, out = self.call("GET", f"/jobs/{r['job_id']}")
-                if code == 404:   # the worker restarted and forgot it
+                if code != 200:   # 404: the worker restarted and forgot it; anything else: it cannot say. Ask for it again (an identical job still on the worker is joined, not repeated)
                     db.execute(f"update matched_runs set status='pending', job_id=null, updated_at=? {where}", (_now(), *guard))
-                    continue
-                if code != 200:
                     continue
                 job = out["job"]
             else:
@@ -149,18 +152,29 @@ class Matched:
                 if code == 429:
                     continue   # queue full: stay pending
                 if code not in (200, 202) or "job" not in out:
-                    db.execute(f"update matched_runs set status='failed', error=?, updated_at=? {where}",
-                               (short_error((out.get("error") or {}).get("message", "the worker refused the job")), _now(), *guard))
+                    self._failed(db, where, guard, short_error((out.get("error") or {}).get("message", "the worker refused the job")))
                     continue
                 job = out["job"]
                 if job["status"] in OPEN:
                     open_now += 1
             s = job.get("summary") or {}
             b = s.get("benchmark") or {}
-            db.execute(f"update matched_runs set status=?, job_id=?, cagr=?, max_dd=?, end_value=?, bench_cagr=?, bench_max_dd=?, error=?, updated_at=? {where}",
-                       (job["status"], job["id"], s.get("cagr"), s.get("max_dd"), s.get("end_value"), b.get("cagr"), b.get("max_dd"), short_error(job.get("error")), _now(), *guard))
+            if job["status"] == "failed":
+                self._failed(db, where, guard, short_error(job.get("error")) or "the run failed", job["id"])
+                continue
+            db.execute(f"update matched_runs set status=?, job_id=?, cagr=?, max_dd=?, end_value=?, bench_cagr=?, bench_max_dd=?, error=null, updated_at=? {where}",
+                       (job["status"], job["id"], s.get("cagr"), s.get("max_dd"), s.get("end_value"), b.get("cagr"), b.get("max_dd"), _now(), *guard))
+
+    @staticmethod
+    def _failed(db: sqlite3.Connection, where: str, guard: tuple, error: str | None, job_id: str | None = None) -> None:
+        db.execute(f"update matched_runs set status='failed', job_id=?, error=?, attempts=attempts+1, updated_at=? {where}", (job_id, error, _now(), *guard))
 
     # -- what the page reads --
+    @staticmethod
+    def pending(db: sqlite3.Connection) -> int:
+        """How many runs are still going or waiting (a failed one is not: it stays a dash)."""
+        return db.execute("select count(*) from matched_runs where status not in ('done','failed')").fetchone()[0]
+
     @staticmethod
     def summary(db: sqlite3.Connection) -> dict:
         """{symbol: {period: {subject | SPY_BUY_HOLD: {cagr, max_dd}}}} for the runs that are done. A run still going (or failed) has no entry: the picker shows a dash.

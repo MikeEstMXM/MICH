@@ -485,13 +485,20 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
   `scripts/run_options.py` does: pinned by `test_runner.py`, which compares the worker's 2020 run of two built-ins with the host script's published files, series and stats exactly). A built-in's cache key is `sha256("builtin:KEY")`;
   the job's summary also carries the benchmark's numbers. Saved strategies go through the normal spec path. New priority **`background`**: behind a person's Run and behind a save's own pre-runs (nothing running is interrupted).
   `mich_composer/builtins.py` holds the key -> class list (a test pins it to `run_options.STRATEGIES`; `run_options.py` itself is not edited, its file is part of the host pre-run's "is it current" check and editing it would make the host rerun all 55).
-- **API side** (`mich_api/matched.py`, called from `Composer.reconcile`, after the strategies' own runs): table `matched_runs(subject, symbol, period, ident, window, version, status, numbers...)` in `composer.db`. A row is stamped with what it is
-  for (the strategy's spec hash or `builtin`, the window, the worker's `<citronix>-<code version>` from `/healthz`); a stamp that no longer matches (spec overwritten, QQQ data changed, new worker code) queues it again and the old numbers go
-  at once. A delete or overwrite cancels waiting runs. At most 3 are on the worker at a time so a save's pre-runs and a Run are never behind a wall of them. A rename keeps them. A worker that is down leaves the table as it is.
-- **What the page reads.** `/api/options/meta` gains `matched: {QQQ: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}` (done runs only). `StrategyList` (`web/components/OptionsPicker.tsx`): when a row's index starts earlier
+- **API side** (`mich_api/matched.py`, called from `Composer.reconcile`, after the strategies' own runs, one pass at a time under a lock): table `matched_runs(subject, symbol, period, ident, window, version, status, numbers..., attempts)` in
+  `composer.db`. A row is stamped with what it is for (the strategy's spec hash or `builtin`, the window, the worker's `<citronix>-<code version>` from `/healthz`); a stamp that no longer matches (spec overwritten, QQQ data changed, new worker
+  code) queues it again and the old numbers go at once; a row is only written while its stamp is still what the current plan says, and never over a finished one (a save that lands mid-pass cannot get the old spec's numbers).
+  A save that changes a spec drops that strategy's rows in the same transaction (so the old numbers are gone even if the worker is down); a delete or overwrite cancels waiting runs; a rename keeps them. At most 3 are on the worker at a time so a
+  save's pre-runs and a Run are never behind a wall of them. A failed run (a timeout, a worker hiccup) is queued again after 10 minutes, 3 tries in all, then stays failed; a job the worker cannot report on is asked for again. A worker that is down leaves the table as it is.
+  **Driven without a viewer:** the app's own Composer is reconciled by a small background loop every 5 s (`main.drive`; `reconcile` is cheap when nothing is open, and also runs on any read, at most every 2 s), so a deploy fills the picker
+  without anyone opening the page. The page also asks for the meta again every 5 s while `matched_pending` > 0.
+- **What the page reads.** `/api/options/meta` gains `matched: {QQQ: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}` (done runs only) and `matched_pending` (how many are still to go). `StrategyList` (`web/components/OptionsPicker.tsx`): when a row's index starts earlier
   than the page's and the chip starts before the page's data, it reads `matched[page index][chip][key]`; no entry = a dash, i.e. **a dash only while the run is pending (or failed)**. Everything else reads `summary` as before.
 - **Not done:** the overlay (Composer result) still lists a built-in only from its stored standard-period result, so a built-in cannot be overlaid on a QQQ run of 2012–23 (its window result sits in the worker cache and could serve it; it is
-  not wired). Rows are not marked as "re-run over 2012–23": the chip label says so and no mark was designed. A failed window run stays a dash with no reason shown.
+  not wired). Rows are not marked as "re-run over 2012–23": the chip label says so and no mark was designed. A run that failed three times stays a dash with no reason shown.
+  SPY buy and hold's window numbers come from the built-ins' runs, so with no built-in listed (or all of them failed) that row is a dash too. A QQQ strategy's page while the worker is down labels its chips 2010–23 (the API reports QQQ unavailable; as before this change).
+  An independent review (fresh subagent) found: the page did not drive the runs (now the loop and the poll), an old spec's result could land on a new row and old numbers outlived an overwrite while the worker was down, failed runs were never retried, a stuck poll answer held an in-flight slot for ever,
+  `builtins.py` was not in the worker's code version; all fixed with tests.
 
 ## Dead ends
 

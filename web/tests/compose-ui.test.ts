@@ -15,6 +15,11 @@ import { PeriodBlock } from "../components/compose/PeriodBlock";
 import { StartFrom } from "../components/compose/StartFrom";
 import { Stepper } from "../components/compose/Stepper";
 import { MOVES } from "../lib/compose-draft";
+import { overlayGroups } from "../lib/overlay";
+import type { OptionsResult } from "../lib/options";
+import { IndexBlock } from "../components/compose/IndexBlock";
+import { ComposeResult } from "../components/compose/ComposeResult";
+import { chipFor } from "../lib/symbols";
 
 const noop = () => {};
 const buy = (type: "put" | "call", pct: number, over: Partial<Leg> = {}): Leg => ({ side: "buy", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...over });
@@ -26,36 +31,36 @@ describe("Start from", () => {
   const t = (id: string, label: string): Template => ({ id, label, description: "", builtin: null, verified: true, spec: spec([]) });
   const preview = { code_line: "+P95 \u2212C110 \u00b7 30d", curve: MOVES.map((m) => ({ move: m, pnl: Math.max(-0.05, Math.min(0.1, m)) })) } as never;
   it("lists the templates with their code line and shape, the previewed one marked", () => {
-    const m = html(h(StartFrom, { templates: [t("collar", "Collar 95/110"), t("blank", "Blank")], previews: { collar: preview }, hover: "collar", onHover: noop, onPick: noop, canKeep: false, onKeep: noop }));
+    const m = html(h(StartFrom, { templates: [t("collar", "Collar 95/110"), t("blank", "Blank")], previews: { collar: preview }, sym: "SPY", hover: "collar", onHover: noop, onPick: noop, canKeep: false, onKeep: noop }));
     expect(m).toContain("Start from");
     expect(m).toContain("Collar 95/110");
     expect(m).toContain("+P95 \u2212C110");
     expect(m).toContain('<span class="sep-dot">'); // the separator is the design system's dot
-    expect(m).toContain("SPY only"); // Blank's code line
+    expect(m).toContain(">SPY<"); // Blank's code line, before its preview arrives: the index
     expect(m.match(/<svg class="thumb"/g)).toHaveLength(2);
     expect(m).toContain('data-preview="true"');
     expect(m).not.toContain("Keep editing");
   });
   it("offers Keep editing only when there is a draft to go back to", () => {
-    expect(html(h(StartFrom, { templates: [], previews: {}, hover: null, onHover: noop, onPick: noop, canKeep: true, onKeep: noop }))).toContain("Keep editing");
+    expect(html(h(StartFrom, { templates: [], previews: {}, sym: "SPY", hover: null, onHover: noop, onPick: noop, canKeep: true, onKeep: noop }))).toContain("Keep editing");
   });
 });
 
 describe("the head", () => {
   it("shows the name, 'draft' and the code line, the sentence and the minimum", () => {
-    const m = html(h(ComposeHead, { title: "Collar 95/110", code: "+P95 \u2212C110 \u00b7 30d", draft: true, sentence: "Hold SPY. Every 30 days, buy a put 5% below.", amount: 74200, spot: 705.29, start: false }));
+    const m = html(h(ComposeHead, { title: "Collar 95/110", code: "+P95 \u2212C110 \u00b7 30d", draft: true, sentence: "Hold SPY. Every 30 days, buy a put 5% below.", amount: 74200, spot: 705.29, sym: "SPY", start: false }));
     expect(txt(m)).toContain("Collar 95/110 draft \u00b7 +P95 \u2212C110 \u00b7 30d");
     expect(m).toContain("Hold SPY. Every 30 days, buy a put 5% below.");
     expect(txt(m)).toContain("Min $74,200 \u00b7 at SPY $705.29");
   });
   it("a saved strategy has just its code line, and Start has no code line and keeps the sentence off the phone", () => {
-    expect(html(h(ComposeHead, { title: "Wide", code: "+P90", draft: false, sentence: "s", amount: 1, spot: 1, start: false }))).not.toContain("draft");
-    const m = html(h(ComposeHead, { title: "New strategy", code: "x", draft: false, sentence: "s", amount: 1, spot: 1, start: true }));
+    expect(html(h(ComposeHead, { title: "Wide", code: "+P90", draft: false, sentence: "s", amount: 1, spot: 1, sym: "SPY", start: false }))).not.toContain("draft");
+    const m = html(h(ComposeHead, { title: "New strategy", code: "x", draft: false, sentence: "s", amount: 1, spot: 1, sym: "SPY", start: true }));
     expect(m).not.toContain('class="code"');
     expect(m).toContain("cmp-sentence desk-only");
   });
   it("reads a missing minimum as a dash", () => {
-    expect(txt(html(h(ComposeHead, { title: "t", code: "c", draft: true, sentence: "s", amount: null, spot: 700, start: false })))).toContain("Min \u2014 \u00b7 at SPY $700.00");
+    expect(txt(html(h(ComposeHead, { title: "t", code: "c", draft: true, sentence: "s", amount: null, spot: 700, sym: "SPY", start: false })))).toContain("Min \u2014 \u00b7 at SPY $700.00");
   });
 });
 
@@ -133,25 +138,30 @@ describe("the stepper", () => {
 
 describe("period", () => {
   const periods = [{ id: "2010-2023", label: "", from: "2010-01-04", to: "2023-12-29", sessions: 1 }, { id: "2020", label: "", from: "2020-01-02", to: "2020-12-31", sessions: 1 }];
+  const chips = periods.map((p) => chipFor(p, { min: "2010-01-04", max: "2023-12-29" }));
   it("shows the chips, and Other dates until custom dates replace the choice", () => {
-    const a = html(h(PeriodBlock, { periods, period: "2010-2023", custom: null, min: "2010-01-04", max: "2023-12-29", valid: true, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
+    const a = html(h(PeriodBlock, { chips, period: "2010-2023", custom: null, min: "2010-01-04", max: "2023-12-29", valid: true, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
     expect(a).toContain("2010\u201323"); expect(a).toContain("Other dates"); expect(a).toContain('aria-checked="true"');
-    const b = html(h(PeriodBlock, { periods, period: "2010-2023", custom: { from: "2015-01-02", to: "2019-12-31" }, min: "2010-01-04", max: "2023-12-29", valid: true, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
+    const b = html(h(PeriodBlock, { chips, period: "2010-2023", custom: { from: "2015-01-02", to: "2019-12-31" }, min: "2010-01-04", max: "2023-12-29", valid: true, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
     expect(b).not.toContain("Other dates"); expect(b).toContain('type="date"'); expect(b).not.toContain('aria-checked="true"'); expect(b).toContain('min="2010-01-04"'); expect(b).toContain('max="2023-12-29"');
     expect(b).not.toContain("invalid");
   });
   it("marks both dates when they are not a range", () => {
-    const m = html(h(PeriodBlock, { periods, period: "2020", custom: { from: "2019-12-31", to: "2015-01-02" }, min: "2010-01-04", max: "2023-12-29", valid: false, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
+    const m = html(h(PeriodBlock, { chips, period: "2020", custom: { from: "2019-12-31", to: "2015-01-02" }, min: "2010-01-04", max: "2023-12-29", valid: false, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
     expect(m.match(/class="input invalid"/g)).toHaveLength(2);
   });
 });
 
 describe("Run and Save", () => {
-  const base = { runLabel: "Run 2010\u201323", run: { status: "idle" } as RunView, why: null as string[] | null, canRun: true, dirty: true, savePanel: false, name: "Collar 92/110", setName: noop, saving: false, saveError: "", onRun: noop, onOpenSave: noop, onSave: noop, onCancelSave: noop };
+  const base = { runLabel: "Run 2010\u201323", run: { status: "idle" } as RunView, why: null as string[] | null, canRun: true, dirty: true, forked: false, savePanel: false, name: "Collar 92/110", setName: noop, saving: false, saveError: "", onRun: noop, onOpenSave: noop, onSave: noop, onCancelSave: noop };
   const view = (over: Partial<typeof base>) => html(h(ComposeActions, { ...base, ...over }));
   it("ready: Run with the period, Save", () => {
     const m = view({});
     expect(txt(m)).toContain("Run 2010\u201323 Save"); expect(m).not.toContain("disabled"); expect(m).not.toContain("start-why");
+  });
+  it("a saved strategy switched to another index offers Save as new", () => {
+    expect(txt(view({ forked: true }))).toContain("Save as new");
+    expect(txt(view({ forked: false }))).not.toContain("Save as new");
   });
   it("a fact that blocks Run holds the button and says which leg", () => {
     const m = view({ canRun: false, why: ["Needs 100 shares per short call", "leg 2"] });
@@ -190,7 +200,7 @@ describe("Run and Save", () => {
 });
 
 describe("the shape", () => {
-  const render = (curve: number[] | null) => html(h(PayoffChart, { curve, dte: 30, spot: 705.29, kinks: [], openLeg: null, label: "shape" }));
+  const render = (curve: number[] | null) => html(h(PayoffChart, { curve, dte: 30, spot: 705.29, sym: "SPY", kinks: [], openLeg: null, label: "shape" }));
   it("reads At expiry \u00b7 days and the strategy's worst and best", () => {
     const m = render(MOVES.map((v) => Math.max(-0.054, Math.min(0.096, v))));
     expect(txt(m)).toContain("At expiry \u00b7 30 days"); expect(txt(m)).toContain("Strategy \u22125.4% to +9.6% SPY");
@@ -265,5 +275,73 @@ describe("a saved strategy on /options", () => {
   it("a built-in keeps its parameter list", () => {
     const m = html(h(OptionsResults, { result, strategy: { ...strategy, mine: false }, log: false, setLog: noop }));
     expect(m).toContain("SPY held"); expect(m).not.toContain(">Edit<");
+  });
+});
+
+describe("the index on the page", () => {
+  it("the picker is the Index segment: a radio per index, the chosen one checked; one index alone is no choice", () => {
+    const m = html(h(IndexBlock, { syms: ["SPY", "QQQ"], value: "QQQ", onPick: noop }));
+    expect(m).toContain('aria-label="Index"'); expect(m).toContain("cmp-index");
+    expect(m.match(/role="radio"/g)).toHaveLength(2); expect(m).toMatch(/aria-checked="true"[^>]*>QQQ</);
+    expect(html(h(IndexBlock, { syms: ["SPY"], value: "SPY", onPick: noop }))).toBe("");
+  });
+  it("Holding, its editor, the condition and the minimum name the strategy's index", () => {
+    const q = spec([], { underlying: "QQQ", core: { pct: 80 }, when: { vs_sma: { side: "above", days: 50 } } });
+    const holding = html(h(HoldingBlock, { spec: q, open: "core", setOpen: noop, edit: noop }));
+    expect(txt(holding)).toContain("QQQ"); expect(holding).not.toContain("SPY"); expect(holding).toContain("QQQ share of capital"); expect(txt(holding)).toContain("80% QQQ");
+    const cond = html(h(ConditionsBlock, { spec: q, facts: [], open: null, setOpen: noop, edit: noop }));
+    expect(txt(cond)).toContain("QQQ above its 50-day average"); expect(cond).not.toContain("SPY");
+    const open = html(h(ConditionsBlock, { spec: q, facts: [], open: "cond:sma", setOpen: noop, edit: noop }));
+    expect(txt(open)).toContain("QQQ trend"); expect(open).not.toContain("SPY");
+    expect(txt(html(h(ComposeHead, { title: "t", code: "QQQ \u00b7 +P95", draft: true, sentence: "Hold QQQ.", amount: 64200, spot: 641.2, sym: "QQQ", start: false })))).toContain("Min $64,200 \u00b7 at QQQ $641.20");
+  });
+  it("the shape names the index in its readout, its legend and its axis", () => {
+    const m = html(h(PayoffChart, { curve: MOVES.map((x) => x / 2), dte: 30, spot: 641.2, sym: "QQQ", kinks: [], openLeg: null, label: "Profit or loss at expiry against QQQ's move" }));
+    expect(m).not.toContain("SPY"); expect(m).toContain("QQQ");
+  });
+  it("Start's Blank row says the index until its preview is in, then the API's code line", () => {
+    const t: Template = { id: "blank", label: "Blank", description: "", builtin: null, verified: false, spec: spec([]) };
+    expect(txt(html(h(StartFrom, { templates: [t], previews: {}, sym: "QQQ", hover: null, onHover: noop, onPick: noop, canKeep: false, onKeep: noop })))).toContain("Blank QQQ");
+    expect(txt(html(h(StartFrom, { templates: [t], previews: { blank: { code_line: "QQQ", curve: [] } as never }, sym: "QQQ", hover: null, onHover: noop, onPick: noop, canKeep: false, onKeep: noop })))).toContain("Blank QQQ");
+  });
+  it("the period chips of an index whose data starts later keep their ids and say where they really start", () => {
+    const periods = [{ id: "2010-2023", label: "", from: "2010-01-04", to: "2023-12-29", sessions: 1 }, { id: "2010-2015", label: "", from: "2010-01-04", to: "2015-12-31", sessions: 1 }, { id: "2016-2023", label: "", from: "2016-01-04", to: "2023-12-29", sessions: 1 }, { id: "2020", label: "", from: "2020-01-02", to: "2020-12-31", sessions: 1 }];
+    const chips = periods.map((p) => chipFor(p, { min: "2012-01-03", max: "2023-12-29" }));
+    const m = html(h(PeriodBlock, { chips, period: "2010-2023", custom: null, min: "2012-01-03", max: "2023-12-29", valid: true, onPeriod: noop, onOpenCustom: noop, onDates: noop }));
+    expect(txt(m)).toContain("2012\u201323 2012\u201315 2016\u201323 2020"); expect(m).not.toContain("2010");
+  });
+});
+
+describe("the overlay choices on the page", () => {
+  const meta = {
+    strategies: [{ key: "SPY_30D_95_110_COLLAR", label: "Collar 95/110", description: "", params: [] }, { key: "MINE_S", label: "My SPY", mine: true, underlying: "SPY", code_line: "SPY", description: "", params: [], created: "1" },
+      { key: "MINE_Q", label: "My QQQ", mine: true, underlying: "QQQ", code_line: "QQQ", description: "", params: [], created: "2" }],
+    periods: [], summary: {}, results: [], benchmark: { key: "SPY_BUY_HOLD", label: "SPY buy and hold" },
+  } as unknown as OptionsMeta;
+  const bounds = { SPY: { min: "2010-01-04", max: "2023-12-29" }, QQQ: { min: "2012-01-03", max: "2023-12-29" } };
+  const r = (): OptionsResult => ({ strategy: { key: "x", label: "x" }, benchmark: { key: "QQQ_BUY_HOLD", label: "QQQ buy and hold" }, period: { id: "2010-2023", label: "" }, amount: 10000,
+    range: { from: "2012-01-03", to: "2023-12-29", sessions: 2 }, series: { dates: ["2012-01-03", "2023-12-29"], portfolio: [10000, 20000], benchmark: [10000, 30000], drawdown: [0, 0], benchmark_drawdown: [0, 0] },
+    stats: { portfolio: { end_value: 20000, total_return: 1, cagr: 0.1, years: 12, volatility: 0.15, sharpe: 0.8, max_drawdown: { depth: -0.3, peak_date: "2012-01-03", trough_date: "2012-06-01", recovery_date: null } } as Stats,
+      benchmark: { end_value: 30000, total_return: 2, cagr: 0.2, years: 12, volatility: 0.2, sharpe: 0.9, max_drawdown: { depth: -0.35, peak_date: "2012-01-03", trough_date: "2012-06-01", recovery_date: null } } as Stats } });
+  const select = (groups: ReturnType<typeof overlayGroups>) => html(h(ComposeResult, { result: r(), groups, stale: false, running: false, overlay: null, overlayLoading: false, overlayKey: "", onOverlay: noop, onRunAgain: noop, log: false, setLog: noop }));
+  it("on a QQQ run: no built-ins of its own, its Mine, then SPY's buy and hold, built-ins and Mine with the ticker", () => {
+    const g = overlayGroups(meta, "QQQ", "2012-01-03", "2023-12-29", bounds);
+    expect(g.map((x) => x.label)).toEqual(["Mine", "SPY"]);
+    expect(g[0].items.map((i) => i.text)).toEqual(["My QQQ"]);
+    expect(g[1].items.map((i) => [i.key, i.text, i.label])).toEqual([["BH:SPY", "SPY buy and hold", "SPY"], ["SPY_30D_95_110_COLLAR", "Collar 95/110 \u00b7 SPY", "Collar 95/110 \u00b7 SPY"], ["MINE_S", "My SPY \u00b7 SPY", "My SPY \u00b7 SPY"]]);
+    const m = select(g);
+    expect(m).toContain('<optgroup label="SPY">'); expect(m).toContain("SPY buy and hold"); expect(m).toContain("Collar 95/110 \u00b7 SPY");
+  });
+  it("on an SPY run: its built-ins and Mine, and QQQ's only when QQQ's data covers the run's dates", () => {
+    expect(overlayGroups(meta, "SPY", "2010-01-04", "2023-12-29", bounds).map((x) => x.label)).toEqual(["Strategies", "Mine"]);
+    const g = overlayGroups(meta, "SPY", "2016-01-04", "2023-12-29", bounds);
+    expect(g.map((x) => x.label)).toEqual(["Strategies", "Mine", "QQQ"]);
+    expect(g[2].items.map((i) => i.text)).toEqual(["QQQ buy and hold", "My QQQ \u00b7 QQQ"]);
+    expect(overlayGroups(meta, "QQQ", "2012-01-03", "2023-12-29", { ...bounds, SPY: null }).map((x) => x.label)).toEqual(["Mine"]); // an index with no data is not offered
+  });
+  it("a long overlay name is one option, and the result names QQQ as its benchmark", () => {
+    const m = select(overlayGroups(meta, "QQQ", "2012-01-03", "2023-12-29", bounds));
+    expect(txt(m)).toContain("QQQ"); expect(m).toContain("Overlay");
+    expect(select([])).not.toContain("Overlay");
   });
 });

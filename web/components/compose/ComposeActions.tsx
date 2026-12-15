@@ -7,8 +7,8 @@ export type RunView = { status: "idle" } | { status: "queued"; ahead: number | n
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 /** Run and Save, and what stands in their way. A fact that blocks the run holds the button and says why underneath; a failed run says why in the same place. */
-export function ComposeActions({ runLabel, run, why, canRun, dirty, savePanel, name, setName, saving, saveError, onRun, onOpenSave, onSave, onCancelSave }: {
-  runLabel: string; run: RunView; why: string[] | null; canRun: boolean; dirty: boolean; savePanel: boolean; name: string; setName: (n: string) => void;
+export function ComposeActions({ runLabel, run, why, canRun, dirty, forked, savePanel, name, setName, saving, saveError, onRun, onOpenSave, onSave, onCancelSave }: {
+  runLabel: string; run: RunView; why: string[] | null; canRun: boolean; dirty: boolean; /** a saved strategy on another index: Save makes a new one */ forked: boolean; savePanel: boolean; name: string; setName: (n: string) => void;
   saving: boolean; saveError: string; onRun: () => void; onOpenSave: () => void; onSave: () => void; onCancelSave: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -47,7 +47,7 @@ export function ComposeActions({ runLabel, run, why, canRun, dirty, savePanel, n
             : run.status === "running" ? <><span className="spinner" aria-hidden="true" />Running <span className="el">{clock(run.elapsed)}</span></>
             : runLabel}
         </button>
-        <button type="button" ref={opener} className="btn btn-secondary" disabled={!dirty} onClick={onOpenSave}>{dirty ? "Save" : "Saved"}</button>
+        <button type="button" ref={opener} className="btn btn-secondary" disabled={!dirty} onClick={onOpenSave}>{forked ? "Save as new" : dirty ? "Save" : "Saved"}</button>
       </div>
       {line && <p className="start-why">{joinMeta(line)}</p>}
     </>

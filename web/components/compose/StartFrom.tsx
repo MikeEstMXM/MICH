@@ -6,7 +6,7 @@ import { Icon } from "../Icon";
 
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 
-/** A template's shape at thumbnail size: the zero line, SPY's diagonal, the strategy's line, clipped at +-20%. */
+/** A template's shape at thumbnail size: the zero line, the index's diagonal, the strategy's line, clipped at +-20%. */
 function Thumb({ curve }: { curve: number[] | null }) {
   const W = 96, H = 40, d = 0.2;
   const x = (i: number) => (i / (MOVES.length - 1)) * W, y = (v: number) => H / 2 - (clamp(v, -d, d) / d) * (H / 2 - 3);
@@ -20,8 +20,8 @@ function Thumb({ curve }: { curve: number[] | null }) {
 }
 
 /** Start from: one row per template, each with its code line and its shape. Desktop: hovering or focusing a row previews it on the right. */
-export function StartFrom({ templates, previews, hover, onHover, onPick, canKeep, onKeep }: {
-  templates: Template[]; previews: Record<string, Preview | undefined>; hover: string | null; onHover: (id: string) => void; onPick: (t: Template) => void;
+export function StartFrom({ templates, previews, sym, hover, onHover, onPick, canKeep, onKeep }: {
+  sym: string; templates: Template[]; previews: Record<string, Preview | undefined>; hover: string | null; onHover: (id: string) => void; onPick: (t: Template) => void;
   canKeep: boolean; onKeep: () => void;
 }) {
   return (
@@ -33,7 +33,7 @@ export function StartFrom({ templates, previews, hover, onHover, onPick, canKeep
           return (
             <li key={t.id}>
               <button type="button" className="strat-row" data-preview={t.id === hover} onClick={() => onPick(t)} onPointerEnter={() => onHover(t.id)} onFocus={() => onHover(t.id)}>
-                <span className="who"><span className="nm">{t.label}</span><span className="code">{t.id === "blank" ? "SPY only" : p ? codeLine(p.code_line) : "\u00a0"}</span></span>
+                <span className="who"><span className="nm">{t.label}</span><span className="code">{p ? codeLine(p.code_line) : t.id === "blank" ? sym : "\u00a0"}</span></span>
                 <Thumb curve={p ? p.curve.map((c) => c.pnl) : null} />
               </button>
             </li>

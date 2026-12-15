@@ -1,6 +1,7 @@
 "use client";
 import { type ReactNode } from "react";
 import type { Exit, Fact, Leg, PreviewLeg, Spec } from "@/lib/compose";
+import { symOf } from "@/lib/symbols";
 import type { Cond, CondKind, ExitMode } from "@/lib/compose-draft";
 import {
   addCondition, addLeg, BUDGET, conditions, conditionText, DELTA, DTES, exitOf, exitRange, factsOfLeg, factsOfSpec, IV, isPct, isPer100, legSub, legTitle, MAX_LEGS, PER100,
@@ -36,19 +37,19 @@ function Row({ id, open, onToggle, className = "", children }: { id: string; ope
 
 // ---- Holding ---------------------------------------------------------------------------------------------------------------------------
 export function HoldingBlock({ spec, open, setOpen, edit }: { spec: Spec; open: Open; setOpen: (o: Open) => void; edit: (f: (s: Spec) => Spec) => void }) {
-  const c = spec.core.pct, isOpen = open === "core";
+  const c = spec.core.pct, isOpen = open === "core", sym = symOf(spec);
   return (
     <section className="cmp-sec" aria-label="Holding">
       <div className="sec-head"><h2>Holding</h2></div>
       <ul className="cmp-list"><li>
         <Row id="core" open={isOpen} onToggle={() => setOpen(isOpen ? null : "core")}>
-          <span className="who"><span className="nm">SPY</span>{c < 100 && <span className="sub">{c === 0 ? "all cash" : `${100 - c}% cash`} at the T-bill rate</span>}</span>
+          <span className="who"><span className="nm">{sym}</span>{c < 100 && <span className="sub">{c === 0 ? "all cash" : `${100 - c}% cash`} at the T-bill rate</span>}</span>
           <span className="ptrack fill" aria-hidden="true"><span className="bar" style={{ width: `${c}%` }} /></span><span className="val">{c}%</span>
         </Row>
         {isOpen && (
           <div className="cmp-edit" id="ed-core">
-            <CoreLine pct={c} onPct={(p) => edit((s) => setCore(s, p))} />
-            <Stepper value={c} unit="% SPY" min={0} max={100} step={1} label="SPY" onChange={(v) => edit((s) => setCoreExact(s, v))} />
+            <CoreLine pct={c} sym={sym} onPct={(p) => edit((s) => setCore(s, p))} />
+            <Stepper value={c} unit={`% ${sym}`} min={0} max={100} step={1} label={sym} onChange={(v) => edit((s) => setCoreExact(s, v))} />
             <EditFoot onDone={() => setOpen(null)} />
           </div>
         )}
@@ -82,7 +83,7 @@ function LegEditor({ spec, i, today, spot, setOpen, edit }: { spec: Spec; i: num
       <div className="field">
         <div className="label-row"><span className="label">Strike</span>
           <Seg label="Strike by" className="small" options={[["pct", "%"], ["delta", "\u0394"]]} value={pct ? "pct" : "delta"} onPick={(m) => edit((s) => setStrikeMode(s, i, m, today))} /></div>
-        <StrikeLine pct={here} label={label} sell={l.side === "sell"} ghosts={ghosts} spot={spot} draggable={pct} valueText={label} onPct={(p) => edit((s) => setStrikePct(s, i, p))} />
+        <StrikeLine pct={here} label={label} sell={l.side === "sell"} ghosts={ghosts} spot={spot} sym={symOf(spec)} draggable={pct} valueText={label} onPct={(p) => edit((s) => setStrikePct(s, i, p))} />
         {!pct && <Stepper value={strikeValue(l)} unit="delta" min={DELTA.min} max={DELTA.max} step={DELTA.step} label="Delta" onChange={(v) => edit((s) => setDelta(s, i, v))} />}
       </div>
       <div className="field">
@@ -146,7 +147,7 @@ function CondEditor({ c, spec, setOpen, edit }: { c: Cond; spec: Spec; setOpen: 
   const otherTaken = conditions(spec.when).some((x) => x.kind === other);
   return (
     <div className="cmp-edit" id={`ed-cond:${c.kind}`}>
-      <Seg label="Condition" className="sans" options={[["sma", "SPY trend"], ["iv", "Volatility"]]} value={c.kind} disabled={otherTaken ? [other] : []}
+      <Seg label="Condition" className="sans" options={[["sma", `${symOf(spec)} trend`], ["iv", "Volatility"]]} value={c.kind} disabled={otherTaken ? [other] : []}
         onPick={(k) => { edit((s) => setCondKind(s, c.kind, k)); setOpen(`cond:${k}`); }} />
       <Seg label="Direction" className="sans" options={[["above", "Above"], ["below", "Below"]]} value={c.side} onPick={(v) => edit((s) => setCondSide(s, c.kind, v))} />
       {c.kind === "sma"
@@ -169,7 +170,7 @@ export function ConditionsBlock({ spec, facts, open, setOpen, edit }: { spec: Sp
           return (
             <li key={c.kind}>
               <Row id={`cond:${c.kind}`} className="wide" open={isOpen} onToggle={() => setOpen(isOpen ? null : `cond:${c.kind}`)}>
-                <span className="who"><span className="nm">{conditionText(c)}</span></span><span />
+                <span className="who"><span className="nm">{conditionText(c, symOf(spec))}</span></span><span />
                 {noLegs && <span className="fact-line">{tidy(noLegs.text)}</span>}
               </Row>
               {isOpen && <CondEditor c={c} spec={spec} setOpen={setOpen} edit={edit} />}

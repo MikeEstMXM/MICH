@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Preview, Refused, Saved, Spec, Template } from "../lib/compose";
-import { chooseOpening, isDirty, NO_PREVIEW, previewReduce, type PreviewState } from "../lib/compose-state";
+import { chooseOpening, isDirty, isForked, NO_PREVIEW, previewReduce, type PreviewState } from "../lib/compose-state";
 import type { Draft } from "../lib/compose-draft";
 
 const mk = (dte: number): Spec => ({ version: 2, core: { pct: 100 }, dte, legs: [], when: {} } as Spec);
@@ -74,7 +74,7 @@ describe("which draft opens", () => {
 });
 
 describe("Save or Saved", () => {
-  const spec = mk(30), ref = { id: "MINE_AAAAAAAA", name: "a", hash: "H", base: spec };
+  const spec = mk(30), ref = { id: "MINE_AAAAAAAA", name: "a", hash: "H", sym: "SPY" as const, base: spec };
   it("is clean while the draft is the saved object, or the API's hash equals the saved one", () => {
     expect(isDirty(ref, spec, null)).toBe(false);
     expect(isDirty({ ...ref, base: null }, mk(30), "H")).toBe(false); // an edit undone
@@ -84,4 +84,26 @@ describe("Save or Saved", () => {
     expect(isDirty({ ...ref, base: null }, mk(45), null)).toBe(true);
   });
   it("a draft that was never saved is dirty", () => { expect(isDirty(null, spec, "H")).toBe(true); });
+  it("a saved strategy switched to another index is a new draft: dirty, forked, and clean again when switched back", () => {
+    const q = { ...spec, underlying: "QQQ" as const };
+    expect(isForked(ref, q)).toBe(true); expect(isDirty(ref, q, "H")).toBe(true); // even if the API's hash happened to equal the saved one
+    expect(isForked(ref, spec)).toBe(false); expect(isForked(ref, { ...spec, underlying: "SPY" })).toBe(false); expect(isForked(null, q)).toBe(false);
+    expect(isDirty({ ...ref, base: null }, { ...mk(30), underlying: "SPY" }, "H")).toBe(false);
+  });
+});
+
+describe("the index it opens on", () => {
+  const q = (u: "SPY" | "QQQ") => ({ ...saved("MINE_Q", 30), spec: { ...mk(30), underlying: u } }) as unknown as Saved;
+  it("a template opens on the index in the link (absent or unknown = SPY)", () => {
+    expect(chooseOpening({ id: null, t: "collar", index: "QQQ" }, [], [tmpl], null)).toMatchObject({ view: "compose", index: "QQQ", spec: { underlying: "QQQ" } });
+    expect(chooseOpening({ id: null, t: "collar" }, [], [tmpl], null).spec?.underlying).toBe("SPY");
+    expect(chooseOpening({ id: null, t: "collar", index: "IWM" }, [], [tmpl], null).spec?.underlying).toBe("SPY");
+  });
+  it("Start opens on the link's index; a saved strategy or a kept draft opens on its own", () => {
+    expect(chooseOpening({ id: null, t: null, index: "QQQ" }, [], [tmpl], null)).toMatchObject({ view: "start", index: "QQQ" });
+    const o = chooseOpening({ id: "MINE_Q", t: null, index: "SPY" }, [q("QQQ")], [tmpl], null);
+    expect(o.index).toBe("QQQ"); expect(o.saved).toMatchObject({ id: "MINE_Q", sym: "QQQ" });
+    expect(chooseOpening({ id: null, t: null }, [], [tmpl], { ...stored(null, 30), spec: { ...mk(30), underlying: "QQQ" } }).index).toBe("QQQ");
+    expect(chooseOpening({ id: null, t: null }, [q("QQQ")], [tmpl], { ...stored("MINE_Q", 30), spec: { ...mk(30), underlying: "SPY" } }).saved?.sym).toBe("QQQ"); // its draft is a fork
+  });
 });

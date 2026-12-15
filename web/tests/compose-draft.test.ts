@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Leg, Preview, Spec } from "../lib/compose";
 import {
-  addCondition, addLeg, autoName, conditions, domainFor, exitRange, localCurve, MOVES, migrateV1, parseDraft, removeCondition, removeLeg, runLabel, sameSpec, savedFacts, setCondKind,
-  setCondSide, setCondValue, setCore, setCoreExact, setDelta, setDte, setExitMode, setExitValue, setQtyMode, setQtyValue, setSide, setStrikeMode, setStrikePct, setType, validDates,
+  addCondition, addLeg, autoName, conditions, conditionText, domainFor, forIndex, exitRange, localCurve, MOVES, migrateV1, parseDraft, removeCondition, removeLeg, runLabel, sameSpec, savedFacts, setCondKind,
+  setCondSide, setCondValue, setCore, setCoreExact, setDelta, setDte, setExitMode, setExitValue, setQtyMode, setQtyValue, setSide, setStrikeMode, setStrikePct, setType, setUnderlying, validDates,
   whyBlocked, wordDiff,
 } from "../lib/compose-draft";
 
@@ -149,17 +149,60 @@ describe("the shape", () => {
 });
 
 describe("the sentence's changed words", () => {
-  it("marks the middle: what is left once the common start and end are taken off", () => {
-    expect(wordDiff("Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above.", "Hold SPY. Every 30 days, buy a put 8% below and sell a call 10% above."))
-      .toEqual(["Hold SPY. Every 30 days, buy a put ", "8%", " below and sell a call 10% above."]);
+  const marked = (p: { text: string; changed: boolean }[]) => p.filter((x) => x.changed).map((x) => x.text);
+  it("marks the words that are new, and nothing else", () => {
+    const d = wordDiff("Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above.", "Hold SPY. Every 30 days, buy a put 8% below and sell a call 10% above.");
+    expect(d).toEqual([{ text: "Hold SPY. Every 30 days, buy a put ", changed: false }, { text: "8%", changed: true }, { text: " below and sell a call 10% above.", changed: false }]);
+    expect(d.map((x) => x.text).join("")).toBe("Hold SPY. Every 30 days, buy a put 8% below and sell a call 10% above.");
+  });
+  it("marks each changed word when a change recurs (switching the index), not the span between the first and the last", () => {
+    const a = "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above, only when SPY is above its 50-day average.";
+    const b = a.replaceAll("SPY", "QQQ");
+    const d = wordDiff(a, b);
+    expect(marked(d)).toEqual(["QQQ.", "QQQ"]);
+    expect(d.map((x) => x.text).join("")).toBe(b);
+    expect(d[0]).toEqual({ text: "Hold ", changed: false });
   });
   it("marks nothing the first time, or when nothing changed, or when words were only removed", () => {
-    expect(wordDiff(null, "a b")).toEqual(["a b", "", ""]);
-    expect(wordDiff("a b", "a b")).toEqual(["a b", "", ""]);
-    expect(wordDiff("a b c", "a c")).toEqual(["a c", "", ""]);
+    expect(wordDiff(null, "a b")).toEqual([{ text: "a b", changed: false }]);
+    expect(wordDiff("a b", "a b")).toEqual([{ text: "a b", changed: false }]);
+    expect(wordDiff("a b c", "a c")).toEqual([{ text: "a c", changed: false }]);
   });
   it("marks a longer ending", () => {
-    expect(wordDiff("Hold SPY.", "Hold SPY. Every 30 days, buy a put 5% below.")).toEqual(["Hold SPY. ", "Every 30 days, buy a put 5% below.", ""]);
+    expect(wordDiff("Hold SPY.", "Hold SPY. Every 30 days, buy a put 5% below.")).toEqual([{ text: "Hold SPY. ", changed: false }, { text: "Every 30 days, buy a put 5% below.", changed: true }]);
+  });
+  it("marks a changed first word without leaving a stray space", () => {
+    expect(wordDiff("x y", "z y")).toEqual([{ text: "z", changed: true }, { text: " y", changed: false }]);
+  });
+});
+
+describe("the index", () => {
+  const qqq = (s: Spec): Spec => setUnderlying(s, "QQQ");
+  it("switching keeps the whole spec and names QQQ in the words", () => {
+    const s = spec([buy("put", 95), sell("call", 110)], { when: { vs_sma: { side: "above", days: 50 } } });
+    const q = qqq(s);
+    expect(q).toEqual({ ...s, underlying: "QQQ" });
+    expect(setUnderlying(q, "QQQ")).toBe(q);
+    expect(conditionText(conditions(q.when)[0], "QQQ")).toBe("QQQ above its 50-day average");
+    expect(autoName(qqq(spec([])))).toBe("QQQ only");
+    expect(autoName(qqq(spec([], { core: { pct: 60 } })))).toBe("QQQ 60%");
+    expect(autoName(qqq(spec([buy("put", 95), sell("call", 110)])))).toBe("Collar 95/110");
+    expect(savedFacts(qqq(spec([], { core: { pct: 60 } })))).toEqual([["Holding", "60% QQQ"], ["Only when", "Always"]]);
+    expect(savedFacts(qqq(s)).at(-1)).toEqual(["Only when", "QQQ above its 50-day average"]);
+  });
+  it("a template is SPY's spec put on the chosen index as a fresh object", () => {
+    const t = spec([buy("put", 95)]);
+    const d = forIndex(t, "QQQ");
+    expect(d.underlying).toBe("QQQ"); expect(d.legs).toEqual(t.legs); expect(d.legs).not.toBe(t.legs); expect(t.underlying).toBeUndefined();
+  });
+  it("a stored draft with an unknown index is junk; QQQ is read as it is", () => {
+    const raw = (u: unknown) => JSON.stringify({ spec: { ...spec([]), underlying: u }, period: "2020" });
+    expect(parseDraft(raw("QQQ"))?.spec.underlying).toBe("QQQ");
+    expect(parseDraft(raw("IWM"))).toBeNull();
+  });
+  it("labels Run by the chip's own label", () => {
+    expect(runLabel("2010-2023", null, "2012\u201323")).toBe("Run 2012\u201323");
+    expect(runLabel("2010-2023", { from: "2015-03-02", to: "2019-12-31" }, "2012\u201323")).toBe("Run 2015\u201319");
   });
 });
 

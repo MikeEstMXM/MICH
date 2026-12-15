@@ -1,16 +1,21 @@
 import type { OptionsMeta, OptionsStrategy, Selection } from "@/lib/options";
-import { builtinsOf, hasResult, mineOf, shortPeriod } from "@/lib/options";
+import { builtinsOf, hasResult, mineOf } from "@/lib/options";
+import { periodLabel, strategySym } from "@/lib/symbols";
 import { pct, pctU } from "@/lib/format";
 import { codeLine } from "@/lib/meta";
 
 const DASH = "\u2014";
 
-/** The period switch: one radio per period in the manifest; a period with no result for this strategy is disabled. */
+/** The period switch: one radio per period in the manifest; a period with no result for this strategy is disabled. The chips keep their ids (saved strategies' pre-runs and the
+ *  picker's columns line up by them) and are labelled for the strategy on the page: a QQQ strategy's `2010-2023` reads `2012\u201323`, the span it actually ran. */
 export function PeriodSwitch({ meta, sel, onPick }: { meta: OptionsMeta; sel: Selection; onPick: (p: string) => void }) {
+  const strategy = meta.strategies.find((x) => x.key === sel.s);
+  const b = strategy ? meta.composer?.symbols?.[strategySym(strategy)] : undefined;
+  const bounds = b && b.available && b.date_min ? { min: b.date_min, max: b.date_max ?? "" } : null;
   return (
     <div className="seg period-seg" role="radiogroup" aria-label="Period">
       {meta.periods.map((p) => (
-        <button key={p.id} role="radio" aria-checked={p.id === sel.p} disabled={!hasResult(meta, sel.s, p.id)} onClick={() => onPick(p.id)}>{shortPeriod(p.id)}</button>
+        <button key={p.id} role="radio" aria-checked={p.id === sel.p} disabled={!hasResult(meta, sel.s, p.id)} onClick={() => onPick(p.id)}>{periodLabel(p.id, bounds)}</button>
       ))}
     </div>
   );

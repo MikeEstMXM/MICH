@@ -277,6 +277,47 @@ def test_a_job_that_has_not_started_can_be_cancelled(parts):
     assert len(runner.calls) == 1 and jobs.cancel(first.id) == "finished"
 
 
+# ---- built-in strategies by key (the window-matched pre-runs of the picker) ----------------------------------------------------------
+def test_a_builtin_runs_by_key_is_cached_by_key_and_carries_the_benchmark_in_its_summary(parts, cache):
+    from mich_composer.builtins import builtin_hash
+    jobs, runner = parts
+    j = jobs.submit(None, "2012-01-03", "2012-12-31", ref="TREND_PUT_SPREAD", priority="background", builtin="TREND_PUT_SPREAD")
+    v = done(jobs, j)
+    assert v["spec"] == {"builtin": "TREND_PUT_SPREAD"} and j.hash == builtin_hash("TREND_PUT_SPREAD") and runner.calls == [("TREND_PUT_SPREAD", "2012-01-03", "2012-12-31")]
+    assert v["summary"] == {"cagr": 0.09, "max_dd": -0.2, "end_value": 10_900.0, "benchmark": {"cagr": 0.07, "max_dd": -0.2}}
+    again = jobs.submit(None, "2012-01-03", "2012-12-31", builtin="TREND_PUT_SPREAD")
+    assert again.cached and jobs.view(again)["summary"]["benchmark"] == {"cagr": 0.07, "max_dd": -0.2}      # the cache keeps it
+    assert jobs.submit(None, "2012-01-03", "2013-12-31", builtin="TREND_PUT_SPREAD").status == "queued"      # another window is another run
+    assert jobs.submit(None, "2012-01-03", "2012-12-31", builtin="BULL_PUT_SPREAD").status == "queued"       # and another strategy
+
+
+@pytest.mark.parametrize("kw", [{"builtin": "NOPE"}, {"builtin": 3}, {"builtin": "TREND_PUT_SPREAD", "spec_in": "x"}])
+def test_a_bad_builtin_is_refused_before_anything_is_queued(parts, kw):
+    jobs, runner = parts
+    kw = dict(kw)
+    with pytest.raises(ValueError):
+        jobs.submit(kw.pop("spec_in", None), "2012-01-03", "2012-12-31", **kw)
+    assert jobs.stats()["queued"] == 0 and runner.calls == []
+
+
+def test_the_lowest_priority_runs_last_and_a_person_s_run_before_all_of_them(cache):
+    runner = FakeRunner()
+    jobs = Jobs(cache, runner, timeout_s=5, max_queue=10)
+    jobs.start()
+    runner.gate = threading.Event()
+    jobs.submit(spec("held", 99), "2012-01-03", "2012-12-31")
+    assert wait_for(lambda: runner.calls)
+    w = jobs.submit(None, "2012-01-03", "2012-12-31", priority="background", builtin="TREND_PUT_SPREAD")
+    p = jobs.submit(spec("pre", 90), "2012-01-03", "2012-12-31", priority="prerun")
+    jobs.submit(spec("mine", 80), "2012-01-03", "2012-12-31", priority="background")     # (a spec at the lowest priority too) ...
+    jobs.submit(spec("mine", 80), "2012-01-03", "2012-12-31")                           # ... asked for again by a person: it moves up to the front
+    runner.gate.set()
+    for j in (w, p):
+        done(jobs, j)
+    jobs.close()
+    assert [c[0] for c in runner.calls][:3] == ["held", "mine", "pre"] and runner.calls[3][0] == "TREND_PUT_SPREAD"
+
+
 def test_http_delete_cancels_and_a_stalled_or_oversized_request_does_not_poison_the_connection(server):
     base, jobs, runner = server
     runner.gate = threading.Event()

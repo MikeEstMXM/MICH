@@ -13,6 +13,7 @@ import time
 import uuid
 from typing import Any, Callable
 
+from mich_composer.builtins import builtin_hash, is_builtin
 from mich_composer.spec import SpecError, check_dates, spec_hash, validate
 
 from .cache import Cache
@@ -24,17 +25,24 @@ class QueueFull(Exception):
     pass
 
 
-def summary_of(core: dict) -> dict:
+def summary_of(core: dict, with_benchmark: bool = False) -> dict:
+    """The headline numbers of a result. A built-in's also carry its benchmark's (SPY buy and hold): the picker's last row is read from them."""
     s = core["stats"]["portfolio"]
-    return {"cagr": s["cagr"], "max_dd": s["max_drawdown"]["depth"], "end_value": s["end_value"]}
+    out = {"cagr": s["cagr"], "max_dd": s["max_drawdown"]["depth"], "end_value": s["end_value"]}
+    if with_benchmark:
+        b = core["stats"]["benchmark"]
+        out["benchmark"] = {"cagr": b["cagr"], "max_dd": b["max_drawdown"]["depth"]}
+    return out
 
 
-PRIORITIES = {"user": 0, "prerun": 1}   # a person's own Run goes before the save-time pre-runs (nothing running is interrupted)
+# a person's own Run goes before the save-time pre-runs, and those before the window-matched ones (nothing running is interrupted)
+PRIORITIES = {"user": 0, "prerun": 1, "background": 2}
 
 
 class Job:
     def __init__(self, spec: dict, spec_hash_: str, d_from: str, d_to: str, ref: str | None, priority: str = "user") -> None:
         self.priority = priority
+        self.builtin: str | None = spec.get("builtin") if set(spec) == {"builtin"} else None   # a built-in's "spec" is just its key
         self.id = uuid.uuid4().hex[:16]
         self.spec, self.hash, self.d_from, self.d_to, self.ref = spec, spec_hash_, d_from, d_to, ref
         self.status = "queued"
@@ -79,12 +87,18 @@ class Jobs:
             self._lock.notify_all()
 
     # ---- API used by the server ----
-    def submit(self, spec_in: Any, d_from: Any, d_to: Any, ref: str | None = None, priority: str = "user") -> Job:
+    def submit(self, spec_in: Any, d_from: Any, d_to: Any, ref: str | None = None, priority: str = "user", builtin: Any = None) -> Job:
+        """Queue a composer spec, or (`builtin` = one of the ten built-in keys, spec_in None) that citronix strategy on SPY's data over the window."""
         if priority not in PRIORITIES:
-            raise ValueError("priority must be user or prerun")
-        spec = validate(spec_in)               # SpecError -> the server answers 422
-        d_from, d_to = check_dates(d_from, d_to, spec["underlying"], self._bounds() if self._bounds else None)
-        h = spec_hash(spec)
+            raise ValueError("priority must be user, prerun or background")
+        if builtin is not None:
+            if spec_in is not None or not is_builtin(builtin):
+                raise ValueError("give either a spec or the key of a built-in strategy")
+            spec, h, underlying = {"builtin": builtin}, builtin_hash(builtin), "SPY"
+        else:
+            spec = validate(spec_in)           # SpecError -> the server answers 422
+            h, underlying = spec_hash(spec), spec["underlying"]
+        d_from, d_to = check_dates(d_from, d_to, underlying, self._bounds() if self._bounds else None)
         with self._lock:
             for j in list(self._queue) + ([self._current] if self._current else []):
                 if j.key == (h, d_from, d_to):
@@ -96,10 +110,10 @@ class Jobs:
             if hit is not None:
                 job.status, job.cached = "done", True
                 job.started_at = job.finished_at = time.time()
-                job.summary, job.seconds = summary_of(hit["core"]), hit.get("run_seconds")
+                job.summary, job.seconds = summary_of(hit["core"], bool(job.builtin)), hit.get("run_seconds")
                 self._remember(job)
                 return job
-            if len(self._queue) >= self.max_queue or (priority == "prerun" and sum(1 for j in self._queue if j.priority == "prerun") >= self.max_prerun):
+            if len(self._queue) >= self.max_queue or (priority != "user" and sum(1 for j in self._queue if j.priority != "user") >= self.max_prerun):
                 raise QueueFull()
             self._queue.append(job)
             self._remember(job)
@@ -179,7 +193,7 @@ class Jobs:
             if out.get("ok"):
                 try:
                     self.cache.put(job.hash, job.d_from, job.d_to, out["core"], out.get("seconds", 0.0))
-                    summary = summary_of(out["core"])
+                    summary = summary_of(out["core"], bool(job.builtin))
                 except Exception as e:  # noqa: BLE001
                     log.exception("could not store the result of %s", job.id)
                     out, summary = {"ok": False, "error": f"could not store the result: {e}"[:300], "seconds": 0.0}, None

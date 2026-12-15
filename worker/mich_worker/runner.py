@@ -39,7 +39,22 @@ class Core:
         spy = self.stores["SPY"]   # the top-level keys are SPY's, as before there were symbols
         return {"first": spy.start_date.isoformat(), "last": spy.end_date.isoformat(), "sessions": spy.total_sessions, "symbols": syms, "problems": self.problems}
 
+    def run_builtin(self, key: str, d_from: str, d_to: str) -> dict:
+        """One of the ten built-in strategies (citronix's class, default parameters) and SPY buy and hold over the window, exactly as `scripts/run_options.py`
+        runs them over the standard periods: one engine for both, citronix's own benchmark class."""
+        from mich_composer.builtins import BENCHMARK_CLASS, CLASS_OF
+        from mich_composer.shape import convert_core
+        from options_backtester.runner import historical_engine as he
+        from options_backtester.strategies import citron_hmm_regime as hmm
+        classes = {**{n: getattr(he, n) for n in dir(he) if n.endswith("Strategy")}, **{n: getattr(hmm, n) for n in dir(hmm) if n.endswith("Strategy")}}
+        eng = self._engine("SPY")
+        run = eng.run_strategy(classes[CLASS_OF[key]](), d_from, d_to)
+        bench = eng.run_strategy(classes[BENCHMARK_CLASS](), d_from, d_to)
+        return convert_core(run, bench, f"{key} {d_from}..{d_to}")
+
     def run_core(self, spec: dict, d_from: str, d_to: str) -> dict:
+        if set(spec) == {"builtin"}:
+            return self.run_builtin(spec["builtin"], d_from, d_to)
         from mich_composer.shape import convert_core
         from mich_composer.spec import validate
         from mich_worker.compiler import compile_spec

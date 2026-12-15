@@ -23,7 +23,7 @@ class FakeRunner:
 
     def __call__(self, spec, d_from, d_to, timeout):
         with self.lock:
-            self.calls.append((spec["name"], d_from, d_to))
+            self.calls.append((spec.get("name") or spec["builtin"], d_from, d_to))   # a built-in's "spec" is {"builtin": key}
         if self.gate is not None:
             self.gate.wait(10)
         time.sleep(self.seconds)

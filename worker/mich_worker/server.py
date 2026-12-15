@@ -1,7 +1,8 @@
 """The worker's HTTP face (standard library only). Meant for a private network: the API container is its only caller.
 
     GET  /healthz                      -> status, citronix commit, runner state, queue stats
-    POST /jobs   {spec, from, to, ref?, priority?: user|prerun} -> 202 {job: {...}}   (200 when the answer was already cached)
+    POST /jobs   {spec | builtin, from, to, ref?, priority?: user|prerun|background} -> 202 {job: {...}}   (200 when the answer was already cached)
+                 `builtin` = the key of one of the ten built-in strategies, run over the window instead of a composer spec
     GET  /jobs/<id>[?result=1]          -> {job: {...}, result?: core}
     GET  /results/<spec_hash>?from=&to= -> {result: core, run_seconds}        (404 if that run is not cached)
 
@@ -117,17 +118,17 @@ def make_server(host: str, port: int, jobs: Jobs, health) -> ThreadingHTTPServer
                 return self._err(413 if n > MAX_BODY else 411, "invalid_body", "a JSON body of up to 32 KB is required")
             try:
                 body = json.loads(self.rfile.read(n))
-                if not isinstance(body, dict) or set(body) - {"spec", "from", "to", "ref", "priority"}:
+                if not isinstance(body, dict) or set(body) - {"spec", "builtin", "from", "to", "ref", "priority"}:
                     raise ValueError
             except ValueError:
-                return self._err(422, "invalid_body", "the body must be {spec, from, to, ref?}")
+                return self._err(422, "invalid_body", "the body must be {spec | builtin, from, to, ref?}")
             if not isinstance(body.get("priority", "user"), str):
-                return self._err(422, "invalid_body", "priority must be user or prerun")
+                return self._err(422, "invalid_body", "priority must be user, prerun or background")
             ref = body.get("ref")
             if ref is not None and not (isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", ref)):
                 return self._err(422, "invalid_body", "ref must be a short plain string")
             try:
-                job = jobs.submit(body.get("spec"), body.get("from"), body.get("to"), ref, body.get("priority", "user"))
+                job = jobs.submit(body.get("spec"), body.get("from"), body.get("to"), ref, body.get("priority", "user"), body.get("builtin"))
             except SpecError as e:
                 return self._err(422, "invalid_spec", str(e), errors=e.errors)
             except ValueError as e:   # a bad priority (SpecError is a ValueError too, caught above)

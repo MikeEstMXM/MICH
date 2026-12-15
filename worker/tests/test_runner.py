@@ -48,6 +48,20 @@ def test_a_job_runs_in_the_child_and_comes_back_in_the_result_shape(runner):
     assert 0 < out["seconds"] < 60
 
 
+RESULTS = Path(os.environ.get("MICH_OPTIONS_DIR_RESULTS", "~/data/mich/options-results")).expanduser()
+
+
+@pytest.mark.skipif(not (RESULTS / "manifest.json").is_file(), reason="the host's pre-run results (run_options.py) are not here")
+@pytest.mark.parametrize("key", ["SPY_30D_95_110_COLLAR", "BULL_PUT_SPREAD"])
+def test_a_builtin_over_a_standard_period_is_exactly_what_the_pre_run_script_published(runner, key):
+    """The window-matched numbers are the same strategy run the same way: over 2020 the worker's built-in run equals the script's file, series and stats."""
+    out = runner.run({"builtin": key}, "2020-01-01", "2020-12-31", 200)
+    assert out["ok"], out
+    published = json.loads((RESULTS / f"{key}__2020.json").read_text())
+    core = {k: published[k] for k in ("amount", "range", "series", "stats")}
+    assert out["core"] == core
+
+
 def test_a_bad_spec_is_an_error_not_a_crash(runner):
     out = runner.run({"version": 2, "core": {"pct": 500}}, "2020-01-01", "2020-12-31", 60)
     assert not out["ok"] and "pct" in out["error"] and runner.alive()

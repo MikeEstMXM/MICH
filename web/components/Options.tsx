@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OptionsMeta, OptionsResult, Selection } from "@/lib/options";
-import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, shortPeriod, hasResult } from "@/lib/options";
+import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, hasResult } from "@/lib/options";
 import type { Saved } from "@/lib/compose";
 import { getSaved } from "@/lib/compose";
 import { savedFacts } from "@/lib/compose-draft";
@@ -13,11 +13,12 @@ import { Icon } from "./Icon";
 import { OptionsBar } from "./OptionsBar";
 import { Loading, Panel, type Failure } from "./OptionsPanels";
 import { OptionsResults } from "./OptionsResults";
-import { PeriodSwitch, StrategyList } from "./OptionsPicker";
+import { PeriodSwitch, StrategyList, pageChipLabel } from "./OptionsPicker";
 import { SignOff } from "./SignOff";
 import { StartBlock } from "./StartBlock";
 
 const SAVED = "mich-options";
+const MATCHED_POLL_MS = 5000; // while the SPY rows of a QQQ page are still being run for its window
 const SLOW_MS = 250; // a result that takes longer than this gets the skeleton; until then the previous one stays
 
 function Skeleton() {
@@ -104,12 +105,21 @@ export function Options() {
   // ---- a saved strategy whose period is still being run: look again until it lands (the page shows the skeleton meanwhile) ----
   const strategy = meta && sel ? meta.strategies.find((x) => x.key === sel.s) : undefined;
   const thisRun = strategy?.runs?.[sel?.p ?? ""]; // this period's own run: a failed one is final even while the others are still going
+  // a poll that finds nothing new keeps the meta object it has: the effects that key on it (the result fetch, the paper state) must not restart every few seconds
+  const keepIfSame = useCallback((m: OptionsMeta) => setMeta((prev) => (prev && JSON.stringify(prev) === JSON.stringify(m) ? prev : m)), []);
   const waiting = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && thisRun !== "failed" && Object.values(strategy?.runs ?? {}).some((r) => r !== "failed" && r !== "done"));
   useEffect(() => {
     if (!waiting) return;
-    const t = setInterval(() => { getOptionsMeta().then(setMeta).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
+    const t = setInterval(() => { getOptionsMeta().then(keepIfSame).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, 3000);
     return () => clearInterval(t);
   }, [waiting]);
+  // ---- the picker's window-matched numbers (SPY rows on a QQQ page) are still being run: look again until they land ----
+  const matchedPending = (meta?.matched_pending ?? 0) > 0;
+  useEffect(() => {
+    if (!matchedPending) return;
+    const t = setInterval(() => { getOptionsMeta().then(keepIfSame).catch((e) => { if (e instanceof OptionsError && e.kind === "signin") setFail("signin"); }); }, MATCHED_POLL_MS);
+    return () => clearInterval(t);
+  }, [matchedPending]);
   const runFailed = !!(meta && sel && strategy?.mine && !hasResult(meta, sel.s, sel.p) && !waiting);
   // the spec of a saved strategy (for its Settings): fetched once per version of it
   const mineKey = strategy?.mine ? strategy.key : null, mineHash = strategy?.spec_hash;
@@ -218,7 +228,7 @@ export function Options() {
       {open && meta && sel && (
         <div className="sheet" ref={sheetRoot} role="dialog" aria-modal="true" aria-label="Choose a strategy" tabIndex={-1}>
           <div className="sheet-head"><h2>Strategy</h2><button className="icon-btn" aria-label="Close" onClick={closeSheet}><Icon name="xmark" /></button></div>
-          <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={shortPeriod(sel.p)} onPick={pickS} /></div>
+          <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={pageChipLabel(meta, sel, sel.p)} onPick={pickS} /></div>
         </div>
       )}
       {toast && <div className="toast show" role="status">{toast}</div>}

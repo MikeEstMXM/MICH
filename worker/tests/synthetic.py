@@ -1,4 +1,4 @@
-"""A small stand-in for citronix's HistoricalDataStore: weekly Black-Scholes SPY chains over a made-up spot path.
+"""A small stand-in for citronix's HistoricalDataStore: weekly Black-Scholes chains (SPY unless `symbol` says otherwise) over a made-up spot path.
 
 Only what the engine and the strategies call: get_sessions, get_spot, get_risk_free_rate, set_decision_time, load_chain_df and
 query_quotes (with the real store's behaviour for a contract that is not in the chain: bid = ask = 0 and a model mid). Chains are built
@@ -38,7 +38,8 @@ def weekdays(start: date, n: int) -> list[date]:
 
 class SyntheticStore:
     def __init__(self, sessions: list[date], spot: Callable[[int], float], vol: Callable[[date], float] = lambda d: 0.20,
-                 rates: dict | None = None) -> None:
+                 rates: dict | None = None, symbol: str = "SPY") -> None:
+        self.symbol = symbol
         self.sessions = sessions
         self._spots = [float(spot(i)) for i in range(len(sessions))]
         self._index = {d: i for i, d in enumerate(sessions)}
@@ -110,7 +111,7 @@ class SyntheticStore:
                 half = np.maximum(0.005, 0.01 * price)
                 bid = np.round(np.maximum(0.0, price - half), 2)
                 ask = np.round(price + half, 2)
-                occ = np.char.add(f"SPY{e:%y%m%d}{'C' if kind == 'call' else 'P'}", np.char.zfill((strikes * 1000).astype(int).astype(str), 8))
+                occ = np.char.add(f"{self.symbol}{e:%y%m%d}{'C' if kind == 'call' else 'P'}", np.char.zfill((strikes * 1000).astype(int).astype(str), 8))
                 frames.append(pd.DataFrame({"occ_symbol": occ, "expiration_date": e.isoformat(), "strike": strikes, "option_type": kind, "bid": bid,
                                             "ask": ask, "last": np.where(bid > 0, np.round(price, 2), 0.0), "implied_volatility": vol, "delta": delta}))
         df = pd.concat(frames, ignore_index=True)

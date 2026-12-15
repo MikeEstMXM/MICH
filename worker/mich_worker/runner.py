@@ -4,8 +4,9 @@ It is a separate, long-lived child process of the worker: it builds citronix's d
 time on request. The worker's parent talks to it over a pipe and kills it when a job exceeds its timeout (a Python thread cannot be
 interrupted, a process can), then starts a fresh one. The parent never imports citronix.
 
-`run_core` is the whole job: spec + dates -> the strategy run and the SPY benchmark run through citronix's own engine (the settings
-of `scripts/run_options.py`: 100,000 start, 4.5% cash rate), converted by MICH's own `mich_composer.shape` into the result shape.
+`run_core` is the whole job: spec + dates -> the strategy run and the benchmark run (buy and hold of the spec's own symbol) through citronix's
+own engine (the settings of `scripts/run_options.py`: 100,000 start, 4.5% cash rate), converted by MICH's own `mich_composer.shape` into the
+result shape. One data store per symbol (`symbols.build_stores`); the spec's `underlying` picks the store.
 """
 from __future__ import annotations
 
@@ -15,40 +16,42 @@ from typing import Any
 ENGINE = {"initial_capital": 100_000.0, "risk_free_rate": 0.045}   # what citronix's CLI and scripts/run_options.py pass
 
 
-def build_store():
-    from options_backtester.runner import historical_engine as he
-    store = he.HistoricalDataStore()
-    if not store._rates:
-        raise RuntimeError("DGS3MO.csv (the T-bill rates next to options_data/) was not found: mount the whole fixtures/ directory")
-    if store.end_date.year > 2023:
-        raise RuntimeError(f"the options data reaches {store.end_date}: 2024+ options data is synthetic and must not be used")
-    return store
+def build_stores() -> dict:
+    from mich_worker.symbols import build_stores as build
+    return build()
 
 
 class Core:
-    """Runs jobs against one data store. Keeps the benchmark run of each period (it does not depend on the spec)."""
+    """Runs jobs against the data stores, one per symbol. Keeps the benchmark run of each (symbol, period): it does not depend on the spec."""
 
-    def __init__(self, store) -> None:
-        self.store = store
-        self._bench: dict[tuple[str, str], dict] = {}
+    def __init__(self, stores) -> None:
+        self.stores = stores
+        self._bench: dict[tuple[str, str, str], dict] = {}
 
-    def _engine(self):
+    def _engine(self, symbol: str):
         from options_backtester.runner import historical_engine as he
-        return he.HistoricalBacktestEngine(data_store=self.store, **ENGINE)
+        return he.HistoricalBacktestEngine(data_store=self.stores[symbol], **ENGINE)
 
     def info(self) -> dict:
-        return {"first": self.store.start_date.isoformat(), "last": self.store.end_date.isoformat(), "sessions": self.store.total_sessions}
+        from mich_worker.symbols import describe
+        syms = describe(self.stores)
+        spy = self.stores["SPY"]   # the top-level keys are SPY's, as before there were symbols
+        return {"first": spy.start_date.isoformat(), "last": spy.end_date.isoformat(), "sessions": spy.total_sessions, "symbols": syms}
 
     def run_core(self, spec: dict, d_from: str, d_to: str) -> dict:
-        from options_backtester.runner import historical_engine as he
         from mich_composer.shape import convert_core
+        from mich_composer.spec import validate
         from mich_worker.compiler import compile_spec
+        from mich_worker.underlying import SymbolBuyHold
+        sym = validate(spec)["underlying"]
+        if sym not in self.stores:
+            raise RuntimeError(f"there is no {sym} options data on this worker")
         cls = compile_spec(spec)
-        eng = self._engine()
+        eng = self._engine(sym)
         run = eng.run_strategy(cls(), d_from, d_to)
-        key = (d_from, d_to)
+        key = (sym, d_from, d_to)
         if key not in self._bench:
-            self._bench[key] = self._engine().run_strategy(he.SPYBuyHoldStrategy(), d_from, d_to)
+            self._bench[key] = self._engine(sym).run_strategy(SymbolBuyHold(sym), d_from, d_to)
         bench = self._bench[key]
         return convert_core(run, bench, f"{cls.__name__} {d_from}..{d_to}")
 
@@ -60,7 +63,7 @@ def child_main(conn, env: dict[str, str]) -> None:   # pragma: no cover  (runs i
     os.environ.update(env)
     sys.dont_write_bytecode = True
     try:
-        core = Core(build_store())
+        core = Core(build_stores())
         conn.send({"ready": True, **core.info()})
     except BaseException as e:  # noqa: BLE001
         conn.send({"ready": False, "error": f"{type(e).__name__}: {e}"})
@@ -91,7 +94,12 @@ class RunnerHandle:
         self.proc = None
         self.conn = None
         self.info: dict[str, Any] = {}
+        self.symbols: dict[str, dict] = {}   # {symbol: {first, last, sessions}} as last reported; kept while the child restarts, so a run is not refused in between
         self.error: str | None = None
+
+    def bounds(self) -> dict[str, tuple[str, str]]:
+        """{symbol: (first, last)} the child reported (empty until its first start)."""
+        return {s: (v["first"], v["last"]) for s, v in self.symbols.items()}
 
     def alive(self) -> bool:
         proc = self.proc   # another thread may be replacing it
@@ -117,6 +125,7 @@ class RunnerHandle:
             return
         if msg.get("ready"):
             self.info = {k: v for k, v in msg.items() if k != "ready"}
+            self.symbols = self.info.get("symbols", self.symbols)
         else:
             self.error = msg.get("error", "the runner failed to start")
             self.stop()

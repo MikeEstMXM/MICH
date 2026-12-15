@@ -4,6 +4,8 @@ Runs **composed** options strategies (specs from `docs/composer-spec.md`) on cit
 Private: no published port, no internet, no secrets. The API is its only caller and never imports citronix.
 
 ## What it is
+* `mich_worker/underlying.py` + `symbols.py`: what makes the engine run any symbol, not only SPY (a mixin over citronix's strategy class, a symbol-aware buy-and-hold benchmark, one data store
+  and dividend table per symbol). citronix is not edited. Details: `docs/decisions.md` > Composer on QQQ.
 * `mich_worker/compiler.py`: spec -> a citronix `HistoricalStrategy` subclass (the engine's chain loading, fills through `ExecutionMatcher`,
   fees through `TransactionCostModel`, cash settlement through `OptionLifecycleManager`, NAV marks).
 * `mich_worker/runner.py`: a long-lived **child process** that builds citronix's data store once (~6 s) and runs jobs; the parent kills it on a
@@ -25,14 +27,20 @@ Private: no published port, no internet, no secrets. The API is its only caller 
   `/app/citronix/options_backtester/fixtures` (it holds `options_data/SPY` and `DGS3MO.csv`, the T-bill rates; without the csv every run
   would use a flat 4.5% and no longer match the pre-run). The runner refuses to start without the rates, or with data past 2023 (synthetic).
 
+* **More symbols (QQQ):** `MICH_OPTIONS_DIR` (default `/data/mich/options`) holds `<SYMBOL>/*.parquet` in citronix's per-session schema; mount it read-only. A symbol with no folder is not served (the API says so;
+  SPY alone is the deployment as it was). The T-bill rates are SPY's `DGS3MO.csv`, shared. Each symbol's first/last session comes from its data and is in `/healthz` > `runner.symbols`. QQQ's dividends are
+  `mich_worker/data/dividends/QQQ.csv` (source and checks: `docs/decisions.md` > Composer on QQQ; rebuild with `scripts/fetch_dividends.py QQQ --write`, needs internet, the worker itself never does).
+  The runner refuses to start if any symbol's data reaches past 2023 (citronix's synthetic sets).
+
 ## Run, test
 ```
 worker/build.sh                      # vendor citronix at the pin + docker build (mich-options-worker:local, context = repo root)
 worker/build.sh --vendor && cd worker && uv sync --python 3.12
 uv run pytest -q                     # synthetic-chain tests always; gate + runner + service tests when CITRONIX_FIXTURES (or the default host path) has the data
 uv run python scripts/gate_table.py  # the correctness table (about 4 minutes)
+uv run python scripts/gate_b_table.py # QQQ collar via the composer vs citronix's collar logic (needs ~/data/mich/options/QQQ)
 ```
-Config (env): `MICH_WORKER_PORT` 8080, `MICH_WORKER_HOST` 0.0.0.0, `MICH_WORKER_CACHE` /cache, `MICH_WORKER_JOB_TIMEOUT_S` 240, `MICH_WORKER_MAX_QUEUE` 30,
+Config (env): `MICH_OPTIONS_DIR` /data/mich/options, `MICH_WORKER_PORT` 8080, `MICH_WORKER_HOST` 0.0.0.0, `MICH_WORKER_CACHE` /cache, `MICH_WORKER_JOB_TIMEOUT_S` 240, `MICH_WORKER_MAX_QUEUE` 30,
 `MICH_CITRONIX_COMMIT` (override the commit used in cache keys).
 
 ## Run times (this host: 8 cores, one run at a time, a person waits for these)

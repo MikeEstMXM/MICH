@@ -25,7 +25,7 @@ def leg(side="sell", type_="call", strike=None, qty=None, exit_=None):
 
 
 def spec(*legs, core=100, when=None, dte=30, **ex):
-    return {"version": 1, "core": {"spy_pct": core}, "dte": dte, "legs": list(legs), "when": when or {}, "execution": {"slippage": 0.05, **ex}}
+    return {"version": 2, "core": {"pct": core}, "dte": dte, "legs": list(legs), "when": when or {}, "execution": {"slippage": 0.05, **ex}}
 
 
 def run(store, s, capital=100_000.0, start=None, end=None, strategy=None):
@@ -75,7 +75,7 @@ def test_template_equals_its_builtin_on_a_synthetic_chain(store, key, cls):
 def test_buy_and_hold_spec_equals_the_benchmark(store):
     eng = he.HistoricalBacktestEngine(data_store=store, initial_capital=100_000.0, risk_free_rate=0.045)
     a = eng.run_strategy(he.SPYBuyHoldStrategy(), None, None)
-    b = eng.run_strategy(compile_spec({"version": 1, "core": {"spy_pct": 100}})(), None, None)
+    b = eng.run_strategy(compile_spec({"version": 2, "core": {"pct": 100}})(), None, None)
     assert [p["nav"] for p in a["equity_curve"]] == [p["nav"] for p in b["equity_curve"]]
 
 
@@ -255,7 +255,7 @@ def test_take_profit_on_a_bought_put_sells_it_once_it_is_up():
 # ---- conditions -------------------------------------------------------------------------------------------------------------------
 def test_sma_condition_waits_for_history_and_for_the_trend():
     up = make(150, path=lambda i: 300.0 * (1 + 0.003 * i))
-    s = spec(leg("sell", "call", {"pct_of_spot": 110}), when={"spy_vs_sma": {"side": "above", "days": 50}})
+    s = spec(leg("sell", "call", {"pct_of_spot": 110}), when={"vs_sma": {"side": "above", "days": 50}})
     w = Watch(compile_spec(s))
     run(up, None, strategy=w())
     first = next(i for i, r in enumerate(w.log) if r[2])
@@ -264,7 +264,7 @@ def test_sma_condition_waits_for_history_and_for_the_trend():
     w2 = Watch(compile_spec(s))
     run(down, None, strategy=w2())
     assert all(not r[2] for r in w2.log)
-    below = spec(leg("sell", "call", {"pct_of_spot": 110}), when={"spy_vs_sma": {"side": "below", "days": 50}})
+    below = spec(leg("sell", "call", {"pct_of_spot": 110}), when={"vs_sma": {"side": "below", "days": 50}})
     w3 = Watch(compile_spec(below))
     run(down, None, strategy=w3())
     assert any(r[2] for r in w3.log)
@@ -281,7 +281,7 @@ def test_iv_condition_uses_the_chains_atm_iv():
 
 def test_conditions_do_not_close_positions_already_open():
     flip = make(150, path=lambda i: 300.0 * (1 + 0.003 * i) if i < 75 else 300.0 * (1 + 0.003 * 75) * (1 - 0.004 * (i - 75)))
-    w = Watch(compile_spec(spec(leg("sell", "call", {"pct_of_spot": 103}), when={"spy_vs_sma": {"side": "above", "days": 20}})))
+    w = Watch(compile_spec(spec(leg("sell", "call", {"pct_of_spot": 103}), when={"vs_sma": {"side": "above", "days": 20}})))
     run(flip, None, strategy=w())
     opened = next(r for r in w.log if r[2])
     exp = list(opened[2].values())[0][2]
@@ -410,7 +410,7 @@ def test_compiled_class_carries_the_spec_and_a_plain_description():
 
 def test_invalid_specs_do_not_compile():
     with pytest.raises(sp.SpecError):
-        compile_spec({"version": 1, "core": {"spy_pct": 100}, "legs": [leg("sell", "call", qty={"per_100_shares": 2})]})
+        compile_spec({"version": 2, "core": {"pct": 100}, "legs": [leg("sell", "call", qty={"per_100_shares": 2})]})
 
 
 # ---- found by the independent review ---------------------------------------------------------------------------------------------

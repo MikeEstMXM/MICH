@@ -25,12 +25,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from options_backtester.instruments.master import InstrumentMaster
 from options_backtester.ledger.execution import ExecutionMatcher
 from options_backtester.runner.historical_engine import BacktestPosition, HistoricalDataStore, HistoricalStrategy
 
 from mich_composer.describe import describe
 from mich_composer.spec import spec_hash, validate
+
+from .underlying import SymbolMixin
 
 WINDOW_LO, WINDOW_HI = 2 / 3, 11 / 6   # listed expiries considered: 2/3 .. 11/6 of the target (20..55 days for 30, as the built-ins)
 TICK_TOL = 1e-4
@@ -130,13 +131,15 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
     spec = validate(spec_in)
     digest = spec_hash(spec)
     LEGS: list[dict] = spec["legs"]
-    CORE = spec["core"]["spy_pct"] / 100.0
+    UNDER: str = spec["underlying"]   # the one symbol of this strategy (a per-leg symbol would be read per leg, see spec.leg_underlying)
+    CORE = spec["core"]["pct"] / 100.0
     DTE: int = spec["dte"]
     WHEN: dict = spec["when"]
     SLIP: float = float(spec["execution"]["slippage"])
     POLICY: str = spec["execution"]["no_quote"]
 
-    class ComposedStrategy(HistoricalStrategy):
+    class ComposedStrategy(SymbolMixin, HistoricalStrategy):
+        SYMBOL = UNDER
         SPEC = spec
         SPEC_HASH = digest
 
@@ -169,7 +172,7 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             elif self.cash < 0:
                 self.cash += self.cash * ((risk_free_rate + 0.02) / 252.0)
             if self.shares > 0:
-                div_amt = InstrumentMaster.get_dividend("SPY", session_date)
+                div_amt = self._dividend(session_date)
                 if div_amt > 0:
                     self.cash += self.shares * div_amt
             self._settle_expired(session_date, spot)
@@ -189,7 +192,7 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
             conv = {o: OptionPosition(option_id=o, symbol=o, strike=p.strike, expiration=p.expiration_date, option_type=p.option_type,
                                       quantity=p.quantity, average_open_price=getattr(p, "entry_price", 0.0)) for o, p in expired.items()}
             _, cash_delta, _ = OptionLifecycleManager(settlement_mode=SettlementMode.CASH_PAYOFF).process_expirations(
-                conv, session_date, {"SPY": spot})
+                conv, session_date, {self.SYMBOL: spot})
             self.cash += cash_delta
             for o in expired:
                 self._forget(o)
@@ -281,7 +284,7 @@ def compile_spec(spec_in: dict) -> type[HistoricalStrategy]:
                     trim(sold, base + held)
 
         def _sma_ok(self, spots: list[float], spot: float) -> bool:
-            s = WHEN.get("spy_vs_sma")
+            s = WHEN.get("vs_sma")
             if not s:
                 return True
             if len(spots) < s["days"]:

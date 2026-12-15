@@ -1,0 +1,106 @@
+"""Per-symbol stores, bounds and the runner child serving two symbols. Plumbing data for QQQ is citronix's synthetic set moved into 2023
+(conftest.make_mini_qqq): it proves the wiring and is never served."""
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from mich_composer.spec import SpecError
+from mich_composer.templates import by_builtin
+from mich_worker.cache import Cache
+from mich_worker.jobs import Jobs
+from mich_worker.runner import RunnerHandle
+from mich_worker.symbols import build_stores, describe
+
+from .conftest import fixtures_dir, make_mini_qqq, needs_data, needs_qqq_synthetic, qqq_synthetic_dir
+
+pytestmark = [needs_data, needs_qqq_synthetic]
+QQQ_COLLAR = {**by_builtin("SPY_30D_95_110_COLLAR"), "underlying": "QQQ", "name": "q"}
+
+
+@pytest.fixture
+def registry():
+    from options_backtester.instruments.master import InstrumentMaster
+    saved = dict(InstrumentMaster._registry)
+    yield InstrumentMaster
+    InstrumentMaster._registry.clear()
+    InstrumentMaster._registry.update(saved)
+
+
+@pytest.fixture(scope="module")
+def options_root(tmp_path_factory):
+    root = tmp_path_factory.mktemp("options")
+    make_mini_qqq(root / "QQQ", 90)
+    return root
+
+
+def spy_env():
+    return {"CITRONIX_HISTORICAL_DATA_DIR": str(fixtures_dir() / "options_data" / "SPY")}
+
+
+def test_without_a_qqq_folder_only_spy_is_served(tmp_path, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    stores = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and describe(stores)["SPY"]["first"] == "2010-01-04" and describe(stores)["SPY"]["last"] == "2023-12-29"
+
+
+def test_a_qqq_folder_adds_qqq_with_the_shared_rates_the_real_dividends_and_its_own_bounds(options_root, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    stores = build_stores({"MICH_OPTIONS_DIR": str(options_root)})
+    assert list(stores) == ["SPY", "QQQ"]
+    d = describe(stores)
+    assert d["QQQ"]["sessions"] == 90 and d["QQQ"]["first"] == "2023-01-03" and d["QQQ"]["last"] <= "2023-12-29"
+    assert stores["QQQ"]._rates and stores["QQQ"]._rates == stores["SPY"]._rates          # the T-bill series of SPY's fixtures, not a flat 4.5%
+    assert registry.get_dividend("QQQ", date(2023, 12, 18)) == 0.80826 and registry.get_dividend("SPY", date(2023, 12, 15)) == 1.906
+
+
+def test_synthetic_2024_data_is_refused_as_qqq_data(tmp_path, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    (tmp_path / "QQQ").symlink_to(qqq_synthetic_dir())
+    with pytest.raises(RuntimeError, match="synthetic and must not be used"):
+        build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+
+
+@pytest.fixture(scope="module")
+def runner(options_root):
+    r = RunnerHandle({**spy_env(), "MICH_OPTIONS_DIR": str(options_root)})
+    r.start()
+    assert r.error is None, r.error
+    yield r
+    r.stop()
+
+
+def test_the_child_reports_each_symbols_bounds_and_keeps_spys_top_level_keys(runner):
+    assert runner.info["first"] == "2010-01-04" and runner.info["sessions"] > 3000       # the keys that always meant SPY
+    assert set(runner.info["symbols"]) == {"SPY", "QQQ"} and runner.bounds()["QQQ"][0] == "2023-01-03" and runner.bounds()["SPY"] == ("2010-01-04", "2023-12-29")
+
+
+def test_a_qqq_job_runs_on_qqq_data_against_a_qqq_benchmark(runner):
+    out = runner.run(QQQ_COLLAR, "2023-01-03", "2023-05-15", 120)
+    assert out["ok"], out
+    core = out["core"]
+    assert core["range"]["from"] == "2023-01-03" and core["range"]["sessions"] > 60
+    spy = runner.run({**by_builtin("SPY_30D_95_110_COLLAR")}, "2023-01-03", "2023-05-15", 120)
+    assert spy["ok"] and spy["core"]["stats"]["benchmark"]["end_value"] != core["stats"]["benchmark"]["end_value"]   # each against its own buy and hold
+    assert core["stats"]["portfolio"]["end_value"] != spy["core"]["stats"]["portfolio"]["end_value"]
+
+
+def test_a_job_for_a_symbol_the_worker_has_no_data_for_is_an_error_not_spy(tmp_path):
+    r = RunnerHandle({**spy_env(), "MICH_OPTIONS_DIR": str(tmp_path)})    # a folder with no QQQ in it
+    r.start()
+    try:
+        assert r.error is None and list(r.info["symbols"]) == ["SPY"]
+        out = r.run(QQQ_COLLAR, "2023-01-03", "2023-05-15", 60)
+        assert not out["ok"] and "no QQQ options data" in out["error"]
+    finally:
+        r.stop()
+
+
+def test_the_queue_checks_a_jobs_dates_against_its_symbols_window(runner, tmp_path):
+    jobs = Jobs(Cache(tmp_path, "c" * 40, "t"), lambda *a: {"ok": False, "error": "x", "seconds": 0}, bounds=runner.bounds)
+    with pytest.raises(SpecError) as e:
+        jobs.submit(QQQ_COLLAR, "2022-06-01", "2023-03-01")       # SPY could run this; QQQ's data starts 2023-01-03
+    assert e.value.errors[0]["field"] == "from" and "2023-01-03" in e.value.errors[0]["message"]
+    jobs.submit(by_builtin("SPY_30D_95_110_COLLAR"), "2022-06-01", "2023-03-01")
+    jobs.submit(QQQ_COLLAR, "2023-01-03", "2023-03-01")

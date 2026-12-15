@@ -152,7 +152,7 @@ def test_a_crashing_runner_fails_the_job_not_the_queue(cache):
 def test_bad_input_is_refused_before_anything_is_queued(parts):
     jobs, runner = parts
     with pytest.raises(sp.SpecError):
-        jobs.submit({"version": 1}, "2012-01-03", "2012-12-31")
+        jobs.submit({"version": 2}, "2012-01-03", "2012-12-31")
     with pytest.raises(sp.SpecError):
         jobs.submit(spec(), "2009-01-01", "2012-12-31")
     with pytest.raises(sp.SpecError):
@@ -198,7 +198,7 @@ def test_http_submit_poll_and_fetch_the_result(server):
     jid = out["job"]["id"]
     assert wait_for(lambda: call(base, "GET", f"/jobs/{jid}")[1]["job"]["status"] == "done")
     st, got = call(base, "GET", f"/jobs/{jid}?result=1")
-    assert st == 200 and got["result"]["stats"]["portfolio"]["cagr"] == 0.09 and got["job"]["spec"]["core"] == {"spy_pct": 100}
+    assert st == 200 and got["result"]["stats"]["portfolio"]["cagr"] == 0.09 and got["job"]["spec"]["core"] == {"pct": 100}
     st, res = call(base, "GET", f"/results/{out['job']['spec_hash']}?from=2012-01-03&to=2012-12-31")
     assert st == 200 and res["result"]["range"]["from"] == "2012-01-03"
     st, again = call(base, "POST", "/jobs", {"spec": spec(), "from": "2012-01-03", "to": "2012-12-31"})
@@ -234,7 +234,7 @@ def test_http_body_size_limit(server):
 
 def test_http_invalid_spec_lists_every_problem(server):
     base, *_ = server
-    st, out = call(base, "POST", "/jobs", {"spec": {"version": 1, "core": {"spy_pct": 500}, "legs": [{"side": "x"}]}, "from": "2012-01-03", "to": "2012-12-31"})
+    st, out = call(base, "POST", "/jobs", {"spec": {"version": 2, "core": {"pct": 500}, "legs": [{"side": "x"}]}, "from": "2012-01-03", "to": "2012-12-31"})
     assert st == 422 and len(out["error"]["errors"]) >= 3
 
 

@@ -49,8 +49,8 @@ def test_a_job_runs_in_the_child_and_comes_back_in_the_result_shape(runner):
 
 
 def test_a_bad_spec_is_an_error_not_a_crash(runner):
-    out = runner.run({"version": 1, "core": {"spy_pct": 500}}, "2020-01-01", "2020-12-31", 60)
-    assert not out["ok"] and "spy_pct" in out["error"] and runner.alive()
+    out = runner.run({"version": 2, "core": {"pct": 500}}, "2020-01-01", "2020-12-31", 60)
+    assert not out["ok"] and "pct" in out["error"] and runner.alive()
 
 
 def test_a_timeout_kills_the_child_and_the_next_job_starts_a_new_one(runner):

@@ -17,7 +17,10 @@ Private: no published port, no internet, no secrets. The API is its only caller 
 
 ## Data and citronix
 * citronix is vendored at the commit in `CITRONIX_COMMIT` by `build.sh` (`git archive`, strategy code only; never edited). A weekly citronix sync
-  updates this pin (and `paper/CITRONIX_COMMIT`) and rebuilds the image.
+  (`~/sysop/scripts/citronix-sync.sh`) updates this pin and `paper/CITRONIX_COMMIT` **uncommitted in the main checkout** (it never commits or
+  pushes MICH), rebuilds the worker always and the paper trader only when idle (no live book, no run, empty inbox), and rolls back to the
+  previous image if the health check fails. If you bump a pin by hand and commit it, the sync overwrites it only when the file is clean or
+  equals the running commit; otherwise it refuses and notifies. Commit any `M */CITRONIX_COMMIT` you find (it equals the running image's commit).
 * The options data is **not** in the image: mount citronix's whole `options_backtester/fixtures/` read-only at
   `/app/citronix/options_backtester/fixtures` (it holds `options_data/SPY` and `DGS3MO.csv`, the T-bill rates; without the csv every run
   would use a flat 4.5% and no longer match the pre-run). The runner refuses to start without the rates, or with data past 2023 (synthetic).

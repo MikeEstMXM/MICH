@@ -39,7 +39,7 @@ Private (owner only). Paper only: the code refuses any base URL but `paper-api.a
 | Event hook | `notify/event-<n>.json` for every warning/error/critical event; `MICH_PAPER_NOTIFY_CMD` gets the JSON on stdin |
 | Keys | `/run/secrets/alpaca-paper.env` (mount read-only; names `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`), or those env vars, or `MICH_PAPER_KEY_FILE` |
 | Other env | `MICH_PAPER_DIR` (default `/data/mich/paper`), `MICH_PAPER_DECIDE_AT` (10:00), `MICH_PAPER_TICK_S` |
-| citronix | vendored at the commit in `CITRONIX_COMMIT` (`build.sh`); the commit is stored on every book |
+| citronix | vendored at the commit in `CITRONIX_COMMIT` (`build.sh`); the commit is stored on every book. The weekly citronix sync rewrites this pin uncommitted and rebuilds the trader only when idle (no live book, no run, empty inbox), otherwise it retries next week; see `worker/README.md` |
 
 ## Schedule (America/New_York, Alpaca calendar)
 `decide` 10:00 ET (retry every 15 min, 3 attempts, none after 15:00), `eod` close + 20 min (marks NAV with SPY's close, activities,

@@ -36,7 +36,7 @@ function Row({ id, open, onToggle, className = "", children }: { id: string; ope
 
 // ---- Holding ---------------------------------------------------------------------------------------------------------------------------
 export function HoldingBlock({ spec, open, setOpen, edit }: { spec: Spec; open: Open; setOpen: (o: Open) => void; edit: (f: (s: Spec) => Spec) => void }) {
-  const c = spec.core.spy_pct, isOpen = open === "core";
+  const c = spec.core.pct, isOpen = open === "core";
   return (
     <section className="cmp-sec" aria-label="Holding">
       <div className="sec-head"><h2>Holding</h2></div>

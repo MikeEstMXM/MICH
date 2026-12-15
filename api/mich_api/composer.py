@@ -21,7 +21,7 @@ import http.client
 import urllib.error
 import urllib.request
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -66,9 +66,9 @@ def parse_spec(spec: Any) -> dict:
         raise spec_error(e) from None
 
 
-def parse_dates(body: dict) -> tuple[str, str]:
+def parse_dates(body: dict, underlying: str = sp.DEFAULT_UNDERLYING, known: dict[str, tuple[str, str]] | None = None) -> tuple[str, str]:
     try:
-        return sp.check_dates(body.get("from"), body.get("to"))
+        return sp.check_dates(body.get("from"), body.get("to"), underlying, known)
     except sp.SpecError as e:
         raise spec_error(e) from None
 
@@ -120,6 +120,14 @@ class WorkerClient:
         self._health = (time.monotonic(), h)
         return h
 
+    def bounds(self) -> dict[str, tuple[str, str]] | None:
+        """{symbol: (first, last)} of the options data the worker has, from its /healthz (cached with it). None = the worker is down or too old to say."""
+        h = self.health()
+        syms = ((h or {}).get("runner") or {}).get("symbols")
+        if not isinstance(syms, dict) or not syms:
+            return None
+        return {s: (v["first"], v["last"]) for s, v in syms.items() if isinstance(v, dict) and "first" in v and "last" in v}
+
 
 # ---- saved strategies ---------------------------------------------------------------------------------------------------
 SCHEMA_SQL = """
@@ -131,8 +139,12 @@ create table if not exists runs (
 """
 
 
+class Unknown(Exception):
+    """The worker cannot say, right now, what data it has for the strategy's symbol."""
+
+
 class Composer:
-    def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[], tuple[float, str]]):
+    def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[str], tuple[float, str]]):
         self.dir = Path(directory) if directory else None
         self.worker, self._periods, self._spot = worker, periods, spot
         self._lock = threading.Lock()
@@ -165,18 +177,19 @@ class Composer:
     # -- preview and templates (no worker, no database) --
     def preview(self, spec_in: Any) -> dict:
         spec = parse_spec(spec_in)
+        sym = spec["underlying"]
         try:
-            spot, as_of = self._spot()
+            spot, as_of = self._spot(sym)
         except ApiError:
-            spot, as_of = None, None   # the shape does not need the price; strikes then read on a 100-dollar SPY
+            spot, as_of = None, None   # the shape does not need the price; strikes then read on a 100-dollar underlying
         S0 = spot or 100.0
-        mc = pv.min_capital(spec, S0) if spot else {"amount": None, "reason": "SPY's latest price is not available right now"}
+        mc = pv.min_capital(spec, S0) if spot else {"amount": None, "reason": f"{sym}'s latest price is not available right now"}
         mc["spot_as_of"] = as_of
         pay = pv.payoff(spec, S0)
         return {"spec": spec, "spec_hash": sp.spec_hash(spec), "sentence": describe(spec), "code_line": code_line(spec), "params": params(spec),
-                "spot": spot, "spot_as_of": as_of, "curve": pay["curve"], "reference": pay["reference"], "legs": pv.legs_today(spec, S0),
-                "min_capital": mc, "facts": pv.facts(spec, S0), "notes": pay["notes"], "assumptions": pv.ASSUMPTIONS,
-                "basis": "P&L as a fraction of capital at expiry, net of estimated premiums; SPY move as a fraction"}
+                "spot": spot, "spot_as_of": as_of, "underlying": sym, "curve": pay["curve"], "reference": pay["reference"], "legs": pv.legs_today(spec, S0),
+                "min_capital": mc, "facts": pv.facts(spec, S0), "notes": pay["notes"], "assumptions": pv.assumptions(sym),
+                "basis": f"P&L as a fraction of capital at expiry, net of estimated premiums; {sym} move as a fraction"}
 
     @staticmethod
     def templates() -> dict:
@@ -200,11 +213,43 @@ class Composer:
             spec = self.get_spec(b["strategy"])
         else:
             spec = parse_spec(b["spec"])
-        d_from, d_to = parse_dates(b)
+        d_from, d_to = parse_dates(b, spec["underlying"], self._known(spec["underlying"]))
         self._throttle()
         code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": d_from, "to": d_to, "priority": "user",
                                                        **({"ref": b["strategy"]} if "strategy" in b else {})})
         return self._passthrough(code, out, 202)
+
+    def _known(self, underlying: str) -> dict[str, tuple[str, str]] | None:
+        """What the worker says it has, for validating dates. SPY needs no answer (its window is fixed); any other symbol needs the worker up."""
+        known = self.worker.bounds()
+        if known is None and underlying != sp.DEFAULT_UNDERLYING:
+            raise unavailable("The composer worker cannot say which data it has right now.")
+        return known
+
+    def _need_data(self, underlying: str) -> None:
+        """A strategy on a symbol the worker has no data for cannot be run, so it is not saved (its pre-runs would have nothing to run on): 422 naming `underlying`."""
+        if underlying != sp.DEFAULT_UNDERLYING and sp.data_bounds(underlying, self._known(underlying)) is None:
+            raise spec_error(sp.SpecError([{"field": "underlying", "message": f"there is no {underlying} options data loaded", "leg": None}]))
+
+    def symbols(self) -> dict[str, dict]:
+        """{symbol: {available, date_min, date_max}} for the page: what can be run today (a symbol the worker has no data for is unavailable)."""
+        known = self.worker.bounds() if self.worker.base else None
+        out = {}
+        for s in sp.UNDERLYINGS:
+            b = sp.data_bounds(s, known) if known is not None or s == sp.DEFAULT_UNDERLYING else None
+            out[s] = {"available": b is not None, "date_min": b[0] if b else None, "date_max": b[1] if b else None}
+        return out
+
+    def _range(self, spec: dict, per: dict) -> tuple[str, str] | None:
+        """A standard period as this spec's symbol can run it: clipped to the data it has (QQQ starts in 2012, so '2010-2015' runs 2012-2015).
+        None = the period has too little of that symbol's data to run (less than MIN_RANGE_DAYS). Raises `Unknown` when the worker cannot say
+        what data it has (down, restarting, or the symbol's folder is not there right now): the caller waits, it does not fail the run."""
+        sym = spec["underlying"]
+        b = sp.data_bounds(sym, self.worker.bounds())
+        if b is None:
+            raise Unknown()
+        d_from, d_to = max(per["from"], b[0]), min(per["to"], b[1])
+        return (d_from, d_to) if (date.fromisoformat(d_to) - date.fromisoformat(d_from)).days >= sp.MIN_RANGE_DAYS else None
 
     @staticmethod
     def _passthrough(code: int, out: dict, ok_status: int) -> tuple[int, dict]:
@@ -227,7 +272,7 @@ class Composer:
             raise unavailable("The composer worker could not answer.")
         res = public_job(out["job"])
         if "result" in out:
-            spec = out["job"].get("spec") or sp.validate({"version": 1, "core": {"spy_pct": 100}})
+            spec = out["job"].get("spec") or sp.validate({"version": 2, "core": {"pct": 100}})
             ref = out["job"].get("ref")
             key, label = "CUSTOM", spec.get("name") or "Custom strategy"
             if ref and ID_RE.fullmatch(ref):
@@ -236,7 +281,7 @@ class Composer:
                     key, label = ref, row["name"]
             rng = out["result"]["range"]
             period = {"id": "custom", "label": f"{rng['from']} \u2013 {rng['to']}"}
-            res["result"] = wrap({"key": key, "label": label, "description": describe(spec), "params": params(spec)}, period, out["result"])
+            res["result"] = wrap({"key": key, "label": label, "description": describe(spec), "params": params(spec)}, period, out["result"], spec["underlying"])
         return res
 
     # -- saved strategies --
@@ -244,19 +289,38 @@ class Composer:
         with closing(self._db()) as db:
             return db.execute("select * from strategies where id=?", (sid,)).fetchone()
 
+    @staticmethod
+    def _ok(row: sqlite3.Row) -> bool:
+        """Can this code read the stored spec? A row it cannot (a spec from a newer version after a rollback, a hand edit) is skipped and logged, never a 500 for the whole list."""
+        try:
+            _load(row["spec"])
+            return True
+        except ValueError:
+            log.warning("saved strategy %s has a spec this version cannot read; skipped", row["id"] if "id" in row.keys() else row["strategy_id"])
+            return False
+
+    @staticmethod
+    def _hash(row: sqlite3.Row) -> str:
+        """The spec's hash as this code computes it. The `spec_hash` column holds what the code that saved the row computed: a version 1 spec saved
+        before QQQ hashes differently now (its normalised form gained fields), so the column is never used to look a result up or to compare."""
+        return sp.spec_hash(_load(row["spec"]))
+
     def get_spec(self, sid: Any) -> dict:
         if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
             raise bad("invalid_strategy", "not a saved strategy id", "strategy")
         row = self._row(sid)
         if row is None:
             raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
-        return json.loads(row["spec"])
+        if not self._ok(row):
+            raise ApiError(422, "unreadable_strategy", "This saved strategy was written by a different version and cannot be read here.")
+        return _load(row["spec"])
 
     def save(self, body: object) -> tuple[int, dict]:
         """Create a saved strategy (201), or overwrite the one named by `id` (200): there is no save-as. A changed spec drops its old
         results and queues the five periods again; a rename alone keeps them. One transaction: checks and writes cannot interleave."""
         b = only_keys(body, {"id", "name", "spec"})
         spec = parse_spec(b.get("spec"))
+        self._need_data(spec["underlying"])
         name = sp.clean_name(b.get("name", spec["name"]))
         if not name:
             raise bad("invalid_name", f"give it a plain name of 1 to {sp.NAME_MAX} characters", "name")
@@ -275,7 +339,7 @@ class Composer:
                     raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
                 if old is None and db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
                     raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
-                same = db.execute("select id, name from strategies where spec_hash=? and id is not ?", (h, sid)).fetchone()
+                same = next((r for r in db.execute("select * from strategies where id is not ?", (sid,)) if self._ok(r) and self._hash(r) == h), None)
                 if same:
                     raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
                 clash = db.execute("select id from strategies where name_key=? and id is not ?", (name.casefold(), sid)).fetchone()
@@ -291,7 +355,7 @@ class Composer:
                     fresh = True
                 else:
                     db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
-                    fresh = old["spec_hash"] != h
+                    fresh = not self._ok(old) or self._hash(old) != h
                     if fresh:
                         stale = self._open_jobs(db, sid)
                         db.execute("delete from runs where strategy_id=?", (sid,))
@@ -337,9 +401,9 @@ class Composer:
                 for r in db.execute("select * from runs where strategy_id=?", (sid,))}
 
     def _entry(self, db: sqlite3.Connection, r: sqlite3.Row) -> dict:
-        spec = json.loads(r["spec"])
+        spec = _load(r["spec"])
         return {"id": r["id"], "key": r["id"], "name": r["name"], "label": r["name"], "description": describe(spec), "params": params(spec),
-                "code_line": code_line(spec), "sentence": describe(spec), "spec": spec, "spec_hash": r["spec_hash"], "created": r["created_at"],
+                "code_line": code_line(spec), "sentence": describe(spec), "spec": spec, "spec_hash": self._hash(r), "created": r["created_at"],
                 "mine": True, "runs": self._runs_of(db, r["id"])}
 
     def one(self, sid: str) -> dict:
@@ -351,7 +415,7 @@ class Composer:
         self.reconcile()
         with closing(self._db()) as db:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
-            return {"strategies": [self._entry(db, r) for r in rows], "limits": limits()}
+            return {"strategies": [self._entry(db, r) for r in rows if self._ok(r)], "limits": limits()}
 
     # -- keeping the pre-runs moving --
     def reconcile(self, force: bool = False) -> None:
@@ -374,7 +438,9 @@ class Composer:
                     per = periods.get(r["period"])
                     if per is None:
                         continue
-                    spec = json.loads(r["spec"])
+                    if not self._ok(r):
+                        continue
+                    spec = _load(r["spec"])
                     try:
                         self._advance(db, r, spec, per)
                     except ApiError:
@@ -395,7 +461,15 @@ class Composer:
             else:
                 return
         else:
-            code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": per["from"], "to": per["to"], "ref": r["strategy_id"], "priority": "prerun"})
+            try:
+                rng = self._range(spec, per)
+            except Unknown:
+                return   # the worker cannot say what data it has yet: stay pending, ask again on the next read
+            if rng is None:
+                db.execute("update runs set status='failed', error=?, updated_at=? where strategy_id=? and period=? and (select spec_hash from strategies where id=?)=?",
+                           (f"no {spec['underlying']} data in this period", _now(), r["strategy_id"], r["period"], r["strategy_id"], r["shash"]))
+                return
+            code, out = self.worker.call("POST", "/jobs", {"spec": spec, "from": rng[0], "to": rng[1], "ref": r["strategy_id"], "priority": "prerun"})
             if code in (200, 202) and "job" in out:
                 job = out["job"]
             elif code == 429:
@@ -422,6 +496,8 @@ class Composer:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
             out_s, summary, results = [], {}, []
             for r in rows:
+                if not self._ok(r):
+                    continue
                 e = self._entry(db, r)
                 out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True,
                               "code_line": e["code_line"], "spec_hash": e["spec_hash"], "created": e["created"],
@@ -439,6 +515,8 @@ class Composer:
         row = self._row(sid)
         if row is None:
             raise bad("invalid_strategy", "strategy must be one of the listed strategies", "strategy")
+        if not self._ok(row):
+            raise ApiError(422, "unreadable_strategy", "This saved strategy was written by a different version and cannot be read here.")
         per = {p["id"]: p for p in self._periods()}.get(period_id)
         if per is None:
             raise bad("invalid_period", "period must be one of the listed periods", "period")
@@ -446,7 +524,14 @@ class Composer:
             run = db.execute("select status from runs where strategy_id=? and period=?", (sid, period_id)).fetchone()
         if run is None or run["status"] != "done":
             raise ApiError(404, "not_ready", "This period has not been run yet.", extra={"status": run["status"] if run else "missing"})
-        code, out = self.worker.call("GET", f"/results/{row['spec_hash']}?from={per['from']}&to={per['to']}", timeout=20)
+        spec = _load(row["spec"])
+        try:
+            rng = self._range(spec, per)
+        except Unknown:
+            raise unavailable("The composer worker cannot say which data it has right now.") from None
+        if rng is None:
+            raise ApiError(404, "not_ready", "There is no data for this strategy in this period.", extra={"status": "failed"})
+        code, out = self.worker.call("GET", f"/results/{self._hash(row)}?from={rng[0]}&to={rng[1]}", timeout=20)
         if code == 404:   # the worker's cache lost it (wiped, or a new code version): queue the run again
             with closing(self._db()) as db:
                 db.execute("update runs set status='pending', job_id=null, updated_at=? where strategy_id=? and period=? and status='done'", (_now(), sid, period_id))
@@ -454,10 +539,15 @@ class Composer:
             raise ApiError(404, "not_ready", "The stored result is gone; it is being run again.", extra={"status": "pending"})
         if code != 200:
             raise unavailable("The composer worker could not answer.")
-        spec = json.loads(row["spec"])
         body = wrap({"key": sid, "label": row["name"], "description": describe(spec), "params": params(spec)},
-                    {"id": period_id, "label": per["label"]}, out["result"])
+                    {"id": period_id, "label": per["label"]}, out["result"], spec["underlying"])
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def _load(text: str) -> dict:
+    """A stored spec in its current (version 2) form. Reading never rewrites it: a version 1 spec is migrated here, every time it is read.
+    Raises ValueError (SpecError is one) for a row this code cannot read (a future version after a rollback, a hand edit)."""
+    return sp.validate(json.loads(text))
 
 
 def short_error(e: str | None) -> str | None:
@@ -482,7 +572,7 @@ def public_job(j: dict) -> dict:
 
 
 def limits() -> dict:
-    return {"max_legs": sp.MAX_LEGS, "max_saved": MAX_SAVED, "date_min": sp.DATA_FIRST, "date_max": sp.DATA_LAST, "min_range_days": sp.MIN_RANGE_DAYS,
+    return {"underlyings": list(sp.UNDERLYINGS), "max_legs": sp.MAX_LEGS, "max_saved": MAX_SAVED, "date_min": sp.DATA_FIRST, "date_max": sp.DATA_LAST, "min_range_days": sp.MIN_RANGE_DAYS,
             "name_max": sp.NAME_MAX, "dte": list(sp.DTE), "core_pct": [0, 100], "pct_of_spot": list(sp.PCT_OF_SPOT), "delta": list(sp.DELTA),
             "per_100_shares": list(sp.PER_100), "risk_budget_pct": list(sp.RISK_BUDGET_PCT), "sma_days": list(sp.SMA_DAYS), "iv_pct": list(sp.IV_PCT),
             "take_profit_pct": list(sp.TAKE_PROFIT_PCT), "stop_loss_pct": list(sp.STOP_LOSS_PCT), "slippage": list(sp.SLIPPAGE)}

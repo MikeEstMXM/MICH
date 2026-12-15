@@ -43,7 +43,7 @@ export type CondKind = "sma" | "iv";
 export interface Cond { kind: CondKind; side: "above" | "below"; value: number }
 export function conditions(when: When): Cond[] {
   const out: Cond[] = [];
-  if (when.spy_vs_sma) out.push({ kind: "sma", side: when.spy_vs_sma.side, value: when.spy_vs_sma.days });
+  if (when.vs_sma) out.push({ kind: "sma", side: when.vs_sma.side, value: when.vs_sma.days });
   if (when.iv) out.push({ kind: "iv", side: when.iv.side, value: when.iv.pct });
   return out;
 }
@@ -53,9 +53,9 @@ export const conditionText = (c: Cond): string => (c.kind === "sma" ? `SPY ${c.s
 const withLeg = (s: Spec, i: number, f: (l: Leg) => Leg): Spec => ({ ...s, legs: s.legs.map((l, j) => (j === i ? f(l) : l)) });
 export const withoutSnap = (st: Strike): Strike => ("pct_of_spot" in st ? { pct_of_spot: st.pct_of_spot } : st);
 
-export function setCore(s: Spec, pct: number): Spec { return { ...s, core: { spy_pct: clamp(Math.round(pct / 5) * 5, 0, 100) } }; }
+export function setCore(s: Spec, pct: number): Spec { return { ...s, core: { pct: clamp(Math.round(pct / 5) * 5, 0, 100) } }; }
 /** The core stepper and the typed value can be any whole percent. */
-export function setCoreExact(s: Spec, pct: number): Spec { return { ...s, core: { spy_pct: clamp(Math.round(pct), 0, 100) } }; }
+export function setCoreExact(s: Spec, pct: number): Spec { return { ...s, core: { pct: clamp(Math.round(pct), 0, 100) } }; }
 
 export function setDte(s: Spec, dte: number): Spec {
   return { ...s, dte, legs: s.legs.map((l) => { const x = exitOf(l); return x.type === "close_at_dte" && x.dte > dte - 1 ? { ...l, exit: { type: "close_at_dte", dte: Math.max(1, dte - 1) } } : l; }) };
@@ -129,33 +129,33 @@ export function setExitValue(s: Spec, i: number, v: number): Spec {
 }
 
 export function addCondition(s: Spec): Spec {
-  if (s.when.spy_vs_sma && s.when.iv) return s;
-  return { ...s, when: s.when.spy_vs_sma ? { ...s.when, iv: { side: "below", pct: 25 } } : { ...s.when, spy_vs_sma: { side: "above", days: 200 } } };
+  if (s.when.vs_sma && s.when.iv) return s;
+  return { ...s, when: s.when.vs_sma ? { ...s.when, iv: { side: "below", pct: 25 } } : { ...s.when, vs_sma: { side: "above", days: 200 } } };
 }
 export function removeCondition(s: Spec, kind: CondKind): Spec {
   const when: When = { ...s.when };
-  delete when[kind === "sma" ? "spy_vs_sma" : "iv"];
+  delete when[kind === "sma" ? "vs_sma" : "iv"];
   return { ...s, when };
 }
 export function setCondKind(s: Spec, from: CondKind, to: CondKind): Spec {
-  if (from === to || (to === "sma" ? s.when.spy_vs_sma : s.when.iv)) return s;
-  const side = (from === "sma" ? s.when.spy_vs_sma : s.when.iv)?.side ?? "above";
+  if (from === to || (to === "sma" ? s.when.vs_sma : s.when.iv)) return s;
+  const side = (from === "sma" ? s.when.vs_sma : s.when.iv)?.side ?? "above";
   const when: When = { ...s.when };
-  delete when[from === "sma" ? "spy_vs_sma" : "iv"];
-  if (to === "sma") when.spy_vs_sma = { side, days: 200 }; else when.iv = { side, pct: 25 };
+  delete when[from === "sma" ? "vs_sma" : "iv"];
+  if (to === "sma") when.vs_sma = { side, days: 200 }; else when.iv = { side, pct: 25 };
   return { ...s, when };
 }
 export function setCondSide(s: Spec, kind: CondKind, side: "above" | "below"): Spec {
-  return { ...s, when: { ...s.when, ...(kind === "sma" && s.when.spy_vs_sma ? { spy_vs_sma: { ...s.when.spy_vs_sma, side } } : {}), ...(kind === "iv" && s.when.iv ? { iv: { ...s.when.iv, side } } : {}) } };
+  return { ...s, when: { ...s.when, ...(kind === "sma" && s.when.vs_sma ? { vs_sma: { ...s.when.vs_sma, side } } : {}), ...(kind === "iv" && s.when.iv ? { iv: { ...s.when.iv, side } } : {}) } };
 }
 export function setCondValue(s: Spec, kind: CondKind, v: number): Spec {
-  return { ...s, when: { ...s.when, ...(kind === "sma" && s.when.spy_vs_sma ? { spy_vs_sma: { ...s.when.spy_vs_sma, days: Math.round(v) } } : {}),
+  return { ...s, when: { ...s.when, ...(kind === "sma" && s.when.vs_sma ? { vs_sma: { ...s.when.vs_sma, days: Math.round(v) } } : {}),
     ...(kind === "iv" && s.when.iv ? { iv: { ...s.when.iv, pct: clamp(Math.round(v), IV.min, IV.max) } } : {}) } };
 }
 
 /** The Settings of a saved strategy on /options: Holding, one row per leg (`Buy put` -> `90% \u00b7 1 per 100`), Days to expiry, Only when. */
 export function savedFacts(s: Spec): [string, string][] {
-  const out: [string, string][] = [["Holding", `${n(s.core.spy_pct)}% SPY`]];
+  const out: [string, string][] = [["Holding", `${n(s.core.pct)}% SPY`]];
   for (const l of s.legs) {
     const size = isPer100(l) ? `${n(l.qty.per_100_shares)} per 100` : `${n((l.qty as { risk_budget_pct: number }).risk_budget_pct)}% a year`;
     const x = exitOf(l);
@@ -177,7 +177,7 @@ const sv = (l: Leg) => (isPct(l) ? n(l.strike.pct_of_spot) : `\u0394${Math.round
 export function autoName(s: Spec): string {
   const L = s.legs, has = (side: Side, type: Kind) => L.filter((l) => l.side === side && l.type === type);
   const bp = has("buy", "put"), sp = has("sell", "put"), sc = has("sell", "call"), bc = has("buy", "call");
-  const pc = s.core.spy_pct;
+  const pc = s.core.pct;
   if (!L.length) return pc === 100 ? "SPY only" : `SPY ${pc}%`;
   if (L.length === 2 && bp.length === 1 && sc.length === 1) return `Collar ${sv(bp[0])}/${sv(sc[0])}`;
   if (L.length === 1 && sc.length === 1) return `${isPer100(sc[0]) && sc[0].qty.per_100_shares < 1 ? "Partial covered call" : "Covered call"} ${sv(sc[0])}`;
@@ -196,7 +196,7 @@ export const MOVES = Array.from({ length: 121 }, (_, i) => Math.round((-0.3 + i 
  *  refuses. `null` when the legs have changed since that preview. */
 export function localCurve(spec: Spec, legs: PreviewLeg[]): number[] | null {
   if (legs.length !== spec.legs.length) return null;
-  const f = spec.core.spy_pct / 100;
+  const f = spec.core.pct / 100;
   return MOVES.map((m) => {
     let pnl = f * m;
     spec.legs.forEach((l, i) => {
@@ -276,15 +276,23 @@ function legOk(l: unknown): boolean {
 /** Structural check on something read back from storage: enough that the page cannot crash on it (every number the page formats is a finite
  *  number, every object it reads exists). The API still validates the spec itself. */
 export function isSpec(x: unknown): x is Spec {
-  if (!obj(x) || x.version !== 1 || !obj(x.core) || !num(x.core.spy_pct) || !num(x.dte) || !Array.isArray(x.legs) || x.legs.length > MAX_LEGS || !x.legs.every(legOk) || !obj(x.when)) return false;
+  if (!obj(x) || x.version !== 2 || !obj(x.core) || !num(x.core.pct) || !num(x.dte) || !Array.isArray(x.legs) || x.legs.length > MAX_LEGS || !x.legs.every(legOk) || !obj(x.when)) return false;
   const w = x.when;
-  if (w.spy_vs_sma !== undefined && !(obj(w.spy_vs_sma) && sideOk(w.spy_vs_sma.side) && num(w.spy_vs_sma.days))) return false;
+  if (w.vs_sma !== undefined && !(obj(w.vs_sma) && sideOk(w.vs_sma.side) && num(w.vs_sma.days))) return false;
   if (w.iv !== undefined && !(obj(w.iv) && sideOk(w.iv.side) && num(w.iv.pct))) return false;
   return true;
+}
+/** A draft stored by the version-1 page (core.spy_pct, when.spy_vs_sma) read as version 2 (SPY). Only what the old page could have written is renamed. */
+export function migrateV1(x: unknown): unknown {
+  if (!obj(x) || x.version !== 1) return x;
+  const core = obj(x.core) ? { pct: x.core.spy_pct } : x.core;
+  const when = obj(x.when) ? Object.fromEntries(Object.entries(x.when).map(([k, v]) => [k === "spy_vs_sma" ? "vs_sma" : k, v])) : x.when;
+  return { ...x, version: 2, underlying: "SPY", core, when };
 }
 export function parseDraft(raw: string | null): Draft | null {
   try {
     const d = JSON.parse(raw ?? "null") as Draft | null;
+    if (d && typeof d === "object") d.spec = migrateV1(d.spec) as Spec;
     if (!d || !isSpec(d.spec)) return null;
     const dates = d.custom && typeof d.custom.from === "string" && typeof d.custom.to === "string" ? { from: d.custom.from, to: d.custom.to } : null;
     return { spec: d.spec, from: typeof d.from === "string" ? d.from : null, savedId: typeof d.savedId === "string" ? d.savedId : null, savedName: typeof d.savedName === "string" ? d.savedName : null,

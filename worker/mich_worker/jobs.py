@@ -57,8 +57,9 @@ class Job:
 
 class Jobs:
     def __init__(self, cache: Cache, run: Callable[[dict, str, str, float], dict], timeout_s: float = 240.0, max_queue: int = 30,
-                 keep: int = 300, max_prerun: int | None = None) -> None:
+                 keep: int = 300, max_prerun: int | None = None, bounds: Callable[[], dict[str, tuple[str, str]]] | None = None) -> None:
         self.cache, self._run, self.timeout_s, self.max_queue, self.keep = cache, run, timeout_s, max_queue, keep
+        self._bounds = bounds   # {symbol: (first, last)} of the data this worker has; None = SPY's fixed window only
         # pre-runs may use only part of the queue, so a person's own Run always finds room (the API leaves a refused pre-run pending and retries)
         self.max_prerun = max_prerun if max_prerun is not None else max(1, (max_queue * 2) // 3)
         self._lock = threading.Condition()
@@ -82,7 +83,7 @@ class Jobs:
         if priority not in PRIORITIES:
             raise ValueError("priority must be user or prerun")
         spec = validate(spec_in)               # SpecError -> the server answers 422
-        d_from, d_to = check_dates(d_from, d_to)
+        d_from, d_to = check_dates(d_from, d_to, spec["underlying"], self._bounds() if self._bounds else None)
         h = spec_hash(spec)
         with self._lock:
             for j in list(self._queue) + ([self._current] if self._current else []):

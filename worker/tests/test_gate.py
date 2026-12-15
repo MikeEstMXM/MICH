@@ -38,3 +38,14 @@ def test_other_standard_periods_within_tolerance(real_store, key, pid, start, en
         assert r["max_nav_diff"] <= 0.01, r     # collar and put-spread collar are exact in every period
     else:
         assert r["max_nav_diff"] < 5.0, r       # cents to a few dollars on $100,000: the negative-cash interest
+
+
+def test_the_benchmark_for_spy_is_citronixs_spy_buy_and_hold_every_day_of_the_real_data(real_store):
+    """The composer's benchmark is now `SymbolBuyHold(symbol)`: for SPY it must be the same series the pre-run and every published result use."""
+    from options_backtester.runner import historical_engine as he
+
+    from mich_worker.underlying import SymbolBuyHold
+    eng = he.HistoricalBacktestEngine(data_store=real_store, initial_capital=100_000.0, risk_free_rate=0.045)
+    a = eng.run_strategy(he.SPYBuyHoldStrategy(), "2010-01-01", "2023-12-31")
+    b = eng.run_strategy(SymbolBuyHold("SPY"), "2010-01-01", "2023-12-31")
+    assert [p["nav"] for p in a["equity_curve"]] == [p["nav"] for p in b["equity_curve"]] and len(a["equity_curve"]) == 3491

@@ -49,11 +49,11 @@ def _exit(leg: dict) -> str:
     return ""
 
 
-def _only_when(when: dict) -> str:
+def _only_when(when: dict, symbol: str) -> str:
     parts = []
-    s = when.get("spy_vs_sma")
+    s = when.get("vs_sma")
     if s:
-        parts.append(f"SPY is {s['side']} its {s['days']}-day average")
+        parts.append(f"{symbol} is {s['side']} its {s['days']}-day average")
     iv = when.get("iv")
     if iv:
         parts.append(f"implied volatility is {iv['side']} {_n(iv['pct'])}%")
@@ -61,24 +61,24 @@ def _only_when(when: dict) -> str:
 
 
 def describe(spec: dict) -> str:
-    """The sentence: `Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above, only when SPY is above its 50-day average.`"""
+    """The sentence: `Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above, only when SPY is above its 50-day average. (QQQ in place of SPY for a QQQ strategy.)`"""
     s = validate(spec)
-    pct = s["core"]["spy_pct"]
-    hold = "Hold SPY." if pct == 100 else "Hold cash." if pct == 0 else f"Hold {_n(pct)}% SPY, the rest in cash."
+    pct, sym = s["core"]["pct"], s["underlying"]
+    hold = f"Hold {sym}." if pct == 100 else "Hold cash." if pct == 0 else f"Hold {_n(pct)}% {sym}, the rest in cash."
     if not s["legs"]:
         return hold
     bits = [f"{l['side']} {_where(l)}{_size(l)}{_exit(l)}" for l in s["legs"]]
     listed = bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + " and " + bits[-1]
-    return f"{hold} Every {s['dte']} days, {listed}{_only_when(s['when'])}."
+    return f"{hold} Every {s['dte']} days, {listed}{_only_when(s['when'], sym)}."
 
 
 def code_line(spec: dict) -> str:
     """`+P95 \u2212C110 \u00b7 30d`: the short mono line under a name. + buy, \u2212 sell, strike as % or \u0394.25, size as \u00d70.4 or ` 1.5%`."""
     s = validate(spec)
-    pct = s["core"]["spy_pct"]
+    pct, sym = s["core"]["pct"], s["underlying"]
     head = f"{_n(pct)}% \u00b7 " if pct != 100 else ""
     if not s["legs"]:
-        return head + "SPY"
+        return head + sym
     parts = []
     for l in s["legs"]:
         k = l["strike"]
@@ -110,7 +110,7 @@ def _size_short(leg: dict) -> str:
 def params(spec: dict) -> list[dict]:
     """The `strategy.params` list of a result: [{key, label, value}] as the options page lists a built-in's settings."""
     s = validate(spec)
-    out = [{"key": "core", "label": "SPY held", "value": f"{_n(s['core']['spy_pct'])}%"}]
+    out = [{"key": "core", "label": f"{s['underlying']} held", "value": f"{_n(s['core']['pct'])}%"}]
     if s["legs"]:
         out.append({"key": "dte", "label": "Days to expiry", "value": f"{s['dte']} days"})
     for i, l in enumerate(s["legs"], 1):
@@ -119,7 +119,7 @@ def params(spec: dict) -> list[dict]:
         if x:
             v += f", {x}"
         out.append({"key": f"leg{i}", "label": f"Leg {i}: {l['side']} {l['type']}", "value": v})
-    w = _only_when(s["when"]).removeprefix(", only when ")
+    w = _only_when(s["when"], s["underlying"]).removeprefix(", only when ")
     if w:
         out.append({"key": "when", "label": "Only when", "value": w})
     out.append({"key": "slippage", "label": "Slippage", "value": f"{_n(s['execution']['slippage'])} of the half spread"})

@@ -23,6 +23,7 @@ web/next-env.d.ts
 
 # histdata (data never lives in git)
 data/
+!worker/mich_worker/data/
 *.parquet
 histdata/universe/.venv/
 histdata/bars/.venv/

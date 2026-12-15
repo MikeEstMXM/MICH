@@ -118,8 +118,10 @@ services:
   #   environment:
   #     MICH_WORKER_CACHE: /cache
   #     MICH_WORKER_JOB_TIMEOUT_S: "240"
+  #     # MICH_OPTIONS_DIR: /data/mich/options   # more symbols (QQQ): <dir>/QQQ/*.parquet. No folder = SPY only (the deployment as it was)
   #   volumes:
   #     - /home/mharm/code/MikeEstMXM/citronix-f1/options_backtester/fixtures:/app/citronix/options_backtester/fixtures:ro   # options_data/SPY + DGS3MO.csv (needs the csv)
+  #     # - /home/mharm/data/mich/options:/data/mich/options:ro                                                                # QQQ options (per-session parquet), read-only
   #     - /home/mharm/data/mich/composer-cache:/cache                                                                          # results cache; writable, owned by uid 10001, safe to delete
   #   read_only: true
   #   tmpfs: ["/tmp:size=64m,noexec,nosuid"]

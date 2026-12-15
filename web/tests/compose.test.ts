@@ -3,11 +3,12 @@ import type { Job, Spec } from "../lib/compose";
 import { ComposeError, deleteStrategy, getRun, pollRun, previewSpec, runToResult, saveStrategy, startRun } from "../lib/compose";
 import { alignOverlay } from "../lib/overlay";
 import type { OptionsResult } from "../lib/options";
+import { benchName } from "../lib/options";
 import type { Stats } from "../lib/types";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const spec: Spec = { version: 1, core: { spy_pct: 100 }, dte: 30, legs: [], when: {} };
+const spec: Spec = { version: 2, core: { pct: 100 }, dte: 30, legs: [], when: {} };
 const reply = (status: number, body: unknown, extra: Partial<Response> = {}) => ({ status, ok: status >= 200 && status < 300, type: "basic", json: async () => body, ...extra }) as unknown as Response;
 const stub = (...answers: (Response | Error)[]) => {
   const f = vi.fn(async () => { const a = answers.length > 1 ? answers.shift()! : answers[0]; if (a instanceof Error) throw a; return a; });
@@ -145,5 +146,13 @@ describe("overlay alignment", () => {
     expect(alignOverlay(res(days, [1, 2, 3]), res(days.slice(1), [1, 2]), "O")).toBeNull();
     expect(alignOverlay(res(days, [1, 2, 3]), res(["2020-01-02", "2020-01-04", "2020-01-06"], [1, 2, 3]), "O")).toBeNull();
     expect(alignOverlay(res(days, [1, 2, 3]), res(days, [1, NaN, 3]), "O")).toBeNull();
+  });
+});
+
+describe("benchName", () => {
+  it("is the symbol of a result's buy-and-hold benchmark, SPY when it cannot tell", () => {
+    expect(benchName({ benchmark: { key: "QQQ_BUY_HOLD" } })).toBe("QQQ");
+    expect(benchName({ benchmark: { key: "SPY_BUY_HOLD" } })).toBe("SPY");
+    expect(benchName({ benchmark: { key: "SOMETHING_ELSE" } })).toBe("SPY");
   });
 });

@@ -1,7 +1,7 @@
 """Results cache on disk, keyed by (citronix commit, code version, spec hash, from, to).
 
-`code_version` is a hash of the files that decide what a result looks like (the compiler, the runner, the spec rules, the result
-shape and MICH's metrics): editing any of them makes old results unreachable instead of serving stale ones. Entries are written whole
+`code_version` is a hash of the files that decide what a result looks like (the compiler, the runner, the symbol plumbing and dividends,
+the spec rules, the result shape and MICH's metrics): editing any of them makes old results unreachable instead of serving stale ones. Entries are written whole
 (temp file + rename) and read back checked; a damaged entry is a miss.
 """
 from __future__ import annotations
@@ -25,7 +25,8 @@ def code_version() -> str:
     comp = Path(mich_composer.__file__).resolve().parent
     eng = Path(mich_engine.__file__).resolve().parent
     h = hashlib.sha256()
-    for p in (here / "compiler.py", here / "runner.py", comp / "spec.py", comp / "shape.py", eng / "metrics.py"):
+    for p in (here / "compiler.py", here / "runner.py", here / "underlying.py", here / "symbols.py", comp / "spec.py", comp / "shape.py", eng / "metrics.py",
+              *sorted((here / "data" / "dividends").glob("*.csv"))):
         h.update(p.name.encode())
         h.update(p.read_bytes())
     return h.hexdigest()[:12]

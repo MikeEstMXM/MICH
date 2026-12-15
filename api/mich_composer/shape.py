@@ -73,12 +73,17 @@ def convert_core(run: dict, bench_run: dict, ident: str = "run") -> dict:
     }
 
 
-def wrap(strategy: dict, period: dict, core: dict) -> dict:
+def benchmark_of(underlying: str = "SPY") -> dict:
+    """The benchmark is always buy and hold of the strategy's own symbol."""
+    return dict(BENCHMARK) if underlying == "SPY" else {"key": f"{underlying}_BUY_HOLD", "label": f"{underlying} buy and hold"}
+
+
+def wrap(strategy: dict, period: dict, core: dict, underlying: str = "SPY") -> dict:
     """A full result: the header (schema, strategy, benchmark, period) in front of `core`. Key order is part of the file format."""
     return {
         "schema": SCHEMA,
         "strategy": {k: strategy[k] for k in ("key", "label", "description", "params")},
-        "benchmark": dict(BENCHMARK),
+        "benchmark": benchmark_of(underlying),
         "period": {k: period[k] for k in ("id", "label")},
         **core,
     }

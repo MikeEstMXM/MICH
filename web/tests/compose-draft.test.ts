@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Leg, Preview, Spec } from "../lib/compose";
 import {
-  addCondition, addLeg, autoName, conditions, domainFor, exitRange, localCurve, MOVES, parseDraft, removeCondition, removeLeg, runLabel, sameSpec, savedFacts, setCondKind,
+  addCondition, addLeg, autoName, conditions, domainFor, exitRange, localCurve, MOVES, migrateV1, parseDraft, removeCondition, removeLeg, runLabel, sameSpec, savedFacts, setCondKind,
   setCondSide, setCondValue, setCore, setCoreExact, setDelta, setDte, setExitMode, setExitValue, setQtyMode, setQtyValue, setSide, setStrikeMode, setStrikePct, setType, validDates,
   whyBlocked, wordDiff,
 } from "../lib/compose-draft";
@@ -10,12 +10,12 @@ import {
 const load = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/compose-preview-${name}.json`, import.meta.url), "utf8")) as { spec: Spec; preview: Preview };
 const buy = (type: "put" | "call", pct: number, extra: Partial<Leg> = {}): Leg => ({ side: "buy", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...extra });
 const sell = (type: "put" | "call", pct: number, extra: Partial<Leg> = {}): Leg => ({ side: "sell", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...extra });
-const spec = (legs: Leg[], over: Partial<Spec> = {}): Spec => ({ version: 1, core: { spy_pct: 100 }, dte: 30, legs, when: {}, ...over });
+const spec = (legs: Leg[], over: Partial<Spec> = {}): Spec => ({ version: 2, core: { pct: 100 }, dte: 30, legs, when: {}, ...over });
 
 describe("auto name (design spec, section 7)", () => {
   it("names the shapes the design lists", () => {
     expect(autoName(spec([]))).toBe("SPY only");
-    expect(autoName(spec([], { core: { spy_pct: 60 } }))).toBe("SPY 60%");
+    expect(autoName(spec([], { core: { pct: 60 } }))).toBe("SPY 60%");
     expect(autoName(spec([buy("put", 92), sell("call", 110)]))).toBe("Collar 92/110");
     expect(autoName(spec([sell("call", 110)]))).toBe("Covered call 110");
     expect(autoName(spec([sell("call", 110, { qty: { per_100_shares: 0.4 } })]))).toBe("Partial covered call 110");
@@ -55,9 +55,9 @@ describe("editing rules", () => {
     expect(setQtyValue(setQtyMode(collar, 0, "budget"), 0, 99).legs[0].qty).toEqual({ risk_budget_pct: 5 });
   });
   it("takes a whole percent of SPY from the stepper and steps of 5 from the line", () => {
-    expect(setCore(collar, 62).core.spy_pct).toBe(60);
-    expect(setCoreExact(collar, 62.4).core.spy_pct).toBe(62);
-    expect(setCoreExact(collar, 140).core.spy_pct).toBe(100);
+    expect(setCore(collar, 62).core.pct).toBe(60);
+    expect(setCoreExact(collar, 62.4).core.pct).toBe(62);
+    expect(setCoreExact(collar, 140).core.pct).toBe(100);
   });
   it("starts a delta leg from where it sits today, and a % leg from the strike it resolves to", () => {
     const today = { leg: 0, side: "buy", type: "put", strike: 670, strike_pct: 94.996, premium: 3.7, premium_pct: 0.52, delta: 0.168 } as const;
@@ -98,13 +98,13 @@ describe("editing rules", () => {
 describe("conditions: at most one of each kind", () => {
   it("adds the trend first, then volatility, then no more", () => {
     const a = addCondition(spec([]));
-    expect(a.when).toEqual({ spy_vs_sma: { side: "above", days: 200 } });
+    expect(a.when).toEqual({ vs_sma: { side: "above", days: 200 } });
     const b = addCondition(a);
-    expect(b.when).toEqual({ spy_vs_sma: { side: "above", days: 200 }, iv: { side: "below", pct: 25 } });
+    expect(b.when).toEqual({ vs_sma: { side: "above", days: 200 }, iv: { side: "below", pct: 25 } });
     expect(addCondition(b)).toBe(b);
     expect(conditions(b.when).map((c) => c.kind)).toEqual(["sma", "iv"]);
     expect(removeCondition(b, "sma").when).toEqual({ iv: { side: "below", pct: 25 } });
-    expect(addCondition(removeCondition(b, "sma")).when.spy_vs_sma).toBeDefined();
+    expect(addCondition(removeCondition(b, "sma")).when.vs_sma).toBeDefined();
   });
   it("switches kind (keeping above/below) unless the other kind is taken", () => {
     const a = setCondSide(addCondition(spec([])), "sma", "below");
@@ -116,7 +116,7 @@ describe("conditions: at most one of each kind", () => {
     const s = addCondition(addCondition(spec([])));
     expect(setCondValue(s, "iv", 3).when.iv!.pct).toBe(8);
     expect(setCondValue(s, "iv", 99).when.iv!.pct).toBe(60);
-    expect(setCondValue(s, "sma", 50).when.spy_vs_sma!.days).toBe(50);
+    expect(setCondValue(s, "sma", 50).when.vs_sma!.days).toBe(50);
   });
 });
 
@@ -191,9 +191,9 @@ describe("same strategy, saved facts, the stored draft", () => {
     expect(sameSpec(spec([buy("put", 95)]), spec([buy("put", 94)]))).toBe(false);
   });
   it("lists a saved strategy's settings as the design words them", () => {
-    const s = spec([buy("put", 90), sell("call", 115, { qty: { per_100_shares: 0.4 } })], { when: { spy_vs_sma: { side: "above", days: 200 } } });
+    const s = spec([buy("put", 90), sell("call", 115, { qty: { per_100_shares: 0.4 } })], { when: { vs_sma: { side: "above", days: 200 } } });
     expect(savedFacts(s)).toEqual([["Holding", "100% SPY"], ["Buy put", "90% \u00b7 1 per 100"], ["Sell call", "115% \u00b7 0.4 per 100"], ["Days to expiry", "30"], ["Only when", "SPY above its 200-day average"]]);
-    expect(savedFacts(spec([], { core: { spy_pct: 60 } }))).toEqual([["Holding", "60% SPY"], ["Only when", "Always"]]);
+    expect(savedFacts(spec([], { core: { pct: 60 } }))).toEqual([["Holding", "60% SPY"], ["Only when", "Always"]]);
   });
   it("reads a stored draft back, and refuses anything that could crash the page", () => {
     const d = { spec: spec([buy("put", 95)]), from: null, savedId: "MINE_AAAAAAAA", savedName: "x", period: "2020", custom: { from: "2015-01-02", to: "2019-12-31" } };
@@ -202,16 +202,24 @@ describe("same strategy, saved facts, the stored draft", () => {
       JSON.stringify({ spec: { ...d.spec, when: [] } }), JSON.stringify({ spec: { ...d.spec, core: null } })]) expect(parseDraft(junk as string | null)).toBeNull();
     expect(parseDraft(JSON.stringify({ spec: d.spec, custom: { from: 1 } }))?.custom).toBeNull();
   });
+  it("reads a draft stored by the version-1 page as version 2 on SPY, and nothing else is renamed", () => {
+    const old = { version: 1, name: "x", core: { spy_pct: 60 }, dte: 30, legs: [buy("put", 95)], when: { spy_vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } };
+    const d = parseDraft(JSON.stringify({ spec: old, from: null, savedId: "MINE_AAAAAAAA", savedName: "x", period: "2020", custom: null }));
+    expect(d?.spec).toEqual({ version: 2, underlying: "SPY", name: "x", core: { pct: 60 }, dte: 30, legs: [buy("put", 95)], when: { vs_sma: { side: "above", days: 50 }, iv: { side: "below", pct: 25 } } });
+    expect(d?.savedId).toBe("MINE_AAAAAAAA");
+    expect(migrateV1({ version: 2, core: { pct: 1 } })).toEqual({ version: 2, core: { pct: 1 } });   // version 2 passes through
+    expect(parseDraft(JSON.stringify({ spec: { ...old, core: { spy_pct: "x" } } }))).toBeNull();      // a broken old draft is still refused
+  });
   it("refuses a stored spec whose leg is the wrong shape (the page formats every number in it)", () => {
     const leg = { side: "buy", type: "put", strike: { pct_of_spot: 95 }, qty: { per_100_shares: 1 } };
-    const mk = (over: object, when: object = {}) => JSON.stringify({ spec: { version: 1, core: { spy_pct: 100 }, dte: 30, legs: [{ ...leg, ...over }], when } });
+    const mk = (over: object, when: object = {}) => JSON.stringify({ spec: { version: 2, core: { pct: 100 }, dte: 30, legs: [{ ...leg, ...over }], when } });
     expect(parseDraft(mk({}))).not.toBeNull();
     expect(parseDraft(mk({ strike: { delta: 0.25 }, qty: { risk_budget_pct: 1.5 }, exit: { type: "take_profit_pct", pct: 50 } }))).not.toBeNull();
     for (const bad of [{ strike: {} }, { strike: { pct: 95 } }, { strike: { delta: "x" } }, { strike: { pct_of_spot: null } }, { qty: {} }, { qty: { per_100_shares: "1" } },
       { side: "hold" }, { type: "future" }, { exit: {} }, { exit: { type: "take_profit_pct" } }, { exit: "expiry" }]) expect(parseDraft(mk(bad)), JSON.stringify(bad)).toBeNull();
     expect(parseDraft(mk({}, { iv: { side: "above" } }))).toBeNull();
-    expect(parseDraft(mk({}, { spy_vs_sma: { side: "up", days: 50 } }))).toBeNull();
-    expect(parseDraft(mk({}, { iv: { side: "below", pct: 30 }, spy_vs_sma: { side: "above", days: 200 } }))).not.toBeNull();
-    expect(parseDraft(JSON.stringify({ spec: { version: 1, core: { spy_pct: 100 }, dte: "30", legs: [], when: {} } }))).toBeNull();
+    expect(parseDraft(mk({}, { vs_sma: { side: "up", days: 50 } }))).toBeNull();
+    expect(parseDraft(mk({}, { iv: { side: "below", pct: 30 }, vs_sma: { side: "above", days: 200 } }))).not.toBeNull();
+    expect(parseDraft(JSON.stringify({ spec: { version: 2, core: { pct: 100 }, dte: "30", legs: [], when: {} } }))).toBeNull();
   });
 });

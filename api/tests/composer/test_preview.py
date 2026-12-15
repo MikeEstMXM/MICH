@@ -26,13 +26,13 @@ def test_sentences_follow_the_design_patterns():
 
 
 def test_sentence_pieces():
-    assert describe({"version": 1, "core": {"spy_pct": 0}, "legs": [leg("buy", "put", qty={"risk_budget_pct": 1})]}).startswith("Hold cash. Every 30 days")
+    assert describe({"version": 2, "core": {"pct": 0}, "legs": [leg("buy", "put", qty={"risk_budget_pct": 1})]}).startswith("Hold cash. Every 30 days")
     assert describe(spec(core=60)) == "Hold 60% SPY, the rest in cash."
     assert describe(spec(leg("buy", "call", {"pct_of_spot": 100}, qty={"per_100_shares": 1.5}))) == "Hold SPY. Every 30 days, buy a call at the money 1.5 times per 100 shares."
     assert describe(spec(leg("sell", "call", {"delta": 0.25}), dte=45)) == "Hold SPY. Every 45 days, sell a 0.25-delta call."
     s = spec(leg("buy", "put", {"pct_of_spot": 92}, qty={"risk_budget_pct": 1.5}, exit_={"type": "close_at_dte", "dte": 7}),
              leg("sell", "call", {"pct_of_spot": 110}, exit_={"type": "take_profit_pct", "pct": 50}),
-             when={"spy_vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25}})
+             when={"vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25}})
     assert describe(s) == ("Hold SPY. Every 30 days, buy a put 8% below with 1.5% of capital a year and close it at 7 days left and "
                            "sell a call 10% above and take profit at 50%, only when SPY is above its 50-day average and implied volatility is below 25%.")
     assert describe(spec(leg("sell", "call", exit_={"type": "stop_loss_pct", "pct": 100}))).endswith("sell a call 10% above and close it at a 100% loss.")

@@ -58,13 +58,17 @@ class FakeRunner:
 
 
 class Worker:
-    def __init__(self, tmp_path):
+    """`symbols` is what the runner would report in /healthz: {symbol: {first, last, sessions}}. Without it only SPY's fixed window exists."""
+
+    def __init__(self, tmp_path, symbols=None):
         self.runner = FakeRunner()
+        self.symbols = symbols
         self.cache_dir = tmp_path / "wcache"
         self.cache = Cache(self.cache_dir, "c" * 40, "t1")
-        self.jobs = Jobs(self.cache, self.runner, timeout_s=5, max_queue=30)
+        bounds = (lambda: {s: (v["first"], v["last"]) for s, v in symbols.items()}) if symbols else None
+        self.jobs = Jobs(self.cache, self.runner, timeout_s=5, max_queue=30, bounds=bounds)
         self.jobs.start()
-        self.srv = make_server("127.0.0.1", 0, self.jobs, lambda: {"status": "ok"})
+        self.srv = make_server("127.0.0.1", 0, self.jobs, lambda: {"status": "ok", **({"runner": {"symbols": symbols}} if symbols else {})})
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -93,7 +97,7 @@ def make_client(settings, tmp_path, access, key, url, spot=(707.1, "2026-12-11")
     if not results.exists():
         build(results)
     cfg = dataclasses.replace(settings, options_dir=results, access=access, composer_dir=tmp_path / "composer", worker_url=url)
-    comp = Composer(cfg.composer_dir, WorkerClient(url, timeout=3), lambda: OptionsStore(results).meta()["periods"], lambda: spot)
+    comp = Composer(cfg.composer_dir, WorkerClient(url, timeout=3), lambda: OptionsStore(results).meta()["periods"], spot if callable(spot) else (lambda sym: spot))
     return TestClient(create_app(cfg, Verifier(access, fetch=Certs(key), clock=Clock()), composer=comp))
 
 
@@ -191,7 +195,7 @@ def test_preview_refusals_name_the_field_the_leg_and_come_as_facts(client, H):
 
 
 def test_preview_works_without_a_spot_price_and_without_a_worker(settings, tmp_path, access, key):
-    def no_spot():
+    def no_spot(symbol):
         from mich_api.errors import ApiError
         raise ApiError(503, "price_unavailable", "x")
     results = tmp_path / "r"
@@ -251,7 +255,7 @@ def test_run_input_checks(client, H):
     assert post(client, "/api/options/run", {"spec": COLLAR, "strategy": "MINE_0123ABCD", "from": "2012-01-03", "to": "2012-12-31"}, H).status_code == 422
     assert post(client, "/api/options/run", {"strategy": "MINE_0123ABCD", "from": "2012-01-03", "to": "2012-12-31"}, H).status_code == 404
     assert post(client, "/api/options/run", {"strategy": "nope", "from": "2012-01-03", "to": "2012-12-31"}, H).status_code == 422
-    assert start(client, H, spec={"version": 1}).json()["error"]["code"] == "invalid_spec"
+    assert start(client, H, spec={"version": 2}).json()["error"]["code"] == "invalid_spec"
     assert start(client, H, extra=1).status_code == 422
     for bad in ("zzz", "../../etc", "0123456789ABCDEF", "0123"):
         assert client.get(f"/api/options/run/{bad}", headers=H()).status_code in (404, 422)
@@ -314,7 +318,9 @@ def test_saved_strategies_appear_in_meta_as_mine_and_serve_results(client, H):
     assert {s["key"] for s in meta["strategies"]} >= {"SPY_30D_95_110_COLLAR", "TREND_PUT_SPREAD", sid}
     assert meta["summary"]["2020"][sid]["cagr"] is not None and meta["summary"]["2020"][sid]["max_dd"] < 0 and meta["summary"]["2020"]["SPY_30D_95_110_COLLAR"]["cagr"] is not None
     assert {"strategy": sid, "period": "2020"} in meta["results"]
-    assert meta["composer"] == {"enabled": True, "worker_up": True, "date_min": "2010-01-04", "date_max": "2023-12-29"}
+    assert meta["composer"] == {"enabled": True, "worker_up": True, "date_min": "2010-01-04", "date_max": "2023-12-29",
+                                "symbols": {"SPY": {"available": True, "date_min": "2010-01-04", "date_max": "2023-12-29"},
+                                            "QQQ": {"available": False, "date_min": None, "date_max": None}}}
     r = client.get("/api/options/result", params={"strategy": sid, "period": "2020"}, headers=H())
     j = r.json()
     assert r.status_code == 200 and j["strategy"]["key"] == sid and j["strategy"]["label"] == "My collar" and j["period"] == {"id": "2020", "label": "2020"}
@@ -342,7 +348,7 @@ def test_save_rules(client, H):
     assert save(client, H, name="x" * 41, spec=PSC).status_code == 422
     assert save(client, H, name="  ", spec=PSC).json()["error"]["field"] == "name"
     assert post(client, "/api/options/strategies", {"spec": PSC}, H).status_code == 201                  # the spec's own name is used
-    assert save(client, H, name="Bad", spec={"version": 1}).json()["error"]["code"] == "invalid_spec"
+    assert save(client, H, name="Bad", spec={"version": 2}).json()["error"]["code"] == "invalid_spec"
     assert save(client, H, name="E", spec=PSC, extra=1).status_code == 422
 
 
@@ -462,3 +468,177 @@ def test_overwriting_a_strategy_drops_the_old_pre_runs_that_have_not_started(cli
     all_done(client, H)
     names = [c for c in worker.runner.calls]
     assert len(names) <= 1 + 5 + 1       # the one running when it was overwritten, then the five for the new spec (the old waiting four were dropped)
+
+
+# ---- symbols: SPY and QQQ ---------------------------------------------------------------------------------------------------------
+QQQ_DATA = {"SPY": {"first": "2010-01-04", "last": "2023-12-29", "sessions": 3491}, "QQQ": {"first": "2012-05-01", "last": "2023-12-29", "sessions": 2900}}
+QQQ_COLLAR = {**COLLAR, "underlying": "QQQ", "name": "QQQ collar"}
+
+
+@pytest.fixture
+def worker_qqq(tmp_path):
+    w = Worker(tmp_path, symbols=QQQ_DATA)
+    yield w
+    w.stop()
+
+
+def test_a_qqq_preview_speaks_qqq_and_asks_for_qqq_s_price(settings, tmp_path, access, key, worker_qqq, H):
+    asked = []
+    with make_client(settings, tmp_path, access, key, worker_qqq.url, spot=lambda sym: (asked.append(sym), (631.8, "2026-12-14"))[1]) as c:
+        j = post(c, "/api/options/preview", {"spec": QQQ_COLLAR}, H).json()
+        assert asked == ["QQQ"] and j["spot"] == 631.8 and j["underlying"] == "QQQ"
+        assert j["sentence"].startswith("Hold QQQ. Every 30 days") and j["params"][0]["label"] == "QQQ held" and j["code_line"] == "+P95 \u2212C110 \u00b7 30d"
+        assert j["assumptions"]["volatility"] == 0.25 and "25%" in j["assumptions"]["note"] and "QQQ move" in j["basis"]
+        assert j["legs"][0]["strike"] == 600.0 and j["min_capital"]["amount"] > 63_000     # 95% of 631.8, snapped down; one block of QQQ is $63k
+        spy = post(c, "/api/options/preview", {"spec": COLLAR}, H).json()
+        assert asked == ["QQQ", "SPY"] and spy["underlying"] == "SPY" and spy["assumptions"]["volatility"] == 0.20
+
+
+def test_the_meta_says_which_symbols_can_run_today(settings, tmp_path, access, key, worker_qqq, H):
+    with make_client(settings, tmp_path, access, key, worker_qqq.url) as c:
+        got = c.get("/api/options/meta", headers=H()).json()["composer"]["symbols"]
+        assert got == {"SPY": {"available": True, "date_min": "2010-01-04", "date_max": "2023-12-29"},
+                       "QQQ": {"available": True, "date_min": "2012-05-01", "date_max": "2023-12-29"}}
+
+
+def test_a_qqq_run_is_checked_against_the_qqq_window_and_the_benchmark_is_qqq(settings, tmp_path, access, key, worker_qqq, H):
+    with make_client(settings, tmp_path, access, key, worker_qqq.url) as c:
+        early = start(c, H, spec=QQQ_COLLAR, **{"from": "2012-01-03", "to": "2012-12-31"})
+        assert early.status_code == 422 and early.json()["error"]["field"] == "from" and "2012-05-01" in early.json()["error"]["message"]
+        spy_early = start(c, H, spec=COLLAR, **{"from": "2012-01-03", "to": "2012-12-31"})   # SPY is unaffected
+        assert spy_early.status_code == 202
+        ok = start(c, H, spec=QQQ_COLLAR, **{"from": "2012-06-01", "to": "2013-05-31"})
+        assert ok.status_code == 202
+        got = wait(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/api/options/run/{ok.json()['id']}", headers=H()).json()))
+        assert got["result"]["benchmark"] == {"key": "QQQ_BUY_HOLD", "label": "QQQ buy and hold"}
+        assert "Hold QQQ." in got["result"]["strategy"]["description"] and got["result"]["strategy"]["params"][0]["label"] == "QQQ held"
+        spy_done = wait(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/api/options/run/{spy_early.json()['id']}", headers=H()).json()))
+        assert spy_done["result"]["benchmark"]["key"] == "SPY_BUY_HOLD"
+    assert [(n, f) for n, f, _ in worker_qqq.runner.calls if n == "QQQ collar"] == [("QQQ collar", "2012-06-01")]
+
+
+def test_qqq_with_no_qqq_data_is_a_422_naming_the_underlying(tmp_path, settings, access, key, H):
+    w = Worker(tmp_path, symbols={"SPY": QQQ_DATA["SPY"]})   # a worker that has SPY only
+    try:
+        with make_client(settings, tmp_path, access, key, w.url) as c:
+            r = start(c, H, spec=QQQ_COLLAR)
+            assert r.status_code == 422 and r.json()["error"]["field"] == "underlying" and "QQQ" in r.json()["error"]["message"]
+            assert c.get("/api/options/meta", headers=H()).json()["composer"]["symbols"]["QQQ"] == {"available": False, "date_min": None, "date_max": None}
+    finally:
+        w.stop()
+
+
+def test_qqq_when_the_worker_cannot_say_is_a_503_not_a_guess(settings, tmp_path, access, key, client, H):
+    assert start(client, H, spec=QQQ_COLLAR).status_code == 503       # a worker that is up but reports no symbols
+    with make_client(settings, tmp_path, access, key, "http://127.0.0.1:9") as c:   # nothing listens there
+        assert start(c, H, spec=QQQ_COLLAR).status_code == 503
+        assert start(c, H, spec=COLLAR).status_code == 503   # SPY: the worker is needed to run, but the dates are checked without it
+        assert post(c, "/api/options/preview", {"spec": QQQ_COLLAR}, H).status_code == 200
+
+
+def test_a_saved_qqq_strategy_prefills_the_standard_periods_clipped_to_its_data(settings, tmp_path, access, key, H):
+    # the test kit's periods start 2020-01-02 and 2010-01-04
+    w = Worker(tmp_path, symbols={**QQQ_DATA, "QQQ": {"first": "2010-03-01", "last": "2023-12-29", "sessions": 3000}})
+    try:
+        with make_client(settings, tmp_path, access, key, w.url) as c:
+            r = save(c, H, name="QQQ collar", spec=QQQ_COLLAR)
+            assert r.status_code == 201 and r.json()["spec"]["underlying"] == "QQQ"
+            all_done(c, H)
+            per = {p["id"]: p for p in c.get("/api/options/meta", headers=H()).json()["periods"]}
+            assert {(f, t) for _, f, t in w.runner.calls} == {(per["2020"]["from"], per["2020"]["to"]), ("2010-03-01", per["2010-2015"]["to"])}   # the 2010 period starts when QQQ does
+            res = c.get("/api/options/result", params={"strategy": r.json()["id"], "period": "2010-2015"}, headers=H())
+            assert res.status_code == 200 and res.json()["benchmark"]["key"] == "QQQ_BUY_HOLD" and res.json()["period"]["id"] == "2010-2015"
+            assert save(c, H, name="SPY collar", spec=COLLAR).status_code == 201   # the same legs on another symbol is another strategy
+    finally:
+        w.stop()
+
+
+def test_a_period_before_the_symbol_has_data_fails_with_a_reason_and_the_rest_still_run(settings, tmp_path, access, key, worker_qqq, H):
+    with make_client(settings, tmp_path, access, key, worker_qqq.url) as c:   # QQQ from 2012-05-01: the kit's 2010 period has nothing
+        save(c, H, name="QQQ collar", spec=QQQ_COLLAR)
+        runs = wait(lambda: (lambda r: r if all(x["status"] in ("done", "failed") for x in r.values()) else None)(listing(c, H)[0]["runs"]))
+        assert runs["2020"]["status"] == "done" and runs["2010-2015"] == {"status": "failed", "cagr": None, "max_dd": None, "error": "no QQQ data in this period"}
+        assert c.get("/api/options/result", params={"strategy": listing(c, H)[0]["id"], "period": "2010-2015"}, headers=H()).status_code == 404
+
+
+def test_a_version_1_strategy_saved_before_qqq_still_loads_runs_and_is_never_rewritten(settings, tmp_path, access, key, worker, H):
+    import sqlite3
+    v1 = {"version": 1, "name": "Old collar", "core": {"spy_pct": 100}, "dte": 30,
+          "legs": [{"side": "buy", "type": "put", "strike": {"pct_of_spot": 95, "snap": "down"}, "qty": {"per_100_shares": 1}},
+                   {"side": "sell", "type": "call", "strike": {"pct_of_spot": 110, "snap": "up"}, "qty": {"per_100_shares": 1}}],
+          "when": {"spy_vs_sma": {"side": "above", "days": 50}}, "execution": {"slippage": 0, "no_quote": "use_last"}}
+    text = json.dumps(v1, separators=(",", ":"))
+    with make_client(settings, tmp_path, access, key, worker.url) as c:
+        listing(c, H)   # creates the database
+        db = sqlite3.connect(tmp_path / "composer" / "composer.db")
+        db.execute("insert into strategies values ('MINE_0A0A0A0A','Old collar','old collar',?,?,'2026-12-01T00:00:00Z')", (text, "f" * 64))
+        for per in ("2020", "2010-2015"):
+            db.execute("insert into runs(strategy_id,period,status,updated_at) values ('MINE_0A0A0A0A',?, 'pending','2026-12-01T00:00:00Z')", (per,))
+        db.commit()
+        db.close()
+        done = all_done(c, H)[0]
+        assert done["spec"]["version"] == 2 and done["spec"]["underlying"] == "SPY" and done["spec"]["core"] == {"pct": 100} and "vs_sma" in done["spec"]["when"]
+        assert done["sentence"].startswith("Hold SPY.") and done["spec_hash"] != "f" * 64
+        res = c.get("/api/options/result", params={"strategy": "MINE_0A0A0A0A", "period": "2020"}, headers=H())
+        assert res.status_code == 200 and res.json()["benchmark"]["key"] == "SPY_BUY_HOLD"
+        run = post(c, "/api/options/run", {"strategy": "MINE_0A0A0A0A", "from": "2012-01-03", "to": "2012-12-31"}, H)  # run by id: the stored v1 spec goes to the worker as version 2
+        assert run.status_code in (200, 202)
+        again = save(c, H, name="Copy", spec={**done["spec"], "name": "Copy"})
+        assert again.status_code == 409 and again.json()["error"]["code"] == "already_saved"          # the same strategy, though the stored hash is the old one
+        row = sqlite3.connect(tmp_path / "composer" / "composer.db").execute("select spec, spec_hash from strategies").fetchone()
+        assert row == (text, "f" * 64)                                                                  # nothing was rewritten by reading it
+
+
+def test_saving_a_qqq_strategy_when_the_worker_has_no_qqq_is_refused_not_left_to_fail_later(tmp_path, settings, access, key, H):
+    w = Worker(tmp_path, symbols={"SPY": QQQ_DATA["SPY"]})
+    try:
+        with make_client(settings, tmp_path, access, key, w.url) as c:
+            r = save(c, H, name="QQQ collar", spec=QQQ_COLLAR)
+            assert r.status_code == 422 and r.json()["error"]["field"] == "underlying" and listing(c, H) == []
+    finally:
+        w.stop()
+
+
+def test_a_saved_row_this_version_cannot_read_is_skipped_not_a_500_for_everything(settings, tmp_path, access, key, worker, H):
+    import sqlite3
+    with make_client(settings, tmp_path, access, key, worker.url) as c:
+        listing(c, H)
+        future = json.dumps({**COLLAR, "version": 3})
+        db = sqlite3.connect(tmp_path / "composer" / "composer.db")
+        db.execute("insert into strategies values ('MINE_0B0B0B0B','From later','from later',?,?,'2026-12-01T00:00:00Z')", (future, "e" * 64))
+        db.execute("insert into runs(strategy_id,period,status,updated_at) values ('MINE_0B0B0B0B','2020','pending','2026-12-01T00:00:00Z')")
+        db.commit()
+        db.close()
+        assert client_get(c, "/api/options/strategies", H).status_code == 200 and client_get(c, "/api/options/strategies", H).json()["strategies"] == []
+        assert client_get(c, "/api/options/meta", H).status_code == 200
+        assert save(c, H).status_code == 201                       # a save hashes the other rows: the unreadable one is passed over
+        assert post(c, "/api/options/run", {"strategy": "MINE_0B0B0B0B", "from": "2012-01-03", "to": "2012-12-31"}, H).json()["error"]["code"] == "unreadable_strategy"
+        assert client_get(c, "/api/options/result?strategy=MINE_0B0B0B0B&period=2020", H).json()["error"]["code"] == "unreadable_strategy"
+
+
+def client_get(c, path, H):
+    return c.get(path, headers=H())
+
+
+def test_standard_periods_are_clipped_to_the_data_and_a_sliver_of_overlap_is_no_period():
+    from mich_api.composer import Composer, Unknown, WorkerClient
+
+    class W(WorkerClient):
+        def __init__(self, b):
+            super().__init__(None)
+            self._b = b
+
+        def bounds(self):
+            return self._b
+    spec = {"underlying": "QQQ"}
+    per = {"from": "2010-01-04", "to": "2015-12-31"}
+    mk = lambda b: Composer(None, W(b), lambda: [], lambda sym: (1.0, "x"))   # noqa: E731
+    assert mk({"QQQ": ("2012-05-01", "2023-12-29")})._range(spec, per) == ("2012-05-01", "2015-12-31")
+    assert mk({"QQQ": ("2015-12-10", "2023-12-29")})._range(spec, per) is None             # 21 days of overlap: less than a run needs
+    assert mk({"QQQ": ("2016-01-04", "2023-12-29")})._range(spec, per) is None
+    assert mk({"SPY": ("2010-01-04", "2023-12-29")})._range({"underlying": "SPY"}, per) == ("2010-01-04", "2015-12-31")
+    with pytest.raises(Unknown):
+        mk(None)._range(spec, per)                                                          # the worker cannot say: wait, do not fail
+    with pytest.raises(Unknown):
+        mk({"SPY": ("2010-01-04", "2023-12-29")})._range(spec, per)                         # up, but QQQ's folder is not there right now
+    assert mk(None)._range({"underlying": "SPY"}, per) == ("2010-01-04", "2015-12-31")      # SPY never needs the worker's word

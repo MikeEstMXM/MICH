@@ -8,6 +8,11 @@ trusts the API) and compiles the result into a citronix strategy. Nothing here k
 Unknown keys are errors at every level: a typo must not silently turn into a default.
 
 Documented in docs/composer-spec.md. Bump `SCHEMA_VERSION` (and keep reading the old one) before changing what a field means.
+
+Version 2 added `underlying` (SPY or QQQ, one for the whole strategy) and made the field names generic (`core.pct`, `when.vs_sma`).
+Version 1 specs (saved ones included) are still read: `validate` migrates them in memory to version 2 with `underlying: "SPY"`, and
+never touches what is stored. A later per-leg underlying is one optional `underlying` key on a leg that defaults to the strategy's
+(`leg_underlying`); nothing else in the shape has to move.
 """
 from __future__ import annotations
 
@@ -18,7 +23,8 @@ import re
 import unicodedata
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+READ_VERSIONS = (1, 2)   # versions `validate` reads; the answer is always SCHEMA_VERSION
 
 # ---- bounds (one place: the docs, the UI limits and the tests all quote these) ----------------------------------------
 MAX_LEGS = 4
@@ -41,8 +47,13 @@ EXITS = ("expiry", "close_at_dte", "take_profit_pct", "stop_loss_pct")
 ABOVE_BELOW = ("above", "below")
 DEFAULT_SLIPPAGE = 0.05
 DEFAULT_DTE = 30
-DATA_FIRST = "2010-01-04"   # the options data this is backtested on
+UNDERLYINGS = ("SPY", "QQQ")
+DEFAULT_UNDERLYING = "SPY"
+# The options data each symbol is backtested on. SPY's window is fixed (it is the data we have had all along). QQQ's first session is
+# whatever was ingested, so it is read from the data (the worker reports it) and is not written down here; the last session is shared.
+DATA_FIRST = "2010-01-04"   # SPY's first session (kept under this name: the built-ins and their periods are SPY's)
 DATA_LAST = "2023-12-29"
+STATIC_BOUNDS = {"SPY": (DATA_FIRST, DATA_LAST)}
 MIN_RANGE_DAYS = 30
 MAX_ERRORS = 12
 
@@ -70,8 +81,13 @@ class SpecError(ValueError):
 class _Errs:
     def __init__(self) -> None:
         self.items: list[dict] = []
+        self.legacy = False   # a version 1 spec: name its fields as it spelled them (core.spy_pct), not as they are migrated
 
     def add(self, field: str, message: str) -> None:
+        if self.legacy:
+            field = field.replace("core.pct", "core.spy_pct").replace("when.vs_sma", "when.spy_vs_sma")
+            for new, old in (("allowed: pct", "allowed: spy_pct"), ('{"pct": 100}', '{"spy_pct": 100}'), ("allowed: iv, vs_sma", "allowed: iv, spy_vs_sma")):
+                message = message.replace(new, old)
         if len(self.items) < MAX_ERRORS + 1:
             m = re.match(r"legs\[(\d+)\]", field)
             self.items.append({"field": field, "message": message, "leg": int(m.group(1)) if m else None})
@@ -137,17 +153,38 @@ def _one_of(e: _Errs, path: str, v: Any, options: tuple[str, ...]) -> str | None
     return v
 
 
+# ---- version 1 -> 2 ----------------------------------------------------------------------------------------------------
+def _migrate_v1(e: _Errs, spec: dict) -> dict:
+    """A copy of a version 1 spec in version 2 words: `core.spy_pct` -> `core.pct`, `when.spy_vs_sma` -> `when.vs_sma`, underlying SPY.
+    Version 2's own spellings are not version 1 fields: they stay errors in a spec that says version 1 (named as they were written)."""
+    out = dict(spec)
+    if "underlying" in out:
+        e.add("underlying", "unknown field (a version 1 spec is always SPY: use version 2)")
+        del out["underlying"]
+    for section, old, new in (("core", "spy_pct", "pct"), ("when", "spy_vs_sma", "vs_sma")):
+        body = out.get(section)
+        if not isinstance(body, dict):
+            continue
+        if new in body:
+            e.add(f"{section}.{new}", f"unknown field (version 1 calls it {old})")
+        out[section] = {(new if k == old else k): v for k, v in body.items() if k != new}
+    e.legacy = True   # from here on a problem is named as the spec spelled it (core.spy_pct)
+    return out
+
+
 # ---- the validator ------------------------------------------------------------------------------------------------------
 def validate(spec: Any) -> dict:
     """The normalised spec, or SpecError. Never mutates its argument."""
     e = _Errs()
     if not isinstance(spec, dict):
         raise SpecError([{"field": "", "message": "the spec must be a JSON object", "leg": None}])
-    _only_keys(e, "", spec, {"version", "name", "core", "dte", "legs", "when", "execution"}, {"version", "core"})
+    _only_keys(e, "", spec, {"version", "name", "underlying", "core", "dte", "legs", "when", "execution"}, {"version", "core"})
     out: dict[str, Any] = {"version": SCHEMA_VERSION}
     v = spec.get("version")
-    if "version" in spec and (isinstance(v, bool) or v != SCHEMA_VERSION):
-        e.add("version", f"must be {SCHEMA_VERSION} (the only version there is)")
+    if "version" in spec and (isinstance(v, bool) or v not in READ_VERSIONS):
+        e.add("version", f"must be {SCHEMA_VERSION}")
+    elif v == 1:
+        spec = _migrate_v1(e, spec)
 
     name = clean_name(spec.get("name", ""))
     if name is None:
@@ -155,6 +192,8 @@ def validate(spec: Any) -> dict:
         name = ""
     out["name"] = name
 
+    under = _one_of(e, "underlying", spec.get("underlying", DEFAULT_UNDERLYING), UNDERLYINGS)
+    out["underlying"] = under or DEFAULT_UNDERLYING
     core_pct = _core(e, spec.get("core"), out)
     dte = _whole(e, "dte", spec.get("dte", DEFAULT_DTE), *DTE, " days (one expiry for the whole strategy)")
     out["dte"] = dte if dte is not None else DEFAULT_DTE
@@ -162,18 +201,18 @@ def validate(spec: Any) -> dict:
     _when(e, spec.get("when", {}), out)
     _execution(e, spec.get("execution", {}), out)
     if core_pct is not None and legs is not None:
-        _cross_checks(e, core_pct, out["legs"])
+        _cross_checks(e, core_pct, out["legs"], out["underlying"])
     e.raise_if_any()
     return out
 
 
 def _core(e: _Errs, core: Any, out: dict) -> float | None:
     if not isinstance(core, dict):
-        e.add("core", "must be an object like {\"spy_pct\": 100}")
+        e.add("core", "must be an object like {\"pct\": 100}")
         return None
-    _only_keys(e, "core", core, {"spy_pct"}, {"spy_pct"})
-    pct = _number(e, "core.spy_pct", core.get("spy_pct"), 0, 100, " (percent of capital)") if "spy_pct" in core else None
-    out["core"] = {"spy_pct": _tidy(pct) if pct is not None else 0}
+    _only_keys(e, "core", core, {"pct"}, {"pct"})
+    pct = _number(e, "core.pct", core.get("pct"), 0, 100, " (percent of capital)") if "pct" in core else None
+    out["core"] = {"pct": _tidy(pct) if pct is not None else 0}
     return pct
 
 
@@ -184,11 +223,11 @@ def _legs(e: _Errs, legs: Any, out: dict) -> list | None:
     if len(legs) > MAX_LEGS:
         e.add("legs", f"at most {MAX_LEGS} legs")
         legs = legs[:MAX_LEGS]
-    out["legs"] = [_leg(e, f"legs[{i}]", leg, out["dte"]) for i, leg in enumerate(legs)]
+    out["legs"] = [_leg(e, f"legs[{i}]", leg, out["dte"], out["underlying"]) for i, leg in enumerate(legs)]
     return out["legs"]
 
 
-def _leg(e: _Errs, p: str, leg: Any, dte: int) -> dict:
+def _leg(e: _Errs, p: str, leg: Any, dte: int, underlying: str) -> dict:
     if not isinstance(leg, dict):
         e.add(p, "must be an object")
         return {}
@@ -196,13 +235,13 @@ def _leg(e: _Errs, p: str, leg: Any, dte: int) -> dict:
     res: dict[str, Any] = {}
     res["side"] = _one_of(e, f"{p}.side", leg.get("side"), SIDES) if "side" in leg else None
     res["type"] = _one_of(e, f"{p}.type", leg.get("type"), TYPES) if "type" in leg else None
-    res["strike"] = _strike(e, f"{p}.strike", leg.get("strike")) if "strike" in leg else None
+    res["strike"] = _strike(e, f"{p}.strike", leg.get("strike"), underlying) if "strike" in leg else None
     res["qty"] = _qty(e, f"{p}.qty", leg.get("qty"), res["side"]) if "qty" in leg else None
     res["exit"] = _exit(e, f"{p}.exit", leg.get("exit", {"type": "expiry"}), dte, res["side"])
     return res
 
 
-def _strike(e: _Errs, p: str, s: Any) -> dict | None:
+def _strike(e: _Errs, p: str, s: Any, underlying: str) -> dict | None:
     if not isinstance(s, dict):
         e.add(p, "must be an object: {\"pct_of_spot\": 95} or {\"delta\": 0.25}")
         return None
@@ -213,7 +252,7 @@ def _strike(e: _Errs, p: str, s: Any) -> dict | None:
         return None
     if "pct_of_spot" in s:
         _only_keys(e, p, s, {"pct_of_spot", "snap"})
-        v = _number(e, f"{p}.pct_of_spot", s["pct_of_spot"], *PCT_OF_SPOT, " (percent of today's SPY price)")
+        v = _number(e, f"{p}.pct_of_spot", s["pct_of_spot"], *PCT_OF_SPOT, f" (percent of today's {underlying} price)")
         snap = _one_of(e, f"{p}.snap", s.get("snap", "nearest"), SNAPS)
         return None if v is None or snap is None else {"pct_of_spot": _tidy(v), "snap": snap}
     _only_keys(e, p, s, {"delta"})
@@ -272,17 +311,17 @@ def _when(e: _Errs, w: Any, out: dict) -> None:
         e.add("when", "must be an object")
         out["when"] = {}
         return
-    _only_keys(e, "when", w, {"spy_vs_sma", "iv"})
-    if "spy_vs_sma" in w:
-        s = w["spy_vs_sma"]
+    _only_keys(e, "when", w, {"vs_sma", "iv"})
+    if "vs_sma" in w:
+        s = w["vs_sma"]
         if not isinstance(s, dict):
-            e.add("when.spy_vs_sma", "must be an object: {\"side\": \"above\", \"days\": 50}")
+            e.add("when.vs_sma", "must be an object: {\"side\": \"above\", \"days\": 50}")
         else:
-            _only_keys(e, "when.spy_vs_sma", s, {"side", "days"}, {"side", "days"})
-            side = _one_of(e, "when.spy_vs_sma.side", s.get("side"), ABOVE_BELOW) if "side" in s else None
-            days = _whole(e, "when.spy_vs_sma.days", s.get("days"), *SMA_DAYS, " days") if "days" in s else None
+            _only_keys(e, "when.vs_sma", s, {"side", "days"}, {"side", "days"})
+            side = _one_of(e, "when.vs_sma.side", s.get("side"), ABOVE_BELOW) if "side" in s else None
+            days = _whole(e, "when.vs_sma.days", s.get("days"), *SMA_DAYS, " days") if "days" in s else None
             if side and days:
-                res["spy_vs_sma"] = {"side": side, "days": days}
+                res["vs_sma"] = {"side": side, "days": days}
     if "iv" in w:
         s = w["iv"]
         if not isinstance(s, dict):
@@ -307,12 +346,12 @@ def _execution(e: _Errs, x: Any, out: dict) -> None:
     out["execution"] = {"slippage": _tidy(sl if sl is not None else DEFAULT_SLIPPAGE), "no_quote": nq or "skip"}
 
 
-def _cross_checks(e: _Errs, core_pct: float, legs: list[dict]) -> None:
+def _cross_checks(e: _Errs, core_pct: float, legs: list[dict], underlying: str) -> None:
     """The rules that look at more than one field. Only runs when every leg parsed (a broken leg has already been reported)."""
     if any(not leg or any(leg.get(k) is None for k in ("side", "type", "strike", "qty", "exit")) for leg in legs):
         return
     if core_pct == 0 and not legs:
-        e.add("core.spy_pct", "nothing to run: hold some SPY or add a leg")
+        e.add("core.pct", f"nothing to run: hold some {underlying} or add a leg")
     per100 = [(i, l) for i, l in enumerate(legs) if "per_100_shares" in l["qty"]]
     if core_pct == 0:
         for i, _ in per100:
@@ -344,6 +383,11 @@ def _cross_checks(e: _Errs, core_pct: float, legs: list[dict]) -> None:
         seen.setdefault(key, i)
 
 
+def leg_underlying(spec: dict, leg: dict) -> str:
+    """The symbol a leg is on. Today always the strategy's; a per-leg `underlying` would only have to be read here."""
+    return leg.get("underlying", spec["underlying"])
+
+
 # ---- identity -----------------------------------------------------------------------------------------------------------
 def canonical(spec: dict) -> str:
     """Stable JSON of a normalised spec (without its name: a rename does not change what it does)."""
@@ -359,10 +403,25 @@ def spec_hash(spec: dict) -> str:
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def check_dates(d_from: Any, d_to: Any) -> tuple[str, str]:
-    """ISO dates inside the data window, at least MIN_RANGE_DAYS apart. -> (from, to) or SpecError naming `from` / `to`."""
+def data_bounds(underlying: str, known: dict[str, tuple[str, str]] | None = None) -> tuple[str, str] | None:
+    """(first, last) session this symbol can be run over: what the worker reports (`known`), else SPY's fixed window. None = no data."""
+    got = (known or {}).get(underlying)
+    if got:
+        return got[0], min(got[1], DATA_LAST)
+    return STATIC_BOUNDS.get(underlying) if not known else None
+
+
+def check_dates(d_from: Any, d_to: Any, underlying: str = DEFAULT_UNDERLYING, known: dict[str, tuple[str, str]] | None = None) -> tuple[str, str]:
+    """ISO dates inside this symbol's data window, at least MIN_RANGE_DAYS apart. -> (from, to) or SpecError naming `from` / `to`.
+
+    `known` is {symbol: (first, last)} as the worker reports it. Without it only SPY (a fixed window) can be checked."""
     from datetime import date
     e = _Errs()
+    bounds = data_bounds(underlying, known)
+    if bounds is None:
+        e.add("underlying", f"there is no {underlying} options data loaded")
+        e.raise_if_any()
+    first, last = bounds  # type: ignore[misc]
     parsed: dict[str, date] = {}
     for name, v in (("from", d_from), ("to", d_to)):
         try:
@@ -372,8 +431,8 @@ def check_dates(d_from: Any, d_to: Any) -> tuple[str, str]:
         except ValueError:
             e.add(name, "must be a date like 2015-03-02")
             continue
-        if not (date.fromisoformat(DATA_FIRST) <= parsed[name] <= date.fromisoformat(DATA_LAST)):
-            e.add(name, f"must be between {DATA_FIRST} and {DATA_LAST} (the options data we have)")
+        if not (date.fromisoformat(first) <= parsed[name] <= date.fromisoformat(last)):
+            e.add(name, f"must be between {first} and {last} (the {underlying} options data we have)")
     e.raise_if_any()
     if (parsed["to"] - parsed["from"]).days < MIN_RANGE_DAYS:
         e.add("to", f"must be at least {MIN_RANGE_DAYS} days after the start")

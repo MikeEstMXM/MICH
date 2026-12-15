@@ -49,8 +49,8 @@ def test_a_job_runs_in_the_child_and_comes_back_in_the_result_shape(runner):
 
 
 def test_a_bad_spec_is_an_error_not_a_crash(runner):
-    out = runner.run({"version": 1, "core": {"spy_pct": 500}}, "2020-01-01", "2020-12-31", 60)
-    assert not out["ok"] and "spy_pct" in out["error"] and runner.alive()
+    out = runner.run({"version": 2, "core": {"pct": 500}}, "2020-01-01", "2020-12-31", 60)
+    assert not out["ok"] and "pct" in out["error"] and runner.alive()
 
 
 def test_a_timeout_kills_the_child_and_the_next_job_starts_a_new_one(runner):
@@ -62,6 +62,12 @@ def test_a_timeout_kills_the_child_and_the_next_job_starts_a_new_one(runner):
     assert again["ok"] and runner.proc.pid != pid
 
 
+def pin() -> str:
+    """The citronix commit this tree runs: the pin file (a checkout) or the COMMIT file next to the vendored code (the image)."""
+    f = HERE / "CITRONIX_COMMIT"
+    return (f if f.is_file() else HERE / "citronix" / "COMMIT").read_text().strip()
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -71,7 +77,7 @@ def free_port():
 def test_the_service_end_to_end_with_a_cache(tmp_path):
     port = free_port()
     e = {**os.environ, **env(), "MICH_WORKER_PORT": str(port), "MICH_WORKER_HOST": "127.0.0.1", "MICH_WORKER_CACHE": str(tmp_path),
-         "MICH_WORKER_JOB_TIMEOUT_S": "120", "PYTHONPATH": os.pathsep.join([str(HERE), str(HERE / "vendor" / "citronix"), str(HERE.parent / "api")]),
+         "MICH_WORKER_JOB_TIMEOUT_S": "120", "PYTHONPATH": os.pathsep.join([str(HERE), str(HERE / "vendor" / "citronix"), str(HERE.parent / "api"), os.environ.get("PYTHONPATH", "")]),   # the image's own layout (/app, /app/citronix) is in its PYTHONPATH
          "PYTHONDONTWRITEBYTECODE": "1"}
     p = subprocess.Popen([sys.executable, "-m", "mich_worker", "serve"], env=e, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     base = f"http://127.0.0.1:{port}"
@@ -93,7 +99,7 @@ def test_the_service_end_to_end_with_a_cache(tmp_path):
             time.sleep(0.5)
         else:
             raise AssertionError("worker did not come up")
-        assert h["citronix"] == (HERE / "CITRONIX_COMMIT").read_text().strip() and h["runner"]["sessions"] > 3000
+        assert h["citronix"] == pin() and h["runner"]["sessions"] > 3000
         spec = by_builtin("PARTIAL_COVERED_CALL")
         st, out = call("POST", "/jobs", {"spec": spec, "from": "2022-01-01", "to": "2022-12-31"})
         assert st == 202

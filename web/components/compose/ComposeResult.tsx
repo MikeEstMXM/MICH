@@ -1,12 +1,10 @@
 "use client";
 import type { OptionsMeta, OptionsResult } from "@/lib/options";
-import { builtinsOf, mineOf } from "@/lib/options";
+import { benchName, builtinsOf, mineOf } from "@/lib/options";
 import { joinMeta } from "@/lib/meta";
 import { Icon } from "../Icon";
 import type { Overlay } from "@/lib/types";
 import { ChartBlock, Headline, StatsGrid } from "../ResultParts";
-
-const BENCH = "SPY";
 
 /** The skeleton of /options: a run is on its way and there is nothing to show yet. */
 export function ResultSkeleton() {
@@ -45,15 +43,15 @@ export function ComposeResult({ result, meta, stale, running, overlay, overlayLo
   result: OptionsResult; meta: OptionsMeta | null; stale: boolean; running: boolean; overlay: Overlay | null; overlayLoading: boolean; overlayKey: string; canOverlay: (key: string) => boolean;
   onOverlay: (key: string) => void; onRunAgain: () => void; log: boolean; setLog: (v: boolean) => void;
 }) {
-  const p = result.stats.portfolio, b = result.stats.benchmark;
+  const p = result.stats.portfolio, b = result.stats.benchmark, bench = benchName(result);
   return (
     <section className={`cmp-result${stale ? " stale" : ""}`} id="res" aria-label="Result" aria-busy={running || undefined}>
       {stale && !running && <p className="run-fact">{joinMeta(["Before your last change", <button key="r" type="button" className="text-btn" onClick={onRunAgain}>Run again</button>])}</p>}
-      <Headline amount={result.amount} from={result.range.from} to={result.range.to} p={p} b={b} bench={BENCH} overlay={overlay} />
+      <Headline amount={result.amount} from={result.range.from} to={result.range.to} p={p} b={b} bench={bench} overlay={overlay} />
       {meta && <OverlaySelect meta={meta} value={overlayKey} can={canOverlay} onChange={onOverlay} loading={overlayLoading} />}
-      <ChartBlock key={`${result.range.from}|${result.range.to}`} amount={result.amount} series={result.series} p={p} bench={BENCH} seriesLabel="Strategy" events={[]} hint={false} benchDrawdown
-        log={log} setLog={setLog} chartLabel={`Growth of the strategy against ${BENCH}`} overlay={overlay} />
-      <StatsGrid p={p} b={b} bench={BENCH} minYears={0.95} overlay={overlay} />
+      <ChartBlock key={`${result.range.from}|${result.range.to}`} amount={result.amount} series={result.series} p={p} bench={bench} seriesLabel="Strategy" events={[]} hint={false} benchDrawdown
+        log={log} setLog={setLog} chartLabel={`Growth of the strategy against ${bench}`} overlay={overlay} />
+      <StatsGrid p={p} b={b} bench={bench} minYears={0.95} overlay={overlay} />
     </section>
   );
 }

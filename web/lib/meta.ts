@@ -12,3 +12,6 @@ export function joinMeta(parts: ReactNode[]): ReactNode {
     ...kept.map((p, i) => createElement(Fragment, { key: i }, i > 0 && SEP, p)),
   );
 }
+
+/** A composer code line (`+P95 \u2212C110 \u00b7 30d`, from the API) with its separators as the design system's dots. */
+export const codeLine = (text: string): ReactNode => joinMeta(text.split(" \u00b7 "));

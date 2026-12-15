@@ -61,7 +61,7 @@ function useScrub(n: number, w: number, cursor: number | null, setCursor: (i: nu
   };
 }
 
-export interface ChartData { dates: string[]; portfolio: number[]; benchmark: number[]; drawdown: number[]; benchmarkDrawdown?: number[]; troughDate: string; events: RunEvent[] }
+export interface ChartData { dates: string[]; portfolio: number[]; benchmark: number[]; drawdown: number[]; benchmarkDrawdown?: number[]; troughDate: string; events: RunEvent[]; overlay?: number[]; overlayDrawdown?: number[] }
 
 export function EquityChart({ data, log, cursor, setCursor, label }: {
   data: ChartData; log: boolean; cursor: number | null; setCursor: (i: number | null) => void; label: string;
@@ -71,7 +71,7 @@ export function EquityChart({ data, log, cursor, setCursor, label }: {
   const n = data.dates.length;
   const geom = useMemo(() => {
     if (!w || !h) return null;
-    const all = data.portfolio.concat(data.benchmark);
+    const all = data.portfolio.concat(data.benchmark, data.overlay ?? []);
     const lo = Math.min(...all), hi = Math.max(...all);
     const tf = log ? Math.log : (v: number) => v;
     const tlo = tf(lo * 0.97), thi = tf(hi * 1.03);
@@ -89,7 +89,7 @@ export function EquityChart({ data, log, cursor, setCursor, label }: {
       xt = months.filter((_, k) => k % step === 0).map((i) => [i, fdShort(data.dates[i]).split(" ")[0]]);
     }
     const evIdx = data.events.filter((e) => e.kind === "delisting").map((e) => data.dates.indexOf(e.date)).filter((i) => i > 0);
-    return { x, y, pp: path(data.portfolio), pb: path(data.benchmark), ticks: niceTicks(lo, hi, log), xt, evIdx };
+    return { x, y, pp: path(data.portfolio), pb: path(data.benchmark), po: data.overlay ? path(data.overlay) : null, ticks: niceTicks(lo, hi, log), xt, evIdx };
   }, [data, log, w, h, n]);
 
   const scrub = useScrub(n, w, cursor, setCursor);
@@ -118,6 +118,7 @@ export function EquityChart({ data, log, cursor, setCursor, label }: {
           ))}
           <path d={`${geom.pp}L${geom.x(n - 1)},${h - PAD.b}L${geom.x(0)},${h - PAD.b}Z`} fill={`url(#${gid})`} />
           <path className="l2" d={geom.pb} />
+          {geom.po && <path className="l3" d={geom.po} />}
           <path className="l1" d={geom.pp} />
           {cursor != null && (
             <g>
@@ -137,13 +138,13 @@ export function DrawdownChart({ data, cursor, setCursor }: { data: ChartData; cu
   const n = data.dates.length;
   const geom = useMemo(() => {
     if (!w || !h) return null;
-    const dmin = Math.min(...data.drawdown, ...(data.benchmarkDrawdown ?? []), -0.05);
+    const dmin = Math.min(...data.drawdown, ...(data.benchmarkDrawdown ?? []), ...(data.overlayDrawdown ?? []), -0.05);
     const x = (i: number) => PAD.l + (i / (n - 1)) * (w - PAD.l - PAD.r);
     const y = (v: number) => 4 + (v / dmin) * (h - 4 - PAD.b);
     const line = (arr: number[]) => arr.map((v, i) => (i ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1)).join("");
-    const d = line(data.drawdown), db = data.benchmarkDrawdown ? line(data.benchmarkDrawdown) : null;
+    const d = line(data.drawdown), db = data.benchmarkDrawdown ? line(data.benchmarkDrawdown) : null, dc = data.overlayDrawdown ? line(data.overlayDrawdown) : null;
     const ticks = [0, dmin / 2, dmin].map((v) => Math.round(v * 20) / 20);
-    return { x, y, d, db, ticks, trough: data.dates.indexOf(data.troughDate) };
+    return { x, y, d, db, dc, ticks, trough: data.dates.indexOf(data.troughDate) };
   }, [data, w, h, n]);
   const scrub = useScrub(n, w, cursor, setCursor);
   return (
@@ -158,6 +159,7 @@ export function DrawdownChart({ data, cursor, setCursor }: { data: ChartData; cu
           ))}
           <path className="dd-area" d={`${geom.d}L${geom.x(n - 1)},${geom.y(0)}L${geom.x(0)},${geom.y(0)}Z`} />
           {geom.db && <path className="dd-bench" d={geom.db} />}
+          {geom.dc && <path className="dd-cmp" d={geom.dc} />}
           <path className="dd-line" d={geom.d} />
           {geom.trough >= 0 && <circle className="dd-mark" cx={geom.x(geom.trough)} cy={geom.y(data.drawdown[geom.trough])} r="3.5" />}
           {cursor != null && (

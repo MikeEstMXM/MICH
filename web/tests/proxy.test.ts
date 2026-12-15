@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { GET, POST, dynamic } from "../app/api/[...path]/route";
+import { DELETE, GET, POST, dynamic } from "../app/api/[...path]/route";
 
 const call = (path: string[], url: string, headers: Record<string, string> = {}) =>
   GET(new NextRequest(url, { headers }), { params: Promise.resolve({ path }) });
@@ -130,5 +130,87 @@ describe("API proxy: paper trading", () => {
     expect((await post(["options", "paper", "start"], "{}")).status).toBe(401);
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }));
     expect((await post(["options", "paper", "start"], "{}")).status).toBe(502);
+  });
+});
+
+const del = (path: string[], headers: Record<string, string> = {}) =>
+  DELETE(new NextRequest("http://mich.example/api/" + path.join("/"), { method: "DELETE", headers }), { params: Promise.resolve({ path }) });
+const initOf = (m: ReturnType<typeof stubApi>) => (m.mock.calls[0] as unknown as [string, { method: string; body?: string; headers: Record<string, string> }])[1];
+
+describe("API proxy: the composer", () => {
+  it("GETs templates, saved strategies and one run, with the token", async () => {
+    for (const [p, url] of [[["options", "templates"], "/api/options/templates?"], [["options", "strategies"], "/api/options/strategies?"], [["options", "run", "0123456789abcdef"], "/api/options/run/0123456789abcdef?"]] as [string[], string][]) {
+      const m = stubApi();
+      const r = await call(p, "http://x/api/" + p.join("/"), { "cf-access-jwt-assertion": "tok", "cf-connecting-ip": "1.2.3.4" });
+      expect(r.status).toBe(200);
+      expect(sent(m).url).toBe("http://mich-sim-api:8000" + url);
+      expect(sent(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+    }
+  });
+  it("opens no other run path (the id is 16 hex digits)", async () => {
+    const m = stubApi();
+    for (const id of ["", "x", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "..", "%2e%2e"]) {
+      const p = id ? ["options", "run", id] : ["options", "run"];
+      expect((await call(p, "http://x/api/" + p.join("/"), { "cf-access-jwt-assertion": "t" })).status).toBe(404);
+    }
+    expect((await call(["options", "run", "0123456789abcdef", "x"], "http://x/api/options/run/0123456789abcdef/x")).status).toBe(404);
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("POSTs preview, run and save with the token, to the same paths", async () => {
+    for (const n of ["preview", "run", "strategies"]) {
+      const m = stubApi();
+      const r = await post(["options", n], '{"spec":{}}', { "content-type": "application/json", "cf-access-jwt-assertion": "tok", origin: "http://mich.example", host: "mich.example" });
+      expect(r.status).toBe(200);
+      expect(String((m.mock.calls[0] as unknown[])[0])).toBe(`http://mich-sim-api:8000/api/options/${n}`);
+      expect(initOf(m)).toMatchObject({ method: "POST", body: '{"spec":{}}' });
+      expect(initOf(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+    }
+  });
+  it("takes a spec-sized body (16 KB) but still only 4 KB for paper commands", async () => {
+    const m = stubApi();
+    const ok = JSON.stringify({ x: "y".repeat(10_000) });
+    expect((await post(["options", "preview"], ok)).status).toBe(200);
+    expect((await post(["options", "preview"], "x".repeat(17_000))).status).toBe(413);
+    expect((await post(["options", "paper", "start"], ok)).status).toBe(413);
+    expect(m).toHaveBeenCalledTimes(1);
+  });
+  it("refuses a composer POST that is not JSON, or cross-site, without calling the API", async () => {
+    const m = stubApi();
+    expect((await post(["options", "run"], "a=b", { "content-type": "application/x-www-form-urlencoded" })).status).toBe(415);
+    expect((await post(["options", "run"], "{}", { "content-type": "application/json", origin: "https://evil.example", host: "mich.example" })).status).toBe(403);
+    expect((await post(["options", "strategies"], "{}", { "content-type": "application/json", "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("POSTs nowhere else under options (reads stay reads)", async () => {
+    const m = stubApi();
+    for (const p of [["options", "templates"], ["options", "run", "0123456789abcdef"], ["options", "strategies", "MINE_0A1B2C3D"], ["options", "preview", "x"]]) expect((await post(p, "{}")).status).toBe(404);
+    for (const p of [["options", "preview"]]) expect((await call(p, "http://x/api/" + p.join("/"))).status).toBe(404); // preview is a POST only
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("DELETEs a saved strategy by its id, with the token and no body", async () => {
+    const m = stubApi();
+    const r = await del(["options", "strategies", "MINE_0A1B2C3D"], { "cf-access-jwt-assertion": "tok", origin: "http://mich.example", host: "mich.example" });
+    expect(r.status).toBe(200);
+    expect(String((m.mock.calls[0] as unknown[])[0])).toBe("http://mich-sim-api:8000/api/options/strategies/MINE_0A1B2C3D");
+    expect(initOf(m)).toMatchObject({ method: "DELETE" });
+    expect(initOf(m).body).toBeUndefined();
+    expect(initOf(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+  });
+  it("deletes nothing else, and refuses a cross-site delete", async () => {
+    const m = stubApi();
+    for (const p of [["options", "strategies"], ["options", "strategies", "x"], ["options", "strategies", "MINE_0a1b2c3d"], ["options", "strategies", "MINE_0A1B2C3"], ["options", "paper"], ["options", "meta"], ["backtest"], ["options", "strategies", "MINE_0A1B2C3D", "x"]]) {
+      expect((await del(p)).status).toBe(404);
+    }
+    expect((await del(["options", "strategies", "MINE_0A1B2C3D"], { origin: "https://evil.example", host: "mich.example" })).status).toBe(403);
+    expect((await del(["options", "strategies", "MINE_0A1B2C3D"], { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("passes the API's 422 and 409 answers through and turns an unreachable API into 502", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"invalid_spec"}}', { status: 422, headers: { "content-type": "application/json" } })));
+    expect((await post(["options", "preview"], "{}")).status).toBe(422);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"name_taken"}}', { status: 409 })));
+    expect((await post(["options", "strategies"], "{}")).status).toBe(409);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }));
+    expect((await del(["options", "strategies", "MINE_0A1B2C3D"])).status).toBe(502);
   });
 });

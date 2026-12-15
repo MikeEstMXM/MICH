@@ -1,6 +1,7 @@
-import type { OptionsMeta, Selection } from "@/lib/options";
-import { hasResult, shortPeriod } from "@/lib/options";
+import type { OptionsMeta, OptionsStrategy, Selection } from "@/lib/options";
+import { builtinsOf, hasResult, mineOf, shortPeriod } from "@/lib/options";
 import { pct, pctU } from "@/lib/format";
+import { codeLine } from "@/lib/meta";
 
 const DASH = "\u2014";
 
@@ -16,25 +17,34 @@ export function PeriodSwitch({ meta, sel, onPick }: { meta: OptionsMeta; sel: Se
 }
 
 /** Every strategy with its CAGR and deepest fall for the chosen period, in manifest order, SPY last. This is the comparison.
- *  Used inside the phone sheet and as the desktop left column. */
+ *  Saved strategies (composer) come first as their own group, newest first, with their code line under the name; a period still
+ *  being run for one reads as a dash. Used inside the phone sheet and as the desktop left column. */
 export function StrategyList({ meta, sel, firstColumn, onPick }: { meta: OptionsMeta; sel: Selection; firstColumn: string; onPick: (s: string) => void }) {
   const sum = meta.summary[sel.p] ?? {};
   const cells = (key: string, ok: boolean) => {
     const v = ok ? sum[key] : undefined;
     return [<span className="n" key="c">{v ? pct(v.cagr) : DASH}</span>, <span className="n dd" key="d">{v ? pctU(v.max_dd) : DASH}</span>];
   };
+  const row = (s: OptionsStrategy) => (
+    <li key={s.key}>
+      <button className="strat-row" aria-current={s.key === sel.s ? "true" : undefined} onClick={() => onPick(s.key)}>
+        <span className="who"><span className="nm">{s.label}</span><span className="code">{s.mine ? codeLine(s.code_line ?? "") : s.key}</span></span>
+        {cells(s.key, hasResult(meta, s.key, sel.p))}
+      </button>
+    </li>
+  );
+  const mine = mineOf(meta);
   return (
     <>
+      {mine.length > 0 && (
+        <>
+          <div className="strat-cols"><span>Mine</span><span>CAGR</span><span>Max DD</span></div>
+          <ul className="strat-list mine">{mine.map(row)}</ul>
+        </>
+      )}
       <div className="strat-cols"><span>{firstColumn}</span><span>CAGR</span><span>Max DD</span></div>
       <ul className="strat-list">
-        {meta.strategies.map((s) => (
-          <li key={s.key}>
-            <button className="strat-row" aria-current={s.key === sel.s ? "true" : undefined} onClick={() => onPick(s.key)}>
-              <span className="who"><span className="nm">{s.label}</span><span className="code">{s.key}</span></span>
-              {cells(s.key, hasResult(meta, s.key, sel.p))}
-            </button>
-          </li>
-        ))}
+        {builtinsOf(meta).map(row)}
         <li>
           <div className="strat-row bench">
             <span className="who"><span className="nm">{meta.benchmark.label}</span><span className="code">{meta.benchmark.key}</span></span>

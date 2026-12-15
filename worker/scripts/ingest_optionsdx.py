@@ -4,7 +4,11 @@
         python scripts/ingest_optionsdx.py ingest --symbol QQQ --archives ~/data/mich/options-raw/optionsdx/QQQ --out ~/data/mich/options
     ... same command with `report` instead of `ingest` rewrites docs/qqq-data-quality.md from what `ingest` wrote.
 
-Needs `7z` on the PATH (the vendor ships .7z archives of one monthly .txt each) and `worker/vendor/citronix` (run `worker/build.sh --vendor`).
+Needs `7z` on the PATH (the vendor ships .7z archives holding monthly .txt files: 144 files in 20 archives for QQQ 2012-2023) and `worker/vendor/citronix`
+(run `worker/build.sh --vendor`). Safe by construction: everything is built under `<out>/.stage-<SYMBOL>` first, checked, and only then renamed into place; an
+existing `<out>/<SYMBOL>/` is replaced only with `--replace` (and kept as `<SYMBOL>.prev`, which must not exist); an empty result, or one with fewer sessions than
+the folder it would replace, is refused (`--allow-shrink`). The per-day table goes to `--days-csv` (default `<work>/<symbol>-ingest-days.csv`; the committed copy
+is `docs/qqq-ingest-days.csv`, pass it to refresh the report).
 
 What is reused and what is ours
   citronix's `KaggleSPYIngestor` (the code that produced the SPY set, at the pinned commit in worker/vendor) does the conversion proper: one call row and
@@ -15,7 +19,7 @@ What is reused and what is ours
 
 The rules (the same list is printed in the report)
   R1  A quote date that is not an NYSE session is dropped whole. (The vendor includes snapshots for days the exchange was closed: 2012-10-29/30 Sandy,
-      2018-12-05, ten holidays in 2022. Their chains are stale copies; keeping them would add trading days that did not exist.)
+      2018-12-05, nine holidays in 2022. Their chains are stale copies; keeping them would add trading days that did not exist.)
   R2  Rows with a strike <= 0 or an underlying price <= 0 are dropped. Duplicate (date, expiry, strike) rows are dropped, first kept.
   R3  A call or put side is written only if ask > 0 and ask >= bid (citronix's rule). Missing quotes, zero asks and crossed quotes are therefore
       not written; a one-sided market (bid 0, ask > 0) is kept, as in the SPY set.
@@ -43,8 +47,6 @@ sys.path[:0] = [str(HERE / "vendor" / "citronix")]
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-DAYS_CSV = REPO / "docs" / "qqq-ingest-days.csv"
-REPORT_MD = REPO / "docs" / "qqq-data-quality.md"
 FIRST, LAST = "2012-01-01", "2023-12-31"
 
 TEXT_COLUMNS = {"QUOTE_READTIME", "QUOTE_DATE", "EXPIRE_DATE", "C_SIZE", "P_SIZE"}
@@ -107,7 +109,8 @@ def clean_month(df: pd.DataFrame, sessions: set[str]) -> tuple[pd.DataFrame, lis
             iv, dl = v[f"{s}_IV"], v[f"{s}_DELTA"]
             row.update({f"{name}_iv_filled": int(iv.isna().sum()), f"{name}_iv_nonpos": int((iv <= 0).sum()),
                         f"{name}_delta_filled": int(dl.isna().sum()), f"{name}_greeks_filled": int(v[f"{s}_GAMMA"].isna().sum())})
-        row["written"] = row["call_written"] + row["put_written"]
+        # the per-side counts say what the rules do to the day's rows; `written` is what reached the files (nothing for a day that is not a session)
+        row["written"] = row["call_written"] + row["put_written"] if row["session"] else 0
         stats.append(row)
     return df[keep & df["QUOTE_DATE"].isin(sessions)], stats
 
@@ -117,22 +120,32 @@ def clean_month(df: pd.DataFrame, sessions: set[str]) -> tuple[pd.DataFrame, lis
 def unpack(archive: Path, dest: Path) -> list[Path]:
     dest.mkdir(parents=True, exist_ok=True)
     subprocess.run(["7z", "x", "-y", f"-o{dest}", str(archive)], check=True, stdout=subprocess.DEVNULL)
-    return sorted(dest.glob("*.txt"))
+    files = sorted(dest.rglob("*.txt"))
+    if not files:
+        raise SystemExit(f"{archive.name} holds no .txt file")
+    return files
 
 
-def ingest(symbol: str, archives: Path, out: Path, work: Path, replace: bool) -> None:
+def ingest(symbol: str, archives: Path, out: Path, work: Path, replace: bool, allow_shrink: bool, days_csv: Path, first: str = FIRST, last: str = LAST) -> None:
     from options_backtester.data.ingest_kaggle_spy import KaggleSPYIngestor
-    final = out / symbol
+    final, prev = out / symbol, out / f"{symbol}.prev"
+    have = len(list(final.glob("*.parquet"))) if final.is_dir() else 0
     if final.exists() and any(final.iterdir()) and not replace:
         raise SystemExit(f"{final} is not empty: pass --replace to rebuild it (the old folder is kept as {symbol}.prev)")
-    stage = work / "stage"
-    shutil.rmtree(stage, ignore_errors=True)
-    sessions = nyse_sessions()
-    ing = KaggleSPYIngestor(output_dir=str(stage), symbol=symbol, quarantine_dir=work / "quarantine" / symbol)
+    if replace and have and prev.exists():
+        raise SystemExit(f"{prev} already exists: remove it (or move it away) first, it is the only copy before the one being replaced")
+    arcs = sorted(archives.glob("*.7z"))
+    if not arcs:
+        raise SystemExit(f"no .7z archive in {archives}")
+    out.mkdir(parents=True, exist_ok=True)
+    stage_root = out / f".stage-{symbol}"            # inside <out>: the final rename is on one filesystem
+    shutil.rmtree(stage_root, ignore_errors=True)
+    sessions = nyse_sessions(first, last)
+    ing = KaggleSPYIngestor(output_dir=str(stage_root), symbol=symbol, quarantine_dir=work / "quarantine" / symbol)
     ing.audit_manifest_path = work / f"{symbol.lower()}_ingestion_quality_audit.json"
     all_stats: list[dict] = []
     files = 0
-    for arc in sorted(archives.glob("*.7z")):
+    for arc in arcs:
         tmp = work / "raw"
         shutil.rmtree(tmp, ignore_errors=True)
         for txt in unpack(arc, tmp):
@@ -141,20 +154,24 @@ def ingest(symbol: str, archives: Path, out: Path, work: Path, replace: bool) ->
             files += 1
             if cleaned.empty:
                 continue
-            pq = work / "clean.parquet"
+            pq = work / f"{txt.stem}.parquet"        # the ingestor names its quarantine file and audit entry after this: one per month
             cleaned.to_parquet(pq, index=False)
             ing.ingest_file(pq)
+            pq.unlink()
         shutil.rmtree(tmp, ignore_errors=True)
         print(f"{arc.name}: {len(all_stats)} quote dates so far", flush=True)
-    write_days(all_stats)
-    conform(stage / symbol)
-    verify(symbol, stage / symbol, all_stats)
+    write_days(all_stats, days_csv)
+    conform(stage_root / symbol)
+    n = verify(symbol, stage_root / symbol, all_stats)
+    if n == 0:
+        raise SystemExit("nothing was written (no session with a usable quote): refusing to publish an empty folder")
+    if have and n < have and not allow_shrink:
+        raise SystemExit(f"this run has {n} sessions, the folder it would replace has {have}: refusing (--allow-shrink to publish anyway)")
     if final.exists():
-        shutil.rmtree(out / f"{symbol}.prev", ignore_errors=True)
-        final.rename(out / f"{symbol}.prev")
-    out.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(stage / symbol), str(final))
-    print(f"wrote {len(list(final.glob('*.parquet')))} sessions to {final} from {files} monthly files")
+        final.rename(prev)
+    (stage_root / symbol).rename(final)
+    shutil.rmtree(stage_root, ignore_errors=True)
+    print(f"wrote {n} sessions to {final} from {files} monthly files; per-day table {days_csv}")
 
 
 def conform(folder: Path) -> None:
@@ -170,17 +187,19 @@ def conform(folder: Path) -> None:
             pq.write_table(t.select(EXPECTED_SCHEMA).cast(target), p)
 
 
-def write_days(stats: list[dict]) -> None:
-    DAYS_CSV.parent.mkdir(parents=True, exist_ok=True)
+def write_days(stats: list[dict], path: Path) -> None:
+    if not stats:
+        raise SystemExit("no quote date in any file")
+    path.parent.mkdir(parents=True, exist_ok=True)
     cols = list(stats[0])
-    with DAYS_CSV.open("w", newline="") as f:
+    with path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         for r in sorted(stats, key=lambda r: r["date"]):
             w.writerow({**r, "spot": f"{r['spot']:.4f}"})
 
 
-def verify(symbol: str, folder: Path, stats: list[dict]) -> None:
+def verify(symbol: str, folder: Path, stats: list[dict]) -> int:
     """What is on disk is what the rules said: the schema, the OCC format, the sessions, the row counts, one spot per file. SystemExit on any miss."""
     import pyarrow.parquet as pq
     expected = {r["date"]: r["written"] for r in stats if r["session"] and r["written"]}
@@ -205,17 +224,32 @@ def verify(symbol: str, folder: Path, stats: list[dict]) -> None:
     if problems:
         raise SystemExit("verification failed:\n  " + "\n  ".join(problems[:20]))
     print(f"verified {len(files)} files: schema, OCC, row counts, one spot and timestamp per file, quotes")
+    return len(files)
 
 
 # ---- the report ----------------------------------------------------------------------------------------------------------------------------
+
+def vendor_note(symbol: str, nyse: set[str], have: set[str], extra: list[str], missing: list[str], compare_dir: Path | None) -> str:
+    """Are the gaps this set's own or the vendor's? Against the SPY files of the same vendor (citronix's set), over the same window."""
+    text = "The gaps and the closed-day snapshots come from the vendor's files, not from this ingest."
+    if compare_dir is None or not compare_dir.is_dir():
+        return text + "\n"
+    spy = {p.stem for p in compare_dir.glob("*.parquet") if min(nyse | have) <= p.stem <= max(nyse | have)}
+    spy_missing, spy_extra = sorted(nyse - spy), sorted(spy - nyse)
+    both, only_spy_lacks = [d for d in missing if d in spy_missing], [d for d in spy_missing if d not in missing]
+    return (text + f" SPY's set from the same vendor ({len(spy)} sessions in this window) lacks {len(both)} of the {len(missing)} days missing here"
+            + (f" and {len(only_spy_lacks)} more ({', '.join(only_spy_lacks)})" if only_spy_lacks else "")
+            + f", and keeps {len(spy_extra)} dates that were not sessions ({', '.join(spy_extra) or 'none'}), not the other {len(extra) - len([d for d in extra if d in spy_extra])} that {symbol}'s files carry"
+            + "; see `worker/vendor/citronix/options_backtester/data/vendor_session_exceptions.json`. The engine simply has no session on a missing day.\n")
+
 
 def pct(a, b) -> str:
     return f"{100.0 * a / b:.2f}%" if b else "-"
 
 
-def report(symbol: str, out: Path, bars: Path | None) -> None:
-    days = pd.read_csv(DAYS_CSV)
-    sess = sorted(nyse_sessions())
+def report(symbol: str, out: Path, bars: Path | None, days_csv: Path, report_md: Path, first: str = FIRST, last: str = LAST, compare_dir: Path | None = None) -> None:
+    days = pd.read_csv(days_csv)
+    sess = sorted(nyse_sessions(first, last))
     kept = days[days["session"] & (days["written"] > 0)]
     nyse = pd.Series(sess)
     have = set(kept["date"])
@@ -229,15 +263,16 @@ def report(symbol: str, out: Path, bars: Path | None) -> None:
     w(f"Source: OptionsDX end-of-day chains, {days['date'].min()} to {days['date'].max()} (as downloaded; `~/data/mich/options-raw/optionsdx/{symbol}/`). "
       f"Converted by `worker/scripts/ingest_optionsdx.py` into per-session parquet files in citronix's schema at `~/data/mich/options/{symbol}/`. "
       f"Every number below is computed from `docs/{symbol.lower()}-ingest-days.csv` (one row per vendor quote date) and the written files; "
-      f"`python scripts/ingest_optionsdx.py report` regenerates this file.\n")
+      f"`scripts/ingest_optionsdx.py report --days-csv docs/{symbol.lower()}-ingest-days.csv --report docs/{symbol.lower()}-data-quality.md` regenerates this file.\n")
     w("## Rules applied\n")
     w("| | Rule | Effect |\n|---|---|---|")
     n_nonsession = int((~days["session"]).sum())
     w(f"| R1 | A quote date that is not an NYSE session is dropped whole. | {n_nonsession} dates, {int(days[~days['session']]['raw_rows'].sum()):,} vendor rows |")
     w(f"| R2 | Strike <= 0, underlying <= 0, or a repeated (date, expiry, strike) row is dropped. | {int(days['bad_strike_or_spot'].sum())} bad rows, {int(days['duplicates'].sum())} duplicates |")
-    cr, za, nn = (int(days[f'call_{k}'].sum() + days[f'put_{k}'].sum()) for k in ("crossed", "zero_ask", "nan"))
+    ks = days[days["session"]]
+    cr, za, nn = (int(ks[f'call_{k}'].sum() + ks[f'put_{k}'].sum()) for k in ("crossed", "zero_ask", "nan"))
     w(f"| R3 | A call or put side is written only if ask > 0 and ask >= bid (citronix's rule). One-sided markets (bid 0, ask > 0) are kept. | {cr:,} crossed, {za:,} zero ask, {nn:,} empty quotes not written |")
-    ivf, dlf = int(days['call_iv_filled'].sum() + days['put_iv_filled'].sum()), int(days['call_delta_filled'].sum() + days['put_delta_filled'].sum())
+    ivf, dlf = int(ks['call_iv_filled'].sum() + ks['put_iv_filled'].sum()), int(ks['call_delta_filled'].sum() + ks['put_delta_filled'].sum())
     w(f"| R4 | Empty IV / greeks get citronix's defaults (IV 0.20, delta +-0.50, other greeks 0), as in the SPY set; vendor IV <= 0 is kept. | {ivf:,} IVs, {dlf:,} deltas filled |")
     w("| R5 | Nothing else is invented: no chain for a missing day, no interpolated price. | |\n")
     tot_valid = int(days[days['session']]['written'].sum())
@@ -262,8 +297,7 @@ def report(symbol: str, out: Path, bars: Path | None) -> None:
     w("Vendor dates dropped by R1 (the exchange was closed): " + (", ".join(extra) or "none") + ".")
     if dropped_other:
         w("Sessions with a vendor file but nothing writable: " + ", ".join(dropped_other) + ".")
-    w("\nThe gaps and the closed-day snapshots come from the vendor, not from this ingest: SPY's set from the same vendor has the same missing days (and 2012-10-29/30 and 2018-12-05 kept as sessions; "
-      "see `worker/vendor/citronix/options_backtester/data/vendor_session_exceptions.json`). The engine simply has no session on a missing day.\n")
+    w("\n" + vendor_note(symbol, set(sess), have, extra, missing, compare_dir))
     w("## Quote quality (per side, kept sessions)\n")
     k = days[days["session"]]
     w("| | Calls | Puts |\n|---|---|---|")
@@ -281,8 +315,8 @@ def report(symbol: str, out: Path, bars: Path | None) -> None:
     w("")
     L += core_region_section(symbol, out)
     L += spot_section(symbol, kept, bars)
-    REPORT_MD.write_text("\n".join(L) + "\n")
-    print(f"wrote {REPORT_MD}")
+    report_md.write_text("\n".join(L) + "\n")
+    print(f"wrote {report_md}")
 
 
 def core_region_section(symbol: str, out: Path) -> list[str]:
@@ -293,6 +327,7 @@ def core_region_section(symbol: str, out: Path) -> list[str]:
     one = 0
     spread: list[float] = []
     atm_days = atm_bad = 0
+    cov: dict[str, list[tuple[float, float]]] = {}      # year -> per session (call overshoot, put overshoot) in percentage points; nan = no strike listed
     for p in sorted(folder.glob("*.parquet")):
         d = pq.read_table(p).to_pandas()
         day = date.fromisoformat(p.stem)
@@ -311,11 +346,31 @@ def core_region_section(symbol: str, out: Path) -> list[str]:
         iv = e[e["strike"] == a]["implied_volatility"]
         atm_days += 1
         atm_bad += int(not (iv > 0).any())
+        # the strike a 95/110 collar gets: the expiry nearest 30 days among 20..55 (as the engine), the call snapped up from 110% of spot, the put down from 95%
+        win = d[dte.between(20, 55)]
+        if len(win):
+            exps = pd.Series(win["expiration_date"].unique())
+            ex = exps.iloc[((pd.to_datetime(exps) - pd.Timestamp(day)).dt.days - 30).abs().argmin()]
+            sub = win[win["expiration_date"] == ex]
+            S = float(sub["underlying_price"].iloc[0])
+            ck, pk = sub[sub["option_type"] == "call"]["strike"], sub[sub["option_type"] == "put"]["strike"]
+            c_ok, p_ok = ck[ck >= 1.10 * S - 1e-4], pk[pk <= 0.95 * S + 1e-4]
+            cov.setdefault(p.stem[:4], []).append((100 * (float(c_ok.min()) / S - 1.10) if len(c_ok) else float("nan"), 100 * (0.95 - float(p_ok.max()) / S) if len(p_ok) else float("nan")))
     sp = np.array(spread)
+    rows = []
+    for y, v in sorted(cov.items()):
+        c, q = np.array([x[0] for x in v]), np.array([x[1] for x in v])
+        rows.append(f"| {y} | {len(v)} | {pct(int((c > 1.0).sum()), len(v))} | {np.nanmedian(c):.2f} | {pct(int((q > 1.0).sum()), len(v))} | {np.nanmedian(q):.2f} |")
+    allc, allq = np.array([x[0] for v in cov.values() for x in v]), np.array([x[1] for v in cov.values() for x in v])
+    rows.append(f"| **All** | {len(allc)} | {pct(int((allc > 1.0).sum()), len(allc))} | {np.nanmedian(allc):.2f} | {pct(int((allq > 1.0).sum()), len(allq))} | {np.nanmedian(allq):.2f} |")
     return ["## Where strategies trade (strikes 80-120% of spot, 20-45 days to expiry)\n",
             f"Rows: {n:,}. Zero bid (one-sided): {pct(one, n)}. IV <= 0: {pct(ivbad, n)}. IV exactly 0.20 (mostly fills): {pct(ivfill, n)}. Delta exactly +-0.50: {pct(dl, n)}. "
             f"Relative bid-ask spread of two-sided quotes: median {100 * np.median(sp):.2f}%, 90th percentile {100 * np.percentile(sp, 90):.2f}%. "
-            f"Days whose at-the-money IV (the 30-day expiry, strike nearest spot) has no positive value: {atm_bad} of {atm_days}.\n"]
+            f"Days whose at-the-money IV (the 30-day expiry, strike nearest spot) has no positive value: {atm_bad} of {atm_days}.\n",
+            "## The strikes a 95/110 collar actually gets\n",
+            "A leg is asked for a percent of spot and takes the nearest listed strike on the right side of it (call: first strike at or above 110%; put: last at or below 95%), in the expiry nearest 30 days "
+            "among 20-55. Where the chain is sparse that strike lies further out than asked. Per session (the sample: every session, not a trace of the engine), the gap beyond the target in percentage points:\n",
+            "| Year | Sessions | Call more than 1 pt above 110% | Median call gap (pts) | Put more than 1 pt below 95% | Median put gap (pts) |\n|---|---|---|---|---|---|", *rows, ""]
 
 
 def spot_section(symbol: str, kept: pd.DataFrame, bars: Path | None) -> list[str]:
@@ -344,17 +399,29 @@ def main() -> None:
     ap.add_argument("--symbol", default="QQQ")
     ap.add_argument("--archives", type=Path, default=Path.home() / "data/mich/options-raw/optionsdx/QQQ")
     ap.add_argument("--out", type=Path, default=Path.home() / "data/mich/options", help="root; files go to <out>/<SYMBOL>/")
-    ap.add_argument("--work", type=Path, default=None, help="scratch folder (unpacked archives, staging, quarantine); default a temp dir")
-    ap.add_argument("--replace", action="store_true", help="rebuild an existing <out>/<SYMBOL>/ (old one kept as <SYMBOL>.prev)")
+    ap.add_argument("--work", type=Path, default=None, help="scratch folder (unpacked archives, quarantine, audit); default a temp dir, removed when the run succeeds")
+    ap.add_argument("--replace", action="store_true", help="rebuild an existing <out>/<SYMBOL>/ (old one kept as <SYMBOL>.prev, which must not exist)")
+    ap.add_argument("--allow-shrink", action="store_true", help="publish even if the new set has fewer sessions than the folder it replaces")
+    ap.add_argument("--days-csv", type=Path, default=None, help="the per-day table: written by ingest, read by report (default <work>/<symbol>-ingest-days.csv for ingest, docs/<symbol>-ingest-days.csv for report)")
+    ap.add_argument("--report", type=Path, default=None, help="where report writes (default docs/<symbol>-data-quality.md)")
+    ap.add_argument("--first", default=FIRST, help="first day of the NYSE calendar the sessions are checked against (the vendor window; default 2012-01-01 = QQQ)")
+    ap.add_argument("--last", default=LAST)
+    ap.add_argument("--compare", type=Path, default=Path.home() / "code/MikeEstMXM/citronix-f1/options_backtester/fixtures/options_data/SPY", help="SPY's per-session files, for the vendor-gaps note")
     ap.add_argument("--bars", type=Path, default=Path.home() / "data/mich/nasdaq/bars/adjustment=raw/letter=Q/part-0.parquet")
     a = ap.parse_args()
     sym = a.symbol.upper()
+    low = sym.lower()
     if a.cmd == "ingest":
+        own = a.work is None
         work = a.work or Path(tempfile.mkdtemp(prefix=f"ingest-{sym}-"))
         work.mkdir(parents=True, exist_ok=True)
-        ingest(sym, a.archives, a.out, work, a.replace)
+        ingest(sym, a.archives, a.out, work, a.replace, a.allow_shrink, a.days_csv or work / f"{low}-ingest-days.csv", a.first, a.last)
+        if own and a.days_csv:
+            shutil.rmtree(work, ignore_errors=True)
+        elif own:
+            print(f"scratch kept at {work} (it holds the per-day table); delete it when done")
     else:
-        report(sym, a.out, a.bars)
+        report(sym, a.out, a.bars, a.days_csv or REPO / "docs" / f"{low}-ingest-days.csv", a.report or REPO / "docs" / f"{low}-data-quality.md", a.first, a.last, a.compare)
 
 
 if __name__ == "__main__":

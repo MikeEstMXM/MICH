@@ -7,7 +7,7 @@ import copy
 from .spec import validate
 
 _COLLAR = {
-    "version": 1, "name": "Collar 95/110", "core": {"spy_pct": 100}, "dte": 30,
+    "version": 2, "underlying": "SPY", "name": "Collar 95/110", "core": {"pct": 100}, "dte": 30,
     "legs": [
         {"side": "buy", "type": "put", "strike": {"pct_of_spot": 95, "snap": "down"}, "qty": {"per_100_shares": 1}},
         {"side": "sell", "type": "call", "strike": {"pct_of_spot": 110, "snap": "up"}, "qty": {"per_100_shares": 1}},
@@ -15,12 +15,12 @@ _COLLAR = {
     "when": {}, "execution": {"slippage": 0, "no_quote": "use_last"},
 }
 _PARTIAL = {
-    "version": 1, "name": "Partial covered call", "core": {"spy_pct": 100}, "dte": 30,
+    "version": 2, "underlying": "SPY", "name": "Partial covered call", "core": {"pct": 100}, "dte": 30,
     "legs": [{"side": "sell", "type": "call", "strike": {"pct_of_spot": 110}, "qty": {"per_100_shares": 0.4}}],
     "when": {}, "execution": {"slippage": 0.05, "no_quote": "skip"},
 }
 _PUT_SPREAD_COLLAR = {
-    "version": 1, "name": "Put-spread collar", "core": {"spy_pct": 100}, "dte": 30,
+    "version": 2, "underlying": "SPY", "name": "Put-spread collar", "core": {"pct": 100}, "dte": 30,
     "legs": [
         {"side": "buy", "type": "put", "strike": {"pct_of_spot": 95}, "qty": {"per_100_shares": 1}},
         {"side": "sell", "type": "put", "strike": {"pct_of_spot": 80}, "qty": {"per_100_shares": 1}},
@@ -28,7 +28,7 @@ _PUT_SPREAD_COLLAR = {
     ],
     "when": {}, "execution": {"slippage": 0.05, "no_quote": "use_last_or_zero"},
 }
-_BLANK = {"version": 1, "name": "", "core": {"spy_pct": 100}, "dte": 30, "legs": [], "when": {}, "execution": {"slippage": 0.05, "no_quote": "skip"}}
+_BLANK = {"version": 2, "underlying": "SPY", "name": "", "core": {"pct": 100}, "dte": 30, "legs": [], "when": {}, "execution": {"slippage": 0.05, "no_quote": "skip"}}
 
 # id, label, one line, built-in it reproduces (None for blank), spec
 _ALL = [

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-BASE = {"version": 1, "core": {"spy_pct": 100}, "legs": []}
+BASE = {"version": 2, "core": {"pct": 100}, "legs": []}
 
 
 def leg(side="sell", type_="call", strike=None, qty=None, exit_=None):
@@ -15,7 +15,7 @@ def leg(side="sell", type_="call", strike=None, qty=None, exit_=None):
 
 def spec(*legs, core=100, when=None, execution=None, name=None, dte=None, **extra):
     s = copy.deepcopy(BASE)
-    s["core"] = {"spy_pct": core}
+    s["core"] = {"pct": core}
     s["legs"] = [copy.deepcopy(l) for l in legs]
     if when is not None:
         s["when"] = when

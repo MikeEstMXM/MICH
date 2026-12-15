@@ -24,8 +24,8 @@ def test_every_template_is_valid_and_already_normalised():
 
 
 def test_minimal_spec_and_defaults_are_filled_in():
-    out = sp.validate({"version": 1, "core": {"spy_pct": 100}})
-    assert out == {"version": 1, "name": "", "core": {"spy_pct": 100}, "dte": 30, "legs": [], "when": {},
+    out = sp.validate({"version": 2, "core": {"pct": 100}})
+    assert out == {"version": 2, "name": "", "underlying": "SPY", "core": {"pct": 100}, "dte": 30, "legs": [], "when": {},
                    "execution": {"slippage": 0.05, "no_quote": "skip"}}
 
 
@@ -43,27 +43,28 @@ def test_validation_does_not_change_its_argument_and_is_idempotent():
 
 @pytest.mark.parametrize("bad_spec,field", [
     ([], ""), ("x", ""), (None, ""),
-    ({"core": {"spy_pct": 100}}, "version"),
-    ({"version": 2, "core": {"spy_pct": 100}}, "version"),
-    ({"version": True, "core": {"spy_pct": 100}}, "version"),
-    ({"version": 1}, "core"),
-    ({"version": 1, "core": []}, "core"),
-    ({"version": 1, "core": {}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": 101}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": -1}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": "100"}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": True}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": float("nan")}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": float("inf")}}, "core.spy_pct"),
-    ({"version": 1, "core": {"spy_pct": 100, "qqq_pct": 5}}, "core.qqq_pct"),
-    ({"version": 1, "core": {"spy_pct": 100}, "extra": 1}, "extra"),
-    ({"version": 1, "core": {"spy_pct": 100}, "name": 5}, "name"),
-    ({"version": 1, "core": {"spy_pct": 100}, "name": "x" * 41}, "name"),
-    ({"version": 1, "core": {"spy_pct": 100}, "name": "a\nb"}, "name"),
-    ({"version": 1, "core": {"spy_pct": 100}, "legs": {}}, "legs"),
-    ({"version": 1, "core": {"spy_pct": 100}, "legs": [5]}, "legs[0]"),
-    ({"version": 1, "core": {"spy_pct": 100}, "when": []}, "when"),
-    ({"version": 1, "core": {"spy_pct": 100}, "execution": 3}, "execution"),
+    ({"core": {"pct": 100}}, "version"),
+    ({"version": 3, "core": {"pct": 100}}, "version"),
+    ({"version": 0, "core": {"pct": 100}}, "version"),
+    ({"version": True, "core": {"pct": 100}}, "version"),
+    ({"version": 2}, "core"),
+    ({"version": 2, "core": []}, "core"),
+    ({"version": 2, "core": {}}, "core.pct"),
+    ({"version": 2, "core": {"pct": 101}}, "core.pct"),
+    ({"version": 2, "core": {"pct": -1}}, "core.pct"),
+    ({"version": 2, "core": {"pct": "100"}}, "core.pct"),
+    ({"version": 2, "core": {"pct": True}}, "core.pct"),
+    ({"version": 2, "core": {"pct": float("nan")}}, "core.pct"),
+    ({"version": 2, "core": {"pct": float("inf")}}, "core.pct"),
+    ({"version": 2, "core": {"pct": 100, "qqq_pct": 5}}, "core.qqq_pct"),
+    ({"version": 2, "core": {"pct": 100}, "extra": 1}, "extra"),
+    ({"version": 2, "core": {"pct": 100}, "name": 5}, "name"),
+    ({"version": 2, "core": {"pct": 100}, "name": "x" * 41}, "name"),
+    ({"version": 2, "core": {"pct": 100}, "name": "a\nb"}, "name"),
+    ({"version": 2, "core": {"pct": 100}, "legs": {}}, "legs"),
+    ({"version": 2, "core": {"pct": 100}, "legs": [5]}, "legs[0]"),
+    ({"version": 2, "core": {"pct": 100}, "when": []}, "when"),
+    ({"version": 2, "core": {"pct": 100}, "execution": 3}, "execution"),
 ])
 def test_refused_with_the_field_named(bad_spec, field):
     e = bad(bad_spec)
@@ -71,7 +72,7 @@ def test_refused_with_the_field_named(bad_spec, field):
 
 
 def test_nothing_to_run_is_refused():
-    assert "core.spy_pct" in fields(bad(spec(core=0)))
+    assert "core.pct" in fields(bad(spec(core=0)))
 
 
 def test_at_most_four_legs():
@@ -124,11 +125,11 @@ def test_a_bought_option_cannot_lose_more_than_its_cost_and_a_sold_one_cannot_ea
 
 
 @pytest.mark.parametrize("when,field", [
-    ({"spy_vs_sma": {"side": "up", "days": 50}}, "when.spy_vs_sma.side"),
-    ({"spy_vs_sma": {"side": "above", "days": 4}}, "when.spy_vs_sma.days"),
-    ({"spy_vs_sma": {"side": "above", "days": 401}}, "when.spy_vs_sma.days"),
-    ({"spy_vs_sma": {"side": "above"}}, "when.spy_vs_sma.days"),
-    ({"spy_vs_sma": {"side": "above", "days": 50, "x": 1}}, "when.spy_vs_sma.x"),
+    ({"vs_sma": {"side": "up", "days": 50}}, "when.vs_sma.side"),
+    ({"vs_sma": {"side": "above", "days": 4}}, "when.vs_sma.days"),
+    ({"vs_sma": {"side": "above", "days": 401}}, "when.vs_sma.days"),
+    ({"vs_sma": {"side": "above"}}, "when.vs_sma.days"),
+    ({"vs_sma": {"side": "above", "days": 50, "x": 1}}, "when.vs_sma.x"),
     ({"iv": {"side": "below", "pct": 4}}, "when.iv.pct"),
     ({"iv": {"side": "below", "pct": 151}}, "when.iv.pct"),
     ({"iv": {"pct": 20}}, "when.iv.side"),
@@ -140,8 +141,8 @@ def test_when_conditions_are_checked(when, field):
 
 
 def test_when_accepts_both_conditions():
-    out = sp.validate(spec(when={"spy_vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25.0}}))
-    assert out["when"] == {"spy_vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25}}
+    out = sp.validate(spec(when={"vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25.0}}))
+    assert out["when"] == {"vs_sma": {"side": "above", "days": 50}, "iv": {"side": "below", "pct": 25}}
 
 
 @pytest.mark.parametrize("ex,field", [({"slippage": -0.1}, "execution.slippage"), ({"slippage": 1.5}, "execution.slippage"),
@@ -205,13 +206,13 @@ def test_duplicate_and_cancelling_legs_are_refused():
 
 def test_all_problems_are_reported_not_just_the_first():
     e = bad(spec(leg("hold", "put"), leg("buy", "call", {"pct_of_spot": 10}), core=150))
-    assert {"core.spy_pct", "legs[0].side", "legs[1].strike.pct_of_spot"} <= set(fields(e))
+    assert {"core.pct", "legs[0].side", "legs[1].strike.pct_of_spot"} <= set(fields(e))
 
 
 # ---- identity ------------------------------------------------------------------------------------------------------------
 def test_errors_know_their_leg():
     e = bad(spec(leg("buy", "put", {"pct_of_spot": 10}), leg("hold", "put"), core=500))
-    assert {(x["field"], x["leg"]) for x in e.errors} >= {("core.spy_pct", None), ("legs[0].strike.pct_of_spot", 0), ("legs[1].side", 1)}
+    assert {(x["field"], x["leg"]) for x in e.errors} >= {("core.pct", None), ("legs[0].strike.pct_of_spot", 0), ("legs[1].side", 1)}
 
 
 def test_hash_ignores_name_and_spelling():
@@ -244,8 +245,8 @@ def test_dates():
 # ---- found by the independent review ---------------------------------------------------------------------------------------------
 def test_a_json_integer_too_big_for_a_float_is_a_refusal_not_a_crash():
     s = spec(leg("buy", "put", {"pct_of_spot": 95}))
-    s["core"]["spy_pct"] = 10 ** 400
-    assert "core.spy_pct" in fields(bad(s))
+    s["core"]["pct"] = 10 ** 400
+    assert "core.pct" in fields(bad(s))
     s = spec(leg("buy", "put", {"pct_of_spot": 95}))
     s["dte"] = 10 ** 400
     assert "dte" in fields(bad(s))

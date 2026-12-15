@@ -12,11 +12,23 @@ import math
 from .spec import validate
 
 ASSUMPTIONS = {"model": "Black-Scholes", "volatility": 0.20, "rate": 0.04, "dividend_yield": 0.013,
-               "note": "Premiums are estimated at 20% volatility; the backtest uses the real quotes."}
-RANGE_PCT = 30      # SPY move shown: -30% .. +30%
+               "note": "Premiums are estimated at 20% volatility; the backtest uses the real quotes."}   # SPY's: the default
+# One fixed, stated set per symbol (QQQ is the more volatile and yields less). Round numbers, not fitted: the shape is exact, the height an estimate.
+ASSUMPTIONS_BY = {
+    "SPY": ASSUMPTIONS,
+    "QQQ": {"model": "Black-Scholes", "volatility": 0.25, "rate": 0.04, "dividend_yield": 0.006,
+            "note": "Premiums are estimated at 25% volatility; the backtest uses the real quotes."},
+}
+
+
+def assumptions(underlying: str = "SPY") -> dict:
+    return ASSUMPTIONS_BY[underlying]
+
+
+RANGE_PCT = 30      # the underlying's move shown: -30% .. +30%
 STEP_PCT = 0.5
 # Sizing guard, as the paper trader plans it (paper/mich_paper/config.py, strategies.minimum_allocation):
-PRICE_DRIFT = 0.03       # SPY may be 3% higher by the time the first orders go out: the block must still fit
+PRICE_DRIFT = 0.03       # the price may be 3% higher by the time the first orders go out: the block must still fit
 ENTRY_RESERVE = 0.02     # a new book keeps 2% of its cash out of the strategy's sight (the cushion for later rolls)
 CASH_RESERVE = 25.0      # a book never plans below this
 MAX_BLOCKS = 5000
@@ -48,7 +60,7 @@ def bs_abs_delta(kind: str, S: float, K: float, T: float, vol: float = ASSUMPTIO
     return math.exp(-q * T) * (_ncdf(d1) if kind == "call" else _ncdf(-d1))
 
 
-def strike_of(leg: dict, S0: float, dte: int) -> float:
+def strike_of(leg: dict, S0: float, dte: int, a: dict = ASSUMPTIONS) -> float:
     """The strike this leg would pick at spot S0, on the listed grid (whole dollars; snap down/up/nearest as the backtest does)."""
     s = leg["strike"]
     if "pct_of_spot" in s:
@@ -60,7 +72,7 @@ def strike_of(leg: dict, S0: float, dte: int) -> float:
     lo, hi = 0.2 * S0, 5.0 * S0
     for _ in range(80):   # |delta| falls with the strike for a call and rises for a put
         mid = 0.5 * (lo + hi)
-        d = bs_abs_delta(leg["type"], S0, mid, T)
+        d = bs_abs_delta(leg["type"], S0, mid, T, a["volatility"], a["rate"], a["dividend_yield"])
         if (d > target) == (leg["type"] == "call"):
             lo = mid
         else:
@@ -70,10 +82,12 @@ def strike_of(leg: dict, S0: float, dte: int) -> float:
 
 def _legs_priced(s: dict, S0: float) -> list[dict]:
     T = s["dte"] / 365.0
+    a = assumptions(s["underlying"])
+    v, r, q = a["volatility"], a["rate"], a["dividend_yield"]
     out = []
     for l in s["legs"]:
-        K = strike_of(l, S0, s["dte"])
-        out.append({**l, "K": K, "prem": bs_price(l["type"], S0, K, T), "delta": bs_abs_delta(l["type"], S0, K, T)})
+        K = strike_of(l, S0, s["dte"], a)
+        out.append({**l, "K": K, "prem": bs_price(l["type"], S0, K, T, v, r, q), "delta": bs_abs_delta(l["type"], S0, K, T, v, r, q)})
     return out
 
 
@@ -89,10 +103,10 @@ def _budget_frac(l: dict, dte: int) -> float:
 
 
 def payoff(spec: dict, spot: float) -> dict:
-    """P&L as a fraction of capital over SPY moves of -30%..+30% (0.5% steps) at the shared expiry."""
+    """P&L as a fraction of capital over moves of the underlying of -30%..+30% (0.5% steps) at the shared expiry."""
     s = validate(spec)
     S0 = float(spot)
-    f = s["core"]["spy_pct"] / 100.0
+    f = s["core"]["pct"] / 100.0
     legs = _legs_priced(s, S0)
     notes: list[str] = []
     if any(l["exit"]["type"] != "expiry" for l in legs):
@@ -137,7 +151,7 @@ def facts(spec: dict, spot: float = 100.0) -> list[dict]:
             b = legs[j]
             if a["type"] == b["type"] and a["K"] == b["K"]:
                 out.append({"leg": i, "text": f"Same contract as leg {j + 1} today: that cycle would not trade", "blocking": False})
-    f = s["core"]["spy_pct"] / 100.0
+    f = s["core"]["pct"] / 100.0
     cost = 0.0   # net premium paid in one cycle, as a fraction of capital (negative = a credit)
     for l in legs:
         sgn = 1 if l["side"] == "buy" else -1
@@ -154,13 +168,13 @@ def facts(spec: dict, spot: float = 100.0) -> list[dict]:
 def min_capital(spec: dict, spot: float) -> dict:
     """The smallest capital at which the strategy would open every one of its legs at `spot`.
 
-    Same guard as the paper trader: whole 100-share blocks, SPY allowed to be 3% higher at the fill, 2% of the cash kept back as a
+    Same guard as the paper trader: whole 100-share blocks, the price allowed to be 3% higher at the fill, 2% of the cash kept back as a
     cushion, 25 dollars never spent. A leg sized per 100 shares rounds to whole contracts (as the backtest does), so a 0.4 call overlay
     needs two blocks before it rounds to one contract; a leg sized by budget needs enough yearly budget for one contract a cycle.
     Estimate: the paper trader's own minimum (from live quotes) is the one that decides a Start.
     """
     s = validate(spec)
-    f = s["core"]["spy_pct"] / 100.0
+    f = s["core"]["pct"] / 100.0
     legs = _legs_priced(s, float(spot))
     per100 = [l for l in legs if "per_100_shares" in l["qty"]]
     budget = [l for l in legs if "risk_budget_pct" in l["qty"]]
@@ -179,8 +193,8 @@ def min_capital(spec: dict, spot: float) -> dict:
             continue
         need_cash = max(need_cash, l["prem"] * 100.0 / _budget_frac(l, s["dte"]))
     if need_cash <= 0:
-        return {**out, "amount": None, "reason": "nothing to size: the strategy holds no SPY and has no legs"}
+        return {**out, "amount": None, "reason": f"nothing to size: the strategy holds no {s['underlying']} and has no legs"}
     amount = need_cash / (1 - ENTRY_RESERVE) + CASH_RESERVE
     out.update({"amount": float(math.ceil(amount / 100.0) * 100), "shares": blocks * 100,
-                "basis": "whole 100-share blocks, SPY up to 3% higher, 2% cash cushion; an estimate"})
+                "basis": f"whole 100-share blocks, {s['underlying']} up to 3% higher, 2% cash cushion; an estimate"})
     return out

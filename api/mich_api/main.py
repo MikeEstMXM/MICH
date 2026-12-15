@@ -69,18 +69,18 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     options = OptionsStore(cfg.options_dir)
     paper = PaperBridge(cfg.paper_dir)
 
-    def spy_spot() -> tuple[float, str]:
-        """SPY's latest real close from the bars (the preview's 'today's price'), looked up at most once an hour."""
-        got = state.get("spy")
+    def spot(symbol: str) -> tuple[float, str]:
+        """The symbol's latest real close from the bars (the preview's 'today's price'), looked up at most once an hour per symbol."""
+        got = state.setdefault("spot", {}).get(symbol)
         if got and time.monotonic() - got[0] < 3600:
             return got[1]
-        last = state["service"].store.last_close("SPY", "raw")
+        last = state["service"].store.last_close(symbol, "raw")
         if last is None:
-            raise ApiError(503, "price_unavailable", "SPY's latest price is not in the data.")
-        state["spy"] = (time.monotonic(), (round(last[0], 2), last[1].isoformat()))
-        return state["spy"][1]
+            raise ApiError(503, "price_unavailable", f"{symbol}'s latest price is not in the data.")
+        state["spot"][symbol] = (time.monotonic(), (round(last[0], 2), last[1].isoformat()))
+        return state["spot"][symbol][1]
 
-    comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spy_spot)
+    comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spot)
 
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
@@ -260,7 +260,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
             meta = {**meta, "strategies": meta["strategies"] + extra["strategies"], "results": meta["results"] + extra["results"],
                     "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}}
         meta = {**meta, "composer": {"enabled": comp.configured and bool(comp.worker.base), "worker_up": comp.worker.health() is not None,
-                                     "date_min": sp_spec.DATA_FIRST, "date_max": sp_spec.DATA_LAST}}
+                                     "date_min": sp_spec.DATA_FIRST, "date_max": sp_spec.DATA_LAST, "symbols": comp.symbols()}}
         return JSONResponse(meta, headers=private)
 
     @app.get("/api/options/result")

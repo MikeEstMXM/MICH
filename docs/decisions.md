@@ -430,6 +430,48 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` (step 2: the engine; the data an
   (3) The preview for QQQ uses today's price ($630-ish: one block is $63k), the backtest the price of each day (QQQ cost $25-$100 in 2012-13): as for SPY, the minimum capital is for today. (4) Preview assumptions for QQQ (25% volatility, 0.6% yield) are round numbers, stated in the response, not fitted.
   (5) Two stores are indexed at start (SPY 3,491 files, about 6 s, plus QQQ's); memory is one column of spots per store.
 
+## QQQ data and screen (branch composer/qqq-data-ui)
+
+Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects/mich-options/design/composer/qqq/spec.md`. Build screenshots (390 and 1440, Day and Dusk): `.../design/composer/qqq/build-shots/`.
+
+- **Ingest (`worker/scripts/ingest_optionsdx.py`).** OptionsDX QQQ end-of-day files (144 monthly .txt in 20 .7z, one row per strike with C_ and P_ columns side by side) become citronix's per-session parquet
+  (`~/data/mich/options/QQQ/<date>.parquet`, the SPY schema, 16:00 New York as 20:00/21:00 UTC). It **reuses citronix's own `KaggleSPYIngestor`** (vendored, unedited) for the writing, OCC symbols and quarantine, so the files match the SPY set
+  by construction; the script adds the vendor-specific part (split calls/puts, the rules below). Rules, each counted in `docs/qqq-ingest-days.csv`:
+  R1 a quote date that is not an NYSE session is dropped whole (12 dates: Sandy 2012-10-29/30, 2018-12-05, nine 2022 holidays);
+  R2 bad strike/spot or a repeated (date, expiry, strike) row is dropped;
+  R3 a side is written only if ask > 0 and ask >= bid (one-sided, bid 0, is kept);
+  R4 empty IV/greeks get citronix's defaults (IV 0.20, delta +-0.50), as in the SPY set, vendor IV <= 0 kept;
+  R5 nothing else is invented.
+  Result: 3,005 sessions of 3,018 NYSE sessions 2012-2023 (13 days the vendor has no file for; SPY's set from the same vendor lacks the same 13), 99.46% of contract quotes written. Report: `docs/qqq-data-quality.md` (regenerate with the script's `report`).
+  Run: `ingest --replace --days-csv docs/qqq-ingest-days.csv` takes about 3 minutes; it stages inside `--out`, verifies the files against the rules, refuses to publish nothing or fewer sessions than the folder it replaces (`--allow-shrink`), and keeps the old folder as `QQQ.prev`.
+  The raw archives are kept, so a re-run reproduces the folder (a second run produced 3,005 files equal to the installed ones). Tests: `worker/tests/test_ingest_optionsdx.py` (rules on a small month, a whole 7z-to-parquet run, DST, the refusals; needs `7z`).
+- **Chain price vs official close.** The chain's `underlying_last` is the 16:00 quote, not the close: against MICH's bars (from 2016) the median gap is 0.009%, the largest 0.88% (2020-03-13). The engine uses the chain's price everywhere (as for SPY); nothing is adjusted.
+- **The strike a leg gets.** A leg is "a percent of spot"; where the chain has no strike on the right side of the target in the expiry the engine picks, `pick_row` takes the nearest listed one, so a "110% call" can be further out.
+  The data-quality report has a table per year (how often and how far); the early years have sparse far-out strikes. It is in the report only, not on the screen (no warnings in the UI: owner decision).
+- **Dividend window (`worker/mich_worker/symbols.py`).** QQQ's first 2012 ex-date is 2012-03-16, after the data starts (2012-01-03), which the "data starts before the dividend series" refusal read as missing dividends.
+  A dividend file may now say `# covers: A..B` (the window it was fetched over; QQQ: 2012-01-01..2023-12-31, written by `fetch_dividends.py`). The window is checked against the file's own ex-dates (an untrue claim is an error) and against both ends of the data.
+- **Gate B on real data: exact.** The QQQ collar through the composer equals citronix's collar logic on the same data on all five periods, max NAV gap $0.00, 0 early assignments on both sides (`scripts/gate_b_table.py`): 2012-2023 CAGR 0.158338 / max DD -0.325227;
+  2012-15 0.174962 / -0.141928; 2016-23 0.136779 / -0.366694; 2020 0.297943 / -0.208180; 2022 -0.259020 / -0.275574.
+  The reference shares the mixin, so `scripts/gate_b_checks.py` adds independent checks (`docs/qqq-gate-b-checks.md`): the benchmark against a series rebuilt from MICH's bars and the dividend file (end value within 0.005%; to the cent with the chain's own price),
+  a collar cycle traced by hand against the chain, and the chain's spot against the bars on 20 random days. Gate A (SPY) unchanged: the three built-ins equal their specs (2010-2023 exact; the known cell PARTIAL_COVERED_CALL 2020 is $0.24).
+- **Code line leads with the index** (`QQQ · +P95 −C110 · 30d`; SPY too); saved strategies carry `underlying` in `/api/options/meta`, so Mine shows the index quietly.
+- **The screen.** Index segment (SPY | QQQ) on Start and in the composer (not drawn when only one index is served); switching keeps the whole spec, clamps custom dates to the draft's own index's data, and relabels the period chips (`2012–23`; the chip keys are unchanged, so pre-runs and links are).
+  A saved strategy switched to another index is a draft with **Save as new** (no Delete); switching back reads Saved again. Words follow the index (Holding, benchmark, payoff axis, settings).
+  A cross-index overlay (an SPY strategy or SPY buy and hold on a QQQ run) is laid on the run's dates by carrying the other series' last value over a day it has no session; its first and last session must be within 7 days of the run's (each vendor file has its own holes).
+  An overlay that cannot be laid over the run's dates stays listed but disabled. The head and the payoff chart take the index from the preview they show, so a switch never shows the new name over the old index's numbers.
+  Files: `web/lib/symbols.ts`, `web/components/compose/IndexBlock.tsx`, `useOverlay.ts`, `web/lib/overlay.ts`.
+- **Deviations from the design:** (1) disabled overlay options (the design lists them as normal ones; running a strategy with no stored result over those dates takes minutes);
+  (2) the Index block is not drawn when only one index is served;
+  (3) on a QQQ strategy's `/options` page, SPY rows on a chip that starts before QQQ's data show a dash instead of their longer-window numbers (design note 3 covers only the other direction, QQQ rows under SPY chips, shown as they are);
+  (4) `?index=` is honoured with `?t=` (or on Start when no draft is kept), either case.
+- **Independent review** (a fresh subagent: 17 findings, 7 deviations). Fixed, with tests where code: the dividend-window change was uncommitted; the ingest wrote the repo's per-day table on every run, kept only the last month's quarantine file,
+  could publish an empty or shorter folder, and had no tests; a stale stored result made the overlay fail instead of running; the overlay failed when the other index lacked the run's first or last day; the head showed the new index's name over the old preview;
+  the custom-date clamp followed the Start selection, not the draft; `?index=qqq`; a leftover switched draft hijacked `?id=`; a long legend label overflowed at 320 px; SPY rows under a QQQ page's 2012–23 chips; the report did not match the generator and had no strike table.
+  **Left, stated:** no hook-level test of `useOverlay` (its rules are pure functions with tests); an overlay run already started is not cancelled on the worker when the person changes the overlay quickly (the answer is ignored; the queue spends 10-40 s);
+  `gate_b_checks.py` re-implements citronix's convention for the benchmark, so it checks the arithmetic and the price source, not the convention.
+- **Risks.** (1) The vendor says <1% field error and >99% completeness and shows no redistribution licence; the data stays on the host. (2) The IV placeholder (0.2) rows exist in this set as in SPY's (counts in the report): a strategy that reads IV on them sees a placeholder.
+  (3) Results from 2012-13 rest on sparse far-out strikes (strike table in the report). (4) Deploy: mount `~/data/mich/options` read-only at `/data/mich/options` on the worker; with no QQQ folder only SPY is offered.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

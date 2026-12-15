@@ -4,8 +4,8 @@ import type { Stats } from "./types";
  *  the client for them, and the small pure helpers the page uses. */
 
 export interface OptionsParam { key: string; label: string; value: string; group?: string }
-/** `mine`, `code_line` and `runs` are only on saved strategies (the composer): `runs` is each standard period's state (pending, queued, running, done, failed). */
-export interface OptionsStrategy { key: string; label: string; description: string; params: OptionsParam[]; mine?: boolean; code_line?: string; created?: string; spec_hash?: string; runs?: Record<string, string> }
+/** `mine`, `underlying`, `code_line` and `runs` are only on saved strategies (the composer): `underlying` is their index (the built-ins are all SPY), `runs` is each standard period's state (pending, queued, running, done, failed). */
+export interface OptionsStrategy { key: string; label: string; description: string; params: OptionsParam[]; mine?: boolean; underlying?: string; code_line?: string; created?: string; spec_hash?: string; runs?: Record<string, string> }
 export interface OptionsPeriod { id: string; label: string; from: string; to: string; sessions: number }
 export interface OptionsMeta {
   generated_at: string; source_commit: string; amount: number;
@@ -15,7 +15,7 @@ export interface OptionsMeta {
   summary: Record<string, Record<string, { cagr: number; max_dd: number } | undefined>>;
   results: { strategy: string; period: string }[];
   /** the composer's state: `enabled` = saved strategies and runs are configured; `date_min`/`date_max` = the dates the data covers */
-  composer?: { enabled: boolean; worker_up: boolean; date_min: string; date_max: string };
+  composer?: { enabled: boolean; worker_up: boolean; date_min: string; date_max: string; symbols?: Record<string, { available: boolean; date_min: string | null; date_max: string | null }> };
 }
 export interface OptionsResult {
   strategy: { key: string; label: string };

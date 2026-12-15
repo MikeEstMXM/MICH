@@ -39,6 +39,9 @@ worker/build.sh --vendor && cd worker && uv sync --python 3.12
 uv run pytest -q                     # synthetic-chain tests always; gate + runner + service tests when CITRONIX_FIXTURES (or the default host path) has the data
 uv run python scripts/gate_table.py  # the correctness table (about 4 minutes)
 uv run python scripts/gate_b_table.py # QQQ collar via the composer vs citronix's collar logic (needs ~/data/mich/options/QQQ)
+uv run python scripts/gate_b_checks.py # independent checks on real QQQ (benchmark vs bars, a traced cycle): output is docs/qqq-gate-b-checks.md
+# QQQ ingest (needs 7z): PYTHONPATH=vendor/citronix uv run --no-project --python 3.12 --with pandas --with pyarrow --with numpy --with exchange_calendars \
+#   python scripts/ingest_optionsdx.py ingest --replace --days-csv ../docs/qqq-ingest-days.csv   (then the same with `report`)
 ```
 Config (env): `MICH_OPTIONS_DIR` /data/mich/options, `MICH_WORKER_PORT` 8080, `MICH_WORKER_HOST` 0.0.0.0, `MICH_WORKER_CACHE` /cache, `MICH_WORKER_JOB_TIMEOUT_S` 240, `MICH_WORKER_MAX_QUEUE` 30,
 `MICH_CITRONIX_COMMIT` (override the commit used in cache keys).

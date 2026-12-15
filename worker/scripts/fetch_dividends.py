@@ -68,6 +68,7 @@ def merge(symbol: str) -> list[tuple[dt.date, float, str]]:
 def render(symbol: str, rows: list[tuple[dt.date, float, str]]) -> str:
     head = [
         f"# {symbol} cash dividends per share by ex-dividend date, {rows[0][0]}..{rows[-1][0]}, fetched {dt.date.today()}",
+        f"# covers: {FIRST.isoformat()}..{LAST.isoformat()} (the window the dividends were fetched over; a quarterly payer's first ex-date can fall weeks after the window opens)",
         "# Built by worker/scripts/fetch_dividends.py: Nasdaq (api.nasdaq.com, 5 decimals) where it has the date, else Yahoo Finance (3 decimals).",
         "# Includes the 2023-12-27 distribution (cash paid to holders; Alpaca calls it special). Documented in docs/decisions.md > Per-symbol data.",
         "ex_date,amount,source",

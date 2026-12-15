@@ -125,8 +125,9 @@ out-of-sync / account-reset states with Re-initialise. Files: `web/components/Pa
 
 ## Strategy composer (private)
 
-Compose a SPY options strategy from blocks (core, up to four legs, optional conditions), preview it, backtest it on 2010-2023 and save it next to the
-built-ins. Spec: `docs/composer-spec.md`. Plan: `~/boss/projects/mich-options/composer-plan.md`; design: `~/boss/projects/mich-options/design/composer/spec.md`.
+Compose an SPY or QQQ options strategy (one index per strategy) from blocks (core, up to four legs, optional conditions), preview it, backtest it (SPY 2010-2023, QQQ 2012-2023) and save it next to the
+built-ins. QQQ data: `worker/scripts/ingest_optionsdx.py` turns the OptionsDX files into `~/data/mich/options/QQQ/` (report `docs/qqq-data-quality.md`; how and why: `docs/decisions.md` > QQQ data and screen).
+The worker mounts `~/data/mich/options` read-only; without a QQQ folder only SPY is offered. Spec: `docs/composer-spec.md`. Plan: `~/boss/projects/mich-options/composer-plan.md`; design: `~/boss/projects/mich-options/design/composer/spec.md`.
 Built: the spec, the compiler, the worker, the API and the screen `/options/compose` (web). Not deployed from here.
 
 - `api/mich_composer/` (stdlib only): the spec (`spec.py`), the sentence and code line (`describe.py`), the preview (`preview.py`: payoff curve, per-leg strike and premium today, minimum

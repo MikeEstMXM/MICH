@@ -177,7 +177,7 @@ def test_preview_returns_the_curve_the_sentence_the_legs_and_the_minimum(client,
     r = post(client, "/api/options/preview", {"spec": COLLAR}, H)
     assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
     j = r.json()
-    assert j["sentence"] == "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above." and j["code_line"] == "+P95 \u2212C110 \u00b7 30d"
+    assert j["sentence"] == "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above." and j["code_line"] == "SPY \u00b7 +P95 \u2212C110 \u00b7 30d"
     assert len(j["curve"]) == 121 and j["curve"][0] == {"move": -0.3, "pnl": j["curve"][0]["pnl"]} and j["spot"] == 707.1 and j["spot_as_of"] == "2026-12-11"
     assert [(l["leg"], l["strike"]) for l in j["legs"]] == [(0, 671.0), (1, 778.0)] and all(l["premium"] > 0 and l["strike_pct"] for l in j["legs"])
     assert j["min_capital"]["amount"] and 70_000 < j["min_capital"]["amount"] < 80_000 and j["min_capital"]["spot_as_of"] == "2026-12-11"
@@ -302,7 +302,7 @@ def test_saving_creates_a_strategy_and_prefills_the_standard_periods(client, H, 
     assert r.status_code == 201
     s = r.json()
     assert s["id"].startswith("MINE_") and len(s["id"]) == 13 and s["name"] == "My collar" and s["spec"]["name"] == "My collar"
-    assert s["code_line"] == "+P95 \u2212C110 \u00b7 30d" and set(s["runs"]) == {"2020", "2010-2015"} and s["created"]
+    assert s["code_line"] == "SPY \u00b7 +P95 \u2212C110 \u00b7 30d" and set(s["runs"]) == {"2020", "2010-2015"} and s["created"]
     done = all_done(client, H)[0]
     assert {p: v["status"] for p, v in done["runs"].items()} == {"2020": "done", "2010-2015": "done"} and done["runs"]["2020"]["cagr"] is not None
     periods = {p["id"]: p for p in client.get("/api/options/meta", headers=H()).json()["periods"]}
@@ -314,7 +314,7 @@ def test_saved_strategies_appear_in_meta_as_mine_and_serve_results(client, H):
     all_done(client, H)
     meta = client.get("/api/options/meta", headers=H()).json()
     mine = [s for s in meta["strategies"] if s.get("mine")]
-    assert [m["key"] for m in mine] == [sid] and mine[0]["label"] == "My collar" and mine[0]["code_line"] and mine[0]["runs"] == {"2020": "done", "2010-2015": "done"}
+    assert [m["key"] for m in mine] == [sid] and mine[0]["label"] == "My collar" and mine[0]["code_line"] and mine[0]["underlying"] == "SPY" and mine[0]["runs"] == {"2020": "done", "2010-2015": "done"}
     assert {s["key"] for s in meta["strategies"]} >= {"SPY_30D_95_110_COLLAR", "TREND_PUT_SPREAD", sid}
     assert meta["summary"]["2020"][sid]["cagr"] is not None and meta["summary"]["2020"][sid]["max_dd"] < 0 and meta["summary"]["2020"]["SPY_30D_95_110_COLLAR"]["cagr"] is not None
     assert {"strategy": sid, "period": "2020"} in meta["results"]
@@ -360,7 +360,7 @@ def test_save_overwrites_by_id(client, H, worker):
     assert rename.status_code == 200 and rename.json()["id"] == sid and rename.json()["name"] == "Renamed"
     assert all(v["status"] == "done" for v in rename.json()["runs"].values()) and len(worker.runner.calls) == n    # a rename keeps the results
     changed = save(client, H, name="Renamed", spec=PSC, id=sid)
-    assert changed.status_code == 200 and changed.json()["code_line"].startswith("+P95 \u2212P80")
+    assert changed.status_code == 200 and changed.json()["code_line"].startswith("SPY \u00b7 +P95 \u2212P80")
     all_done(client, H)
     assert len(worker.runner.calls) == n + 2 and len(listing(client, H)) == 1                                # new spec: new pre-runs, same id
     assert save(client, H, name="A", spec=COLLAR, id="MINE_0123ABCD").status_code == 404
@@ -487,7 +487,7 @@ def test_a_qqq_preview_speaks_qqq_and_asks_for_qqq_s_price(settings, tmp_path, a
     with make_client(settings, tmp_path, access, key, worker_qqq.url, spot=lambda sym: (asked.append(sym), (631.8, "2026-12-14"))[1]) as c:
         j = post(c, "/api/options/preview", {"spec": QQQ_COLLAR}, H).json()
         assert asked == ["QQQ"] and j["spot"] == 631.8 and j["underlying"] == "QQQ"
-        assert j["sentence"].startswith("Hold QQQ. Every 30 days") and j["params"][0]["label"] == "QQQ held" and j["code_line"] == "+P95 \u2212C110 \u00b7 30d"
+        assert j["sentence"].startswith("Hold QQQ. Every 30 days") and j["params"][0]["label"] == "QQQ held" and j["code_line"] == "QQQ \u00b7 +P95 \u2212C110 \u00b7 30d"
         assert j["assumptions"]["volatility"] == 0.25 and "25%" in j["assumptions"]["note"] and "QQQ move" in j["basis"]
         assert j["legs"][0]["strike"] == 600.0 and j["min_capital"]["amount"] > 63_000     # 95% of 631.8, snapped down; one block of QQQ is $63k
         spy = post(c, "/api/options/preview", {"spec": COLLAR}, H).json()

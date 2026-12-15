@@ -30,8 +30,8 @@ const key = (e: KeyboardEvent): number => (e.key === "ArrowRight" || e.key === "
 
 /** A leg's strike on a price line, 70%..130% of spot: the other legs' strikes as faint dots, the handle filled for a bought leg and a ring for a sold one.
  *  `pct` is where it sits (for a delta leg: where that delta sits today); only a % strike can be dragged or stepped by key. */
-export function StrikeLine({ pct, label, sell, ghosts, spot, draggable, valueText, onPct }: {
-  pct: number; label: string; sell: boolean; ghosts: number[]; spot: number | null; draggable: boolean; valueText: string; onPct: (pct: number) => void;
+export function StrikeLine({ pct, label, sell, ghosts, spot, sym, draggable, valueText, onPct }: {
+  pct: number; sym: string; label: string; sell: boolean; ghosts: number[]; spot: number | null; draggable: boolean; valueText: string; onPct: (pct: number) => void;
 }) {
   const drag = useDrag(draggable, (f) => onPct(Math.round(STRIKE_MIN + f * (STRIKE_MAX - STRIKE_MIN))));
   const ticks = []; for (let p = 70; p <= 130; p += 5) ticks.push(<span key={p} className={`tick${p === 100 ? " spot" : p % 10 === 0 ? " major" : ""}`} style={{ left: `${(p - 70) / 0.6}%` }} />);
@@ -40,7 +40,7 @@ export function StrikeLine({ pct, label, sell, ghosts, spot, draggable, valueTex
     <div className="pline" ref={drag.ref} onPointerDown={drag.onPointerDown} onPointerMove={drag.onPointerMove} onPointerUp={drag.onPointerUp} onPointerCancel={drag.onPointerCancel}>
       <span className="rail" />{ticks}
       {[80, 90, 110, 120].map((p) => <span key={p} className="tl" style={{ left: `${(p - 70) / 0.6}%` }}>{p}</span>)}
-      <span className="tl spot" style={{ left: "50%" }}>{spot ? `$${num(spot)}` : "SPY"}</span>
+      <span className="tl spot" style={{ left: "50%" }}>{spot ? `$${num(spot)}` : sym}</span>
       {ghosts.map((g, i) => <span key={i} className="ghost" style={{ left: `${pos(g / 100)}%` }} />)}
       <span className="hl" style={{ left: `${at}%` }}>{codeLine(label)}</span>
       <span className={`handle${sell ? " sell" : ""}`} role="slider" tabIndex={0} aria-label="Strike" aria-valuemin={STRIKE_MIN} aria-valuemax={STRIKE_MAX} aria-valuenow={Math.round(pct)}
@@ -51,14 +51,14 @@ export function StrikeLine({ pct, label, sell, ghosts, spot, draggable, valueTex
 }
 
 /** The holding: 0..100% in steps of 5, ticks at 0/25/50/75/100. */
-export function CoreLine({ pct, onPct }: { pct: number; onPct: (pct: number) => void }) {
+export function CoreLine({ pct, sym, onPct }: { pct: number; sym: string; onPct: (pct: number) => void }) {
   const drag = useDrag(true, (f) => onPct(Math.round(f * 20) * 5));
   return (
     <div className="pline core" ref={drag.ref} onPointerDown={drag.onPointerDown} onPointerMove={drag.onPointerMove} onPointerUp={drag.onPointerUp} onPointerCancel={drag.onPointerCancel}>
       <span className="rail" />
       {[0, 25, 50, 75, 100].map((p) => <span key={p}><span className={`tick${p % 50 === 0 ? " major" : ""}`} style={{ left: `${p}%` }} /><span className="tl" style={{ left: `${p}%` }}>{p}%</span></span>)}
-      <span className="hl" style={{ left: `${pct}%` }}>{pct}% SPY</span>
-      <span className="handle" role="slider" tabIndex={0} aria-label="SPY share of capital" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} style={{ left: `${pct}%` }}
+      <span className="hl" style={{ left: `${pct}%` }}>{pct}% {sym}</span>
+      <span className="handle" role="slider" tabIndex={0} aria-label={`${sym} share of capital`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} style={{ left: `${pct}%` }}
         onKeyDown={(e) => { const d = key(e); if (!d) return; e.preventDefault(); onPct(clamp(pct + d * 5, 0, 100)); }} />
     </div>
   );

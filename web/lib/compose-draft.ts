@@ -1,5 +1,7 @@
 import type { Exit, Kind, Leg, PreviewLeg, Qty, Side, Spec, Strike, When, Fact } from "./compose";
 import { shortPeriod } from "./options";
+import type { Sym } from "./symbols";
+import { isSym, symOf } from "./symbols";
 
 /** The composer's editing rules and words, as pure functions on a spec (the page's draft). Nothing here touches the DOM or the network,
  *  so the tests pin it. The API is the authority on what is valid; these keep the controls inside bounds it accepts. */
@@ -47,11 +49,16 @@ export function conditions(when: When): Cond[] {
   if (when.iv) out.push({ kind: "iv", side: when.iv.side, value: when.iv.pct });
   return out;
 }
-export const conditionText = (c: Cond): string => (c.kind === "sma" ? `SPY ${c.side} its ${c.value}-day average` : `Implied volatility ${c.side} ${c.value}%`);
+export const conditionText = (c: Cond, sym: Sym = "SPY"): string => (c.kind === "sma" ? `${sym} ${c.side} its ${c.value}-day average` : `Implied volatility ${c.side} ${c.value}%`);
 
 // ---- editing ---------------------------------------------------------------------------------------------------------------
 const withLeg = (s: Spec, i: number, f: (l: Leg) => Leg): Spec => ({ ...s, legs: s.legs.map((l, j) => (j === i ? f(l) : l)) });
 export const withoutSnap = (st: Strike): Strike => ("pct_of_spot" in st ? { pct_of_spot: st.pct_of_spot } : st);
+
+/** The strategy's index. Everything else in the spec is kept: legs are % of spot or deltas, so they mean the same on the other index. */
+/** A template (SPY's spec, as the API lists it) on the given index, as a fresh draft. */
+export const forIndex = (s: Spec, sym: Sym): Spec => ({ ...clone(s), underlying: sym });
+export const setUnderlying = (s: Spec, sym: Sym): Spec => (symOf(s) === sym && s.underlying === sym ? s : { ...s, underlying: sym });
 
 export function setCore(s: Spec, pct: number): Spec { return { ...s, core: { pct: clamp(Math.round(pct / 5) * 5, 0, 100) } }; }
 /** The core stepper and the typed value can be any whole percent. */
@@ -155,7 +162,8 @@ export function setCondValue(s: Spec, kind: CondKind, v: number): Spec {
 
 /** The Settings of a saved strategy on /options: Holding, one row per leg (`Buy put` -> `90% \u00b7 1 per 100`), Days to expiry, Only when. */
 export function savedFacts(s: Spec): [string, string][] {
-  const out: [string, string][] = [["Holding", `${n(s.core.pct)}% SPY`]];
+  const sym = symOf(s);
+  const out: [string, string][] = [["Holding", `${n(s.core.pct)}% ${sym}`]];
   for (const l of s.legs) {
     const size = isPer100(l) ? `${n(l.qty.per_100_shares)} per 100` : `${n((l.qty as { risk_budget_pct: number }).risk_budget_pct)}% a year`;
     const x = exitOf(l);
@@ -163,7 +171,7 @@ export function savedFacts(s: Spec): [string, string][] {
     out.push([legTitle(l), [strikeText(l), size, exit].filter(Boolean).join(" \u00b7 ")]);
   }
   if (s.legs.length) out.push(["Days to expiry", String(s.dte)]);
-  const when = conditions(s.when).map(conditionText);
+  const when = conditions(s.when).map((c) => conditionText(c, sym));
   out.push(["Only when", when.length ? when.join(" and ") : "Always"]);
   return out;
 }
@@ -177,8 +185,8 @@ const sv = (l: Leg) => (isPct(l) ? n(l.strike.pct_of_spot) : `\u0394${Math.round
 export function autoName(s: Spec): string {
   const L = s.legs, has = (side: Side, type: Kind) => L.filter((l) => l.side === side && l.type === type);
   const bp = has("buy", "put"), sp = has("sell", "put"), sc = has("sell", "call"), bc = has("buy", "call");
-  const pc = s.core.pct;
-  if (!L.length) return pc === 100 ? "SPY only" : `SPY ${pc}%`;
+  const pc = s.core.pct, sym = symOf(s);
+  if (!L.length) return pc === 100 ? `${sym} only` : `${sym} ${pc}%`;
   if (L.length === 2 && bp.length === 1 && sc.length === 1) return `Collar ${sv(bp[0])}/${sv(sc[0])}`;
   if (L.length === 1 && sc.length === 1) return `${isPer100(sc[0]) && sc[0].qty.per_100_shares < 1 ? "Partial covered call" : "Covered call"} ${sv(sc[0])}`;
   if (L.length === 3 && bp.length === 1 && sp.length === 1 && sc.length === 1) return `Put-spread collar ${sv(bp[0])}/${sv(sp[0])}/${sv(sc[0])}`;
@@ -219,15 +227,27 @@ export function domainFor(curve: number[]): number {
 }
 
 // ---- the sentence: what changed ----------------------------------------------------------------------------------------------
-/** Word diff by common prefix and suffix: `[before, changed, after]` as strings (changed is "" when nothing differs or nothing can be marked). */
-export function wordDiff(prev: string | null, next: string): [string, string, string] {
-  if (!prev || prev === next) return [next, "", ""];
+export interface Piece { text: string; changed: boolean }
+/** The sentence as pieces, each run of words that are new marked as changed. A word diff by longest common subsequence, so a change that recurs
+ *  (`Hold SPY. ... only when SPY is above`) marks each changed word, not the span between the first and the last. Nothing is marked the first time,
+ *  when nothing differs, or when words were only removed. */
+export function wordDiff(prev: string | null, next: string): Piece[] {
+  if (!prev || prev === next) return [{ text: next, changed: false }];
   const A = prev.split(" "), B = next.split(" ");
-  let s = 0; while (s < A.length && s < B.length && A[s] === B[s]) s++;
-  let e = 0; while (e < A.length - s && e < B.length - s && A[A.length - 1 - e] === B[B.length - 1 - e]) e++;
-  const mid = B.slice(s, B.length - e);
-  if (!mid.length) return [next, "", ""];
-  return [B.slice(0, s).join(" ") + (s ? " " : ""), mid.join(" "), (e ? " " : "") + B.slice(B.length - e).join(" ")];
+  const L: number[][] = Array.from({ length: A.length + 1 }, () => new Array<number>(B.length + 1).fill(0));
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const kept = new Array<boolean>(B.length).fill(false);
+  for (let i = 0, j = 0; i < A.length && j < B.length;) {
+    if (A[i] === B[j]) { kept[j] = true; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+  }
+  if (kept.every(Boolean)) return [{ text: next, changed: false }];
+  const runs: { words: string[]; changed: boolean }[] = [];
+  B.forEach((w, j) => {
+    const changed = !kept[j], last = runs[runs.length - 1];
+    if (last && last.changed === changed) last.words.push(w); else runs.push({ words: [w], changed });
+  });
+  // the space between two runs belongs to the unchanged one, so an underline never runs under a space
+  return runs.map((r, k) => ({ changed: r.changed, text: (k > 0 && !r.changed ? " " : "") + r.words.join(" ") + (k < runs.length - 1 && !r.changed ? " " : "") }));
 }
 
 // ---- facts ---------------------------------------------------------------------------------------------------------------------
@@ -250,9 +270,9 @@ export const daysBetween = (a: string, b: string): number => (Date.parse(b + "T0
 export function validDates(d: Dates, min: string, max: string, minDays: number): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(d.from) && /^\d{4}-\d{2}-\d{2}$/.test(d.to) && d.from >= min && d.to <= max && daysBetween(d.from, d.to) >= minDays;
 }
-/** `Run 2010\u201323`, or for custom dates `Run 2015\u201319` (a single year reads as that year). */
-export function runLabel(period: string, custom: Dates | null): string {
-  if (!custom) return `Run ${shortPeriod(period)}`;
+/** `Run 2010\u201323` (`chipLabel`: how the index labels the chip, `2012\u201323` on QQQ), or for custom dates `Run 2015\u201319` (a single year reads as that year). */
+export function runLabel(period: string, custom: Dates | null, chipLabel?: string): string {
+  if (!custom) return `Run ${chipLabel ?? shortPeriod(period)}`;
   const a = custom.from.slice(0, 4), b = custom.to.slice(0, 4);
   return a === b ? `Run ${a}` : `Run ${a}\u2013${custom.to.slice(2, 4)}`;
 }
@@ -276,7 +296,7 @@ function legOk(l: unknown): boolean {
 /** Structural check on something read back from storage: enough that the page cannot crash on it (every number the page formats is a finite
  *  number, every object it reads exists). The API still validates the spec itself. */
 export function isSpec(x: unknown): x is Spec {
-  if (!obj(x) || x.version !== 2 || !obj(x.core) || !num(x.core.pct) || !num(x.dte) || !Array.isArray(x.legs) || x.legs.length > MAX_LEGS || !x.legs.every(legOk) || !obj(x.when)) return false;
+  if (!obj(x) || x.version !== 2 || (x.underlying !== undefined && !isSym(x.underlying)) || !obj(x.core) || !num(x.core.pct) || !num(x.dte) || !Array.isArray(x.legs) || x.legs.length > MAX_LEGS || !x.legs.every(legOk) || !obj(x.when)) return false;
   const w = x.when;
   if (w.vs_sma !== undefined && !(obj(w.vs_sma) && sideOk(w.vs_sma.side) && num(w.vs_sma.days))) return false;
   if (w.iv !== undefined && !(obj(w.iv) && sideOk(w.iv.side) && num(w.iv.pct))) return false;

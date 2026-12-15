@@ -41,10 +41,10 @@ def test_sentence_pieces():
 
 def test_code_lines():
     by = {t["id"]: code_line(t["spec"]) for t in templates()}
-    assert by == {"collar": "+P95 \u2212C110 \u00b7 30d", "cc": "\u2212C110\u00d70.4 \u00b7 30d", "psc": "+P95 \u2212P80 \u2212C108 \u00b7 30d", "blank": "SPY"}
+    assert by == {"collar": "SPY \u00b7 +P95 \u2212C110 \u00b7 30d", "cc": "SPY \u00b7 \u2212C110\u00d70.4 \u00b7 30d", "psc": "SPY \u00b7 +P95 \u2212P80 \u2212C108 \u00b7 30d", "blank": "SPY"}
     assert code_line(spec(leg("buy", "put", {"delta": 0.25}, qty={"risk_budget_pct": 1.5}), core=60, when={"iv": {"side": "below", "pct": 25}}, dte=45)) \
-        == "60% \u00b7 +P\u0394.25 1.5% \u00b7 45d \u00b7 if 1"
-    assert code_line(spec(core=60)) == "60% \u00b7 SPY"
+        == "SPY \u00b7 60% \u00b7 +P\u0394.25 1.5% \u00b7 45d \u00b7 if 1"
+    assert code_line(spec(core=60)) == "SPY \u00b7 60%"
 
 
 def test_params_list_has_core_every_leg_and_conditions():

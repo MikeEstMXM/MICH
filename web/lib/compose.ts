@@ -1,4 +1,5 @@
 import type { OptionsResult } from "./options";
+import type { Sym } from "./symbols";
 
 /** The strategy composer (private, /options/compose): the spec the API validates (docs/composer-spec.md, version 2), the shapes of
  *  /api/options/{templates,preview,run,strategies}, and their client. The draft on the page IS a spec, so nothing is translated on
@@ -12,7 +13,7 @@ export type Exit = { type: "expiry" } | { type: "close_at_dte"; dte: number } | 
 export interface Leg { side: Side; type: Kind; strike: Strike; qty: Qty; exit?: Exit }
 export interface When { vs_sma?: { side: "above" | "below"; days: number }; iv?: { side: "above" | "below"; pct: number } }
 export interface Spec {
-  version: 2; name?: string; underlying?: "SPY" | "QQQ"; core: { pct: number }; dte: number; legs: Leg[]; when: When;
+  version: 2; name?: string; underlying?: Sym; core: { pct: number }; dte: number; legs: Leg[]; when: When;
   execution?: { slippage: number; no_quote: string };
 }
 
@@ -24,8 +25,8 @@ export interface Limits {
 export interface Fact { leg: number | null; text: string; blocking: boolean }
 export interface PreviewLeg { leg: number; side: Side; type: Kind; strike: number; strike_pct: number; premium: number; premium_pct: number; delta: number }
 export interface Preview {
-  spec: Spec; spec_hash: string; sentence: string; code_line: string; spot: number | null; spot_as_of: string | null;
-  /** P&L as a fraction of capital at expiry for a SPY move of -30%..+30% in 0.5% steps (121 points) */
+  spec: Spec; spec_hash: string; sentence: string; code_line: string; underlying?: Sym; spot: number | null; spot_as_of: string | null;
+  /** P&L as a fraction of capital at expiry for a move of the index of -30%..+30% in 0.5% steps (121 points) */
   curve: { move: number; pnl: number }[];
   legs: PreviewLeg[];
   min_capital: { amount: number | null; reason?: string; spot?: number };

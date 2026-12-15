@@ -404,7 +404,7 @@ class Composer:
         spec = _load(r["spec"])
         return {"id": r["id"], "key": r["id"], "name": r["name"], "label": r["name"], "description": describe(spec), "params": params(spec),
                 "code_line": code_line(spec), "sentence": describe(spec), "spec": spec, "spec_hash": self._hash(r), "created": r["created_at"],
-                "mine": True, "runs": self._runs_of(db, r["id"])}
+                "mine": True, "underlying": spec["underlying"], "runs": self._runs_of(db, r["id"])}
 
     def one(self, sid: str) -> dict:
         with closing(self._db()) as db:
@@ -499,7 +499,7 @@ class Composer:
                 if not self._ok(r):
                     continue
                 e = self._entry(db, r)
-                out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True,
+                out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True, "underlying": e["underlying"],
                               "code_line": e["code_line"], "spec_hash": e["spec_hash"], "created": e["created"],
                               "runs": {p: v["status"] for p, v in e["runs"].items()}})
                 for p, v in e["runs"].items():

@@ -48,9 +48,9 @@ function useSize() {
   return [ref, size] as const;
 }
 
-/** The shape: profit or loss at expiry against SPY's move, with its readout. Scrub across it, drag a bend (a % strike) to move that leg's strike. */
-export function PayoffChart({ curve, dte, spot, kinks, openLeg, onDrag, onDragEnd, label }: {
-  curve: number[] | null; dte: number; spot: number | null; kinks: Kink[]; openLeg: number | null;
+/** The shape: profit or loss at expiry against the index's move, with its readout. Scrub across it, drag a bend (a % strike) to move that leg's strike. */
+export function PayoffChart({ curve, dte, spot, sym, kinks, openLeg, onDrag, onDragEnd, label }: {
+  curve: number[] | null; sym: string; dte: number; spot: number | null; kinks: Kink[]; openLeg: number | null;
   onDrag?: (leg: number, pct: number) => void; onDragEnd?: () => void; label: string;
 }) {
   const [ref, { w, h }] = useSize();
@@ -93,10 +93,10 @@ export function PayoffChart({ curve, dte, spot, kinks, openLeg, onDrag, onDragEn
       <div className="chart-top"><div className="readout">
         {sm != null ? (
           <>
-            <span className="date live">{joinMeta([`SPY ${pct(sm, 0)}`, spot ? `$${num(spot * (1 + sm))}` : ""])}</span>
+            <span className="date live">{joinMeta([`${sym} ${pct(sm, 0)}`, spot ? `$${num(spot * (1 + sm))}` : ""])}</span>
             <div className="legend">
               <span className="item"><span className="swatch" /><span className="lbl">Strategy</span><span className={cls(valueAt(sm))}>{pct(valueAt(sm))}</span></span>
-              <span className="item"><span className="swatch b" /><span className="lbl">SPY</span><span className="muted">{pct(sm)}</span></span>
+              <span className="item"><span className="swatch b" /><span className="lbl">{sym}</span><span className="muted">{pct(sm)}</span></span>
             </div>
           </>
         ) : (
@@ -104,7 +104,7 @@ export function PayoffChart({ curve, dte, spot, kinks, openLeg, onDrag, onDragEn
             <span className="date">{joinMeta(["At expiry", `${dte} days`])}</span>
             <div className="legend">
               <span className="item"><span className="swatch" /><span className="lbl">Strategy</span>{live ? `${pct(range[0])} to ${pct(range[1])}` : "\u2014"}</span>
-              <span className="item"><span className="swatch b" /><span className="lbl">SPY</span></span>
+              <span className="item"><span className="swatch b" /><span className="lbl">{sym}</span></span>
             </div>
           </>
         )}
@@ -126,7 +126,7 @@ export function PayoffChart({ curve, dte, spot, kinks, openLeg, onDrag, onDragEn
             ))}
             <line className="spot" x1={x(0)} x2={x(0)} y1={top - 8} y2={bot} />
             {xt.map((m) => <text key={m} className="axis" x={x(m)} y={h - 4} textAnchor="middle">{(m > 0 ? "+" : MINUS) + Math.round(Math.abs(m) * 100)}%</text>)}
-            <text className="axis" x={x(0)} y={h - 4} textAnchor="middle">SPY</text>
+            <text className="axis" x={x(0)} y={h - 4} textAnchor="middle">{sym}</text>
             <g clipPath={`url(#${gid}-f)`}>
               <path className="pf-up" clipPath={`url(#${gid}-u)`} d={area} /><path className="pf-down" clipPath={`url(#${gid}-d)`} d={area} />
               <path className="l2" d={`M${x(-0.3)},${y(-0.3)}L${x(0.3)},${y(0.3)}`} />

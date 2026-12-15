@@ -4,11 +4,13 @@ import type { Limits, Preview, Saved, Spec, Template } from "@/lib/compose";
 import { ComposeError, deleteStrategy, getSaved, getTemplates, previewSpec, saveStrategy } from "@/lib/compose";
 import type { Dates } from "@/lib/compose-draft";
 import {
-  autoName, clone, DRAFT_KEY, isPct, localCurve, parseDraft, runLabel, sameSpec, setStrikePct, validDates, whyBlocked,
+  autoName, DRAFT_KEY, forIndex, isPct, localCurve, parseDraft, runLabel, sameSpec, setStrikePct, setUnderlying, validDates, whyBlocked,
 } from "@/lib/compose-draft";
-import { chooseOpening, isDirty, type SavedRef } from "@/lib/compose-state";
+import { chooseOpening, isDirty, isForked, type SavedRef } from "@/lib/compose-state";
 import type { OptionsMeta } from "@/lib/options";
-import { getOptionsMeta, hasResult, OptionsError } from "@/lib/options";
+import { getOptionsMeta, OptionsError } from "@/lib/options";
+import { canOverlay, findItem, overlayGroups } from "@/lib/overlay";
+import { allBounds, boundsOf, chipFor, clampDates, offeredSyms, symOf, type Sym } from "@/lib/symbols";
 import { useTheme } from "@/lib/useTheme";
 import { OptionsBar } from "../OptionsBar";
 import { Loading, Panel, type Failure } from "../OptionsPanels";
@@ -17,6 +19,7 @@ import { ComposeActions, type RunView } from "./ComposeActions";
 import { ComposeHead } from "./ComposeHead";
 import { ComposeResult, ResultSkeleton } from "./ComposeResult";
 import { ConditionsBlock, HoldingBlock, LegsBlock, type Open } from "./Blocks";
+import { IndexBlock } from "./IndexBlock";
 import { PayoffChart, type Kink } from "./PayoffChart";
 import { PeriodBlock } from "./PeriodBlock";
 import { StartFrom } from "./StartFrom";
@@ -25,6 +28,7 @@ import { usePreview } from "./usePreview";
 import { useRunner, type Finished } from "./useRunner";
 
 const DEFAULT_PERIOD = "2010-2023";
+const SPY_WIDE = { min: "2010-01-04", max: "2023-12-29" }; // until the API says otherwise
 
 /** The draft kept in this browser, or null (nothing, junk, or storage that is blocked). */
 function readDraft() {
@@ -44,6 +48,7 @@ export function ComposePage() {
 
   const [view, setView] = useState<"start" | "compose">("start");
   const [spec, setSpec] = useState<Spec | null>(null); // the draft
+  const [startSym, setStartSym] = useState<Sym>("SPY"); // the index Start shows (once a draft is open, its own index is the one)
   const [kept, setKept] = useState(false); // a draft exists to go back to from Start
   const [saved, setSaved] = useState<SavedRef | null>(null); // what the draft was saved as (see lib/compose-state.ts)
   const [open, setOpenRaw] = useState<Open>(null);
@@ -53,7 +58,7 @@ export function ComposePage() {
   const [overlayKey, setOverlayKey] = useState("");
   const [log, setLog] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
-  const [tmplPreviews, setTmplPreviews] = useState<Record<string, Preview | undefined>>({});
+  const [tmplPreviews, setTmplPreviews] = useState<Record<string, Preview | undefined>>({}); // keyed `<index>:<template id>`
   const [toast, setToast] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now()); // ticks while a run is going, for the elapsed time
 
@@ -63,6 +68,13 @@ export function ComposePage() {
   const [saveError, setSaveError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // the index in play, the dates its data covers, and whether the draft is a saved strategy switched to another index (then Save makes a new one)
+  const forked = isForked(saved, spec);
+  const sym: Sym = view === "start" || !spec ? startSym : symOf(spec);
+  const fallback = limits ? { min: limits.date_min, max: limits.date_max } : SPY_WIDE;
+  const bounds = boundsOf(meta, sym, fallback);
+  const syms = offeredSyms(meta);
 
   const shapeRef = useRef<HTMLElement>(null);
   const lastOpen = useRef<Open>(null);
@@ -76,10 +88,11 @@ export function ComposePage() {
       setMeta(m); setTemplates(t.templates); setLimits(t.limits);
       const q = new URLSearchParams(location.search);
       const periods = m.periods.map((p) => p.id);
-      const open = chooseOpening({ id: q.get("id"), t: q.get("t") }, s.strategies, t.templates, readDraft());
-      setSpec(open.spec); setSaved(open.saved); setView(open.view); setKept(open.kept);
+      const open = chooseOpening({ id: q.get("id"), t: q.get("t"), index: q.get("index") }, s.strategies, t.templates, readDraft());
+      setSpec(open.spec); setSaved(open.saved); setView(open.view); setKept(open.kept); setStartSym(open.index);
+      const fb = { min: t.limits.date_min, max: t.limits.date_max }, b = boundsOf(m, open.index, fb);
       setPeriod(open.period && periods.includes(open.period) ? open.period : periods.includes(DEFAULT_PERIOD) ? DEFAULT_PERIOD : periods[0] ?? DEFAULT_PERIOD);
-      setCustom(open.custom && validDates(open.custom, t.limits.date_min, t.limits.date_max, t.limits.min_range_days) ? open.custom : null);
+      setCustom(open.custom && validDates(open.custom, b.min, b.max, t.limits.min_range_days) ? open.custom : null);
       setReady(true);
     } catch (e) { setFail(e instanceof ComposeError || e instanceof OptionsError ? (e.kind === "signin" ? "signin" : "offline") : "offline"); }
   }, []);
@@ -122,8 +135,8 @@ export function ComposePage() {
   }, [ready, spec, saved, period, custom]);
   useEffect(() => {
     if (!ready) return;
-    history.replaceState(history.state, "", saved ? `?id=${saved.id}` : location.pathname);
-  }, [ready, saved]);
+    history.replaceState(history.state, "", saved && !forked ? `?id=${saved.id}` : location.pathname);
+  }, [ready, saved, forked]);
 
   // ---- the preview (the API's sentence, shape, legs, minimum and facts) ----------------------------------------------------------------------
   const pv = usePreview(view === "compose" ? spec : null);
@@ -137,15 +150,23 @@ export function ComposePage() {
   useEffect(() => {
     if (!templates.length) return;
     const ctl = new AbortController();
-    templates.forEach((t) => previewSpec(t.spec, ctl.signal).then((r) => { if ("preview" in r && !ctl.signal.aborted) setTmplPreviews((p) => ({ ...p, [t.id]: r.preview })); }).catch(() => { /* the row has no thumb */ }));
+    templates.forEach((t) => previewSpec(forIndex(t.spec, startSym), ctl.signal).then((r) => { if ("preview" in r && !ctl.signal.aborted) setTmplPreviews((p) => ({ ...p, [`${startSym}:${t.id}`]: r.preview })); }).catch(() => { /* the row has no thumb */ }));
     return () => ctl.abort();
-  }, [templates]);
+  }, [templates, startSym]);
   useEffect(() => { if (templates.length && hover == null) setHover(templates[0].id); }, [templates, hover]);
 
   // ---- running --------------------------------------------------------------------------------------------------------------------------------
-  const periodObj = meta?.periods.find((p) => p.id === period) ?? meta?.periods[0];
-  const dates: Dates | null = custom ?? (periodObj ? { from: periodObj.from, to: periodObj.to } : null);
-  const datesOk = !!limits && !!dates && (custom ? validDates(custom, limits.date_min, limits.date_max, limits.min_range_days) : true);
+  const chips = useMemo(() => (meta?.periods ?? []).map((p) => chipFor(p, bounds)), [meta, bounds.min, bounds.max]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chip = chips.find((p) => p.id === period) ?? chips[0];
+  const dates: Dates | null = custom ?? (chip ? { from: chip.from, to: chip.to } : null);
+  const datesOk = !!limits && !!dates && (custom ? validDates(custom, bounds.min, bounds.max, limits.min_range_days) : true);
+  // switching index moves custom dates into the new index's data (From up to its first day); nothing left = back to the first chip
+  const draftBounds = spec ? boundsOf(meta, symOf(spec), fallback) : bounds; // the draft's own index, not the one Start is showing
+  useEffect(() => {
+    if (!custom || !limits) return;
+    const c = clampDates(custom, draftBounds, limits.min_range_days);
+    if (!c || c.from !== custom.from || c.to !== custom.to) setCustom(c);
+  }, [draftBounds.min, draftBounds.max]); // eslint-disable-line react-hooks/exhaustive-deps
   const resultRef = useRef<HTMLDivElement>(null);
   const finished = useCallback((r: Finished) => {
     setResult(r);
@@ -170,16 +191,14 @@ export function ComposePage() {
 
   // ---- overlay -----------------------------------------------------------------------------------------------------------------------------------
   const builtinSpecs = useMemo(() => Object.fromEntries(templates.filter((t) => t.builtin).map((t) => [t.builtin as string, t.spec])), [templates]);
-  const { overlay, failed: overlayFailed, loading: overlayLoading } = useOverlay(overlayKey, result, meta, builtinSpecs);
+  const blankSpec = useMemo(() => templates.find((t) => t.id === "blank")?.spec ?? null, [templates]);
+  // the overlay belongs to the result on screen: its index and its dates, not the draft's (a switched draft is only run again to change them)
+  const resultSym: Sym = result ? symOf(result.spec) : sym;
+  const groups = useMemo(() => (result && meta ? overlayGroups(meta, resultSym, result.from, result.to, allBounds(meta, fallback)) : []), [result, meta, resultSym, fallback.min, fallback.max]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { overlay, failed: overlayFailed, loading: overlayLoading } = useOverlay(overlayKey, result, meta, groups, builtinSpecs, blankSpec, resultSym);
   useEffect(() => { if (overlayFailed) { setOverlayKey(""); setToast("Can't load that overlay"); } }, [overlayFailed]);
-  useEffect(() => { if (overlayKey && meta && !meta.strategies.some((s) => s.key === overlayKey)) setOverlayKey(""); }, [overlayKey, meta]); // it was deleted
-  const canOverlay = (key: string): boolean => {
-    if (!result || !meta) return false;
-    const s = meta.strategies.find((x) => x.key === key);
-    if (!s) return false;
-    if (result.periodId && hasResult(meta, key, result.periodId)) return true;
-    return !!s.mine || !!builtinSpecs[key];
-  };
+  useEffect(() => { if (overlayKey && meta && !findItem(groups, overlayKey)) setOverlayKey(""); }, [overlayKey, meta, groups]); // it was deleted, or cannot cover these dates
+  const can = (key: string) => !!result && !!meta && canOverlay(meta, key, { periodId: result.periodId, from: result.from, to: result.to }, builtinSpecs);
 
   // ---- editing --------------------------------------------------------------------------------------------------------------------------------------
   const edit = useCallback((f: (s: Spec) => Spec) => { setSpec((s) => (s ? f(s) : s)); }, []);
@@ -200,17 +219,22 @@ export function ComposePage() {
   const dragStrike = useCallback((leg: number, pct: number) => edit((s) => setStrikePct(s, leg, pct)), [edit]);
 
   const pickTemplate = (t: Template) => {
-    const draft = clone(t.spec);
-    const known = tmplPreviews[t.id];
+    const draft = forIndex(t.spec, startSym);
+    const known = tmplPreviews[`${startSym}:${t.id}`];
     if (known) pv.seed(draft, known); // its words are already in hand: no moment of the previous strategy's sentence under the new title
     setSpec(draft); setSaved(null); setResult(null); setOverlayKey(""); setOpenRaw(null); setSavePanel(false); setConfirmDelete(false);
     setView("compose"); setKept(true);
     scrollTo(0, 0);
   };
-  const startOver = () => { setView("start"); setOpenRaw(null); setSavePanel(false); setConfirmDelete(false); scrollTo(0, 0); };
+  const startOver = () => { setStartSym(sym); setView("start"); setOpenRaw(null); setSavePanel(false); setConfirmDelete(false); scrollTo(0, 0); };
 
   // ---- save and delete -----------------------------------------------------------------------------------------------------------------------------
   const title = saved ? saved.name : spec ? autoName(spec) : "";
+  const onIndex = (next: Sym) => {
+    if (next === sym) return;
+    if (view === "start") { setStartSym(next); return; }
+    setSpec((sp) => (sp ? setUnderlying(sp, next) : sp));
+  };
   const fresh = current && !refused && !!preview; // the API has seen exactly this draft
   const dirty = isDirty(saved, spec, fresh ? preview.spec_hash : null);
   const refreshMeta = () => { getOptionsMeta().then(setMeta).catch(() => { /* the overlay list stays as it was */ }); };
@@ -221,8 +245,8 @@ export function ComposePage() {
     if (!clean) return;
     setSaving(true); setSaveError("");
     try {
-      const r: Saved = await saveStrategy({ ...spec, name: clean }, clean, saved?.id);
-      setSaved({ id: r.id, name: r.name, hash: r.spec_hash, base: spec });
+      const r: Saved = await saveStrategy({ ...spec, name: clean }, clean, forked ? undefined : saved?.id);
+      setSaved({ id: r.id, name: r.name, hash: r.spec_hash, sym: symOf(spec), base: spec });
       setSavePanel(false); setToast("Saved"); refreshMeta();
     } catch (e) {
       if (e instanceof ComposeError && e.kind === "signin") setFail("signin");
@@ -248,7 +272,7 @@ export function ComposePage() {
   };
 
   // ---- what the shape shows ------------------------------------------------------------------------------------------------------------------------
-  const startPreview = view === "start" && hover ? tmplPreviews[hover] : undefined;
+  const startPreview = view === "start" && hover ? tmplPreviews[`${startSym}:${hover}`] : undefined;
   const shown: Preview | null | undefined = view === "start" ? startPreview : preview;
   const curve = useMemo<number[] | null>(() => {
     if (view === "start") return startPreview ? startPreview.curve.map((c) => c.pnl) : null;
@@ -259,6 +283,7 @@ export function ComposePage() {
   const kinks: Kink[] = useMemo(() => (view === "start" || !spec ? [] : spec.legs.map((l, i) => ({ leg: i, k: (isPct(l) ? l.strike.pct_of_spot : preview?.legs[i]?.strike_pct ?? 100) / 100, sell: l.side === "sell", draggable: isPct(l) })).filter((k) => !!preview)), [view, spec, preview]);
   const openLeg = open?.startsWith("leg:") ? Number(open.slice(4)) : null;
   const dte = view === "start" ? (hover && templates.find((t) => t.id === hover)?.spec.dte) || 30 : spec?.dte ?? 30;
+  const startPreviews = useMemo(() => Object.fromEntries(templates.map((t) => [t.id, tmplPreviews[`${startSym}:${t.id}`]])), [templates, tmplPreviews, startSym]);
 
   if (fail) return (
     <>
@@ -283,27 +308,31 @@ export function ComposePage() {
       <OptionsBar current="compose" theme={theme} flipTheme={flipTheme} />
       <div className="app">
         <div className="cmp-work">
-          <ComposeHead key={start_ ? "start" : "compose"} title={headTitle} code={shown?.code_line ?? ""} draft={!saved} start={start_}
+          <ComposeHead key={start_ ? "start" : "compose"} title={headTitle} code={shown?.code_line ?? ""} draft={!saved || forked} start={start_} sym={shown?.underlying ?? sym}
             sentence={shown?.sentence ?? null} amount={shown?.min_capital.amount} spot={shown?.spot} stale={!start_ && !!refused} />
           <section className="cmp-shape cmp-col" id="shape" ref={shapeRef} aria-label="Payoff at expiry">
-            <PayoffChart curve={curve} dte={dte} spot={shown?.spot ?? null} kinks={kinks} openLeg={openLeg} onDrag={dragStrike} label="Profit or loss at expiry against SPY's move" />
+            <PayoffChart curve={curve} dte={dte} spot={shown?.spot ?? null} sym={shown?.underlying ?? sym} kinks={kinks} openLeg={openLeg} onDrag={dragStrike} label={`Profit or loss at expiry against ${sym}'s move`} />
           </section>
           <aside className="view builder cmp-blocks" aria-label="Compose">
             <div className="cmp-blocks-in" onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); setOpen(null); } }}>
               {start_ ? (
-                <StartFrom templates={templates} previews={tmplPreviews} hover={hover} onHover={setHover} onPick={pickTemplate} canKeep={kept && !!spec} onKeep={() => setView("compose")} />
+                <>
+                  <IndexBlock syms={syms} value={sym} onPick={onIndex} />
+                  <StartFrom templates={templates} previews={startPreviews} sym={sym} hover={hover} onHover={setHover} onPick={pickTemplate} canKeep={kept && !!spec} onKeep={() => setView("compose")} />
+                </>
               ) : spec && (
                 <>
+                  <IndexBlock syms={syms} value={sym} onPick={onIndex} />
                   <HoldingBlock spec={spec} open={open} setOpen={setOpen} edit={edit} />
                   <LegsBlock spec={spec} facts={facts} legs={preview?.legs ?? []} spot={preview?.spot ?? null} open={open} setOpen={setOpen} edit={edit} />
                   <ConditionsBlock spec={spec} facts={facts} open={open} setOpen={setOpen} edit={edit} />
-                  <PeriodBlock periods={meta.periods} period={period} custom={custom} min={limits.date_min} max={limits.date_max} valid={datesOk}
-                    onPeriod={(id) => { setPeriod(id); setCustom(null); }} onOpenCustom={() => periodObj && setCustom({ from: periodObj.from, to: periodObj.to })} onDates={setCustom} />
+                  <PeriodBlock chips={chips} period={period} custom={custom} min={bounds.min} max={bounds.max} valid={datesOk}
+                    onPeriod={(id) => { setPeriod(id); setCustom(null); }} onOpenCustom={() => chip && setCustom({ from: chip.from, to: chip.to })} onDates={setCustom} />
                   <div className="cmp-more">
                     <button type="button" className="text-btn" onClick={startOver}>Start over</button>
-                    {saved && <button type="button" className="text-btn" onClick={() => setConfirmDelete(true)}>Delete</button>}
+                    {saved && !forked && <button type="button" className="text-btn" onClick={() => setConfirmDelete(true)}>Delete</button>}
                   </div>
-                  {confirmDelete && saved && (
+                  {confirmDelete && saved && !forked && (
                     <div className="confirm-panel" role="group" aria-label="Delete" onKeyDown={(e) => { if (e.key === "Escape" && !deleting) { e.preventDefault(); setConfirmDelete(false); } }}>
                       <div className="start-actions">
                         <button type="button" autoFocus className={`btn btn-primary${deleting ? " busy" : ""}`} disabled={deleting} aria-busy={deleting || undefined} onClick={() => void doDelete()}>
@@ -318,7 +347,7 @@ export function ComposePage() {
             </div>
             {!start_ && spec && (
               <div className="actionbar cmp-actions">
-                <ComposeActions runLabel={runLabel(period, custom)} run={runView} why={why} canRun={!blocked && datesOk && current} dirty={dirty} savePanel={savePanel} name={name} setName={setName}
+                <ComposeActions runLabel={runLabel(period, custom, chip?.label)} run={runView} why={why} canRun={!blocked && datesOk && current} dirty={dirty} forked={forked} savePanel={savePanel} name={name} setName={setName}
                   saving={saving} saveError={saveError} onRun={onRun} onOpenSave={openSave} onSave={() => void doSave()} onCancelSave={() => setSavePanel(false)} />
               </div>
             )}
@@ -326,7 +355,7 @@ export function ComposePage() {
         </div>
         <div className="cmp-result-wrap cmp-col" ref={resultRef}>
           {!start_ && result && (
-            <ComposeResult result={result.data} meta={meta} stale={stale || running} running={running} overlay={overlay} overlayLoading={overlayLoading} overlayKey={overlayKey} canOverlay={canOverlay}
+            <ComposeResult result={result.data} groups={groups} can={can} stale={stale || running} running={running} overlay={overlay} overlayLoading={overlayLoading} overlayKey={overlayKey}
               onOverlay={setOverlayKey} onRunAgain={onRun} log={log} setLog={setLog} />
           )}
           {!start_ && !result && running && <ResultSkeleton />}

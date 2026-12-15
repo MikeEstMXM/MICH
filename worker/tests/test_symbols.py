@@ -97,12 +97,33 @@ def test_a_folder_that_holds_another_symbols_options_is_not_served_as_qqq(tmp_pa
     assert list(stores) == ["SPY"] and "does not hold QQQ options" in problems["QQQ"]
 
 
+def test_the_dividend_window_is_the_one_the_file_declares_not_its_first_ex_date(tmp_path):
+    from datetime import date
+    from mich_worker.symbols import dividend_window
+    assert dividend_window("QQQ") == (date(2012, 1, 1), date(2023, 12, 31))   # QQQ's first 2012 ex-date is 03-16: data from 2012-01-03 is complete
+    (tmp_path / "XYZ.csv").write_text("ex_date,amount,source\n2020-03-20,0.5,x\n2020-06-19,0.6,x\n")
+    assert dividend_window("XYZ", tmp_path) == (date(2020, 3, 20), date(2020, 6, 19))   # no declared window: the first and last ex-date
+    (tmp_path / "XYZ.csv").write_text("# covers: 2020-01-01..2020-12-31 (x)\nex_date,amount,source\n2020-03-20,0.5,x\n")
+    assert dividend_window("XYZ", tmp_path) == (date(2020, 1, 1), date(2020, 12, 31))
+
+
+def test_a_declared_window_that_does_not_hold_the_files_own_ex_dates_is_an_error(tmp_path):
+    from datetime import date
+    from mich_worker.symbols import _checked_window, load_dividends
+    (tmp_path / "XYZ.csv").write_text("# covers: 2020-04-01..2020-12-31 (x)\nex_date,amount,source\n2020-03-20,0.5,x\n")
+    with pytest.raises(ValueError, match="declares it covers"):
+        _checked_window("XYZ", load_dividends("XYZ", tmp_path), tmp_path)
+    (tmp_path / "XYZ.csv").write_text("# covers: 2020-01-01..2020-12-31 (x)\nex_date,amount,source\n2020-03-20,0.5,x\n")
+    assert _checked_window("XYZ", load_dividends("XYZ", tmp_path), tmp_path) == (date(2020, 1, 1), date(2020, 12, 31))
+    assert _checked_window("QQQ", load_dividends("QQQ")) == (date(2012, 1, 1), date(2023, 12, 31))
+
+
 def test_data_that_starts_before_the_dividend_series_is_not_served(tmp_path, monkeypatch, registry):
     monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
     import pandas as pd
     (tmp_path / "QQQ").mkdir()
     src = sorted(make_mini_qqq(tmp_path / "mini", 3).glob("*.parquet"))
-    for k, f in enumerate(src):          # the same three sessions, dated 2011 (the dividend file starts 2012-03-16)
+    for k, f in enumerate(src):          # the same three sessions, dated 2011 (the dividend file covers 2012-01-01 on)
         df = pd.read_parquet(f)
         df.to_parquet(tmp_path / "QQQ" / f"2011-01-0{k + 3}.parquet", index=False)
     stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})

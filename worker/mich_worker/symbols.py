@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import os
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,26 @@ def load_dividends(symbol: str, directory: Path = DIVIDEND_DIR) -> dict[date, fl
     if not out:
         raise ValueError(f"{path}: no dividends")
     return out
+
+
+def dividend_window(symbol: str, directory: Path = DIVIDEND_DIR) -> tuple[date, date]:
+    """The dates the file claims to be complete for: its `# covers: YYYY-MM-DD..YYYY-MM-DD` line (the window the dividends were fetched over; a quarterly payer's
+    first ex-date can fall weeks after the window opens, which is not a gap). Without the line: first to last ex-date."""
+    path = Path(directory) / f"{symbol}.csv"
+    for line in path.read_text().splitlines():
+        m = re.match(r"#\s*covers:\s*(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})", line)
+        if m:
+            return date.fromisoformat(m.group(1)), date.fromisoformat(m.group(2))
+    divs = load_dividends(symbol, directory)
+    return min(divs), max(divs)
+
+
+def _checked_window(symbol: str, divs: dict[date, float], directory: Path = DIVIDEND_DIR) -> tuple[date, date]:
+    """`dividend_window`, refused when it cannot be true: a declared window that does not contain the file's own ex-dates (a hand edit, a stale header)."""
+    lo, hi = dividend_window(symbol, directory)
+    if lo > min(divs) or hi < max(divs) or lo > hi:
+        raise ValueError(f"{symbol}.csv declares it covers {lo}..{hi} but holds ex-dates {min(divs)}..{max(divs)}")
+    return lo, hi
 
 
 def install_dividends(symbol: str, schedule: dict[date, float]) -> None:
@@ -78,8 +99,11 @@ def build_stores(env: dict[str, str] | None = None) -> tuple[dict[str, Any], dic
             st = store_for(folder, rates)
             check_store(sym, st, folder)
             divs = load_dividends(sym)
-            if st.start_date < min(divs):
-                raise RuntimeError(f"the data starts {st.start_date}, before the dividend series ({min(divs)}): the earlier years would have no dividends")
+            covers = _checked_window(sym, divs)
+            if st.start_date < covers[0]:
+                raise RuntimeError(f"the data starts {st.start_date}, before the dividend series ({covers[0]}): the earlier years would have no dividends")
+            if st.end_date > covers[1]:
+                raise RuntimeError(f"the data ends {st.end_date}, after the dividend series ({covers[1]}): the later years would have no dividends")
             install_dividends(sym, divs)
             stores[sym] = st
         except Exception as e:  # noqa: BLE001  (one symbol's bad folder must not take SPY down)

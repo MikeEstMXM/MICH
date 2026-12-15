@@ -119,6 +119,22 @@ def test_a_short_call_in_the_money_before_an_ex_date_is_assigned_early_on_qqq_as
     assert results["SPY"][0] > 0 and results["SPY"] == results["QQQ"]
 
 
+def test_the_mixins_early_assignment_is_citronixs_own_on_spy_where_assignments_really_happen(registry):
+    """The real SPY gate has no early assignment in any of the three 2010-2023 runs (counted: 0), so the copied method's assignment branch is
+    proved here against citronix's original: the built-in collar (citronix's `_evaluate_early_assignments`) against its spec (ours), on a chain where
+    short calls go in the money before large ex-dividend dates. Same events, same NAV, same shares."""
+    big = {date(2020, 4, 17): 6.0, date(2020, 5, 15): 6.0, date(2020, 6, 19): 6.0, date(2020, 7, 17): 6.0, date(2020, 8, 21): 6.0, date(2020, 9, 18): 6.0}
+    install_dividends("SPY", big)
+    store = make(200, path=lambda i: 300.0 * (1.0 + 0.012 * i))
+    builtin = he.SPYCollar95_110Strategy()
+    a = engine(store).run_strategy(builtin, None, None)
+    composed = compile_spec(by_builtin("SPY_30D_95_110_COLLAR"))()
+    b = engine(store).run_strategy(composed, None, None)
+    assert len(builtin.early_assignment_events) > 0, "the scenario must make citronix assign early"
+    assert builtin.early_assignment_events == composed.early_assignment_events
+    assert [p["nav"] for p in a["equity_curve"]] == [p["nav"] for p in b["equity_curve"]] and [p["shares"] for p in a["equity_curve"]] == [p["shares"] for p in b["equity_curve"]]
+
+
 # ---- the dividend file --------------------------------------------------------------------------------------------------------------
 def test_the_qqq_dividend_file_is_the_documented_series():
     d = load_dividends("QQQ")

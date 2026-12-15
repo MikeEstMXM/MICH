@@ -16,7 +16,7 @@ from typing import Any
 ENGINE = {"initial_capital": 100_000.0, "risk_free_rate": 0.045}   # what citronix's CLI and scripts/run_options.py pass
 
 
-def build_stores() -> dict:
+def build_stores() -> tuple[dict, dict]:
     from mich_worker.symbols import build_stores as build
     return build()
 
@@ -24,8 +24,9 @@ def build_stores() -> dict:
 class Core:
     """Runs jobs against the data stores, one per symbol. Keeps the benchmark run of each (symbol, period): it does not depend on the spec."""
 
-    def __init__(self, stores) -> None:
+    def __init__(self, stores, problems: dict | None = None) -> None:
         self.stores = stores
+        self.problems = problems or {}   # {symbol: why its data is not served}
         self._bench: dict[tuple[str, str, str], dict] = {}
 
     def _engine(self, symbol: str):
@@ -36,7 +37,7 @@ class Core:
         from mich_worker.symbols import describe
         syms = describe(self.stores)
         spy = self.stores["SPY"]   # the top-level keys are SPY's, as before there were symbols
-        return {"first": spy.start_date.isoformat(), "last": spy.end_date.isoformat(), "sessions": spy.total_sessions, "symbols": syms}
+        return {"first": spy.start_date.isoformat(), "last": spy.end_date.isoformat(), "sessions": spy.total_sessions, "symbols": syms, "problems": self.problems}
 
     def run_core(self, spec: dict, d_from: str, d_to: str) -> dict:
         from mich_composer.shape import convert_core
@@ -63,7 +64,7 @@ def child_main(conn, env: dict[str, str]) -> None:   # pragma: no cover  (runs i
     os.environ.update(env)
     sys.dont_write_bytecode = True
     try:
-        core = Core(build_stores())
+        core = Core(*build_stores())
         conn.send({"ready": True, **core.info()})
     except BaseException as e:  # noqa: BLE001
         conn.send({"ready": False, "error": f"{type(e).__name__}: {e}"})

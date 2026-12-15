@@ -86,6 +86,8 @@ class _Errs:
     def add(self, field: str, message: str) -> None:
         if self.legacy:
             field = field.replace("core.pct", "core.spy_pct").replace("when.vs_sma", "when.spy_vs_sma")
+            for new, old in (("allowed: pct", "allowed: spy_pct"), ('{"pct": 100}', '{"spy_pct": 100}'), ("allowed: iv, vs_sma", "allowed: iv, spy_vs_sma")):
+                message = message.replace(new, old)
         if len(self.items) < MAX_ERRORS + 1:
             m = re.match(r"legs\[(\d+)\]", field)
             self.items.append({"field": field, "message": message, "leg": int(m.group(1)) if m else None})

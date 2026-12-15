@@ -587,3 +587,58 @@ def test_a_version_1_strategy_saved_before_qqq_still_loads_runs_and_is_never_rew
         assert again.status_code == 409 and again.json()["error"]["code"] == "already_saved"          # the same strategy, though the stored hash is the old one
         row = sqlite3.connect(tmp_path / "composer" / "composer.db").execute("select spec, spec_hash from strategies").fetchone()
         assert row == (text, "f" * 64)                                                                  # nothing was rewritten by reading it
+
+
+def test_saving_a_qqq_strategy_when_the_worker_has_no_qqq_is_refused_not_left_to_fail_later(tmp_path, settings, access, key, H):
+    w = Worker(tmp_path, symbols={"SPY": QQQ_DATA["SPY"]})
+    try:
+        with make_client(settings, tmp_path, access, key, w.url) as c:
+            r = save(c, H, name="QQQ collar", spec=QQQ_COLLAR)
+            assert r.status_code == 422 and r.json()["error"]["field"] == "underlying" and listing(c, H) == []
+    finally:
+        w.stop()
+
+
+def test_a_saved_row_this_version_cannot_read_is_skipped_not_a_500_for_everything(settings, tmp_path, access, key, worker, H):
+    import sqlite3
+    with make_client(settings, tmp_path, access, key, worker.url) as c:
+        listing(c, H)
+        future = json.dumps({**COLLAR, "version": 3})
+        db = sqlite3.connect(tmp_path / "composer" / "composer.db")
+        db.execute("insert into strategies values ('MINE_0B0B0B0B','From later','from later',?,?,'2026-12-01T00:00:00Z')", (future, "e" * 64))
+        db.execute("insert into runs(strategy_id,period,status,updated_at) values ('MINE_0B0B0B0B','2020','pending','2026-12-01T00:00:00Z')")
+        db.commit()
+        db.close()
+        assert client_get(c, "/api/options/strategies", H).status_code == 200 and client_get(c, "/api/options/strategies", H).json()["strategies"] == []
+        assert client_get(c, "/api/options/meta", H).status_code == 200
+        assert save(c, H).status_code == 201                       # a save hashes the other rows: the unreadable one is passed over
+        assert post(c, "/api/options/run", {"strategy": "MINE_0B0B0B0B", "from": "2012-01-03", "to": "2012-12-31"}, H).json()["error"]["code"] == "unreadable_strategy"
+        assert client_get(c, "/api/options/result?strategy=MINE_0B0B0B0B&period=2020", H).json()["error"]["code"] == "unreadable_strategy"
+
+
+def client_get(c, path, H):
+    return c.get(path, headers=H())
+
+
+def test_standard_periods_are_clipped_to_the_data_and_a_sliver_of_overlap_is_no_period():
+    from mich_api.composer import Composer, Unknown, WorkerClient
+
+    class W(WorkerClient):
+        def __init__(self, b):
+            super().__init__(None)
+            self._b = b
+
+        def bounds(self):
+            return self._b
+    spec = {"underlying": "QQQ"}
+    per = {"from": "2010-01-04", "to": "2015-12-31"}
+    mk = lambda b: Composer(None, W(b), lambda: [], lambda sym: (1.0, "x"))   # noqa: E731
+    assert mk({"QQQ": ("2012-05-01", "2023-12-29")})._range(spec, per) == ("2012-05-01", "2015-12-31")
+    assert mk({"QQQ": ("2015-12-10", "2023-12-29")})._range(spec, per) is None             # 21 days of overlap: less than a run needs
+    assert mk({"QQQ": ("2016-01-04", "2023-12-29")})._range(spec, per) is None
+    assert mk({"SPY": ("2010-01-04", "2023-12-29")})._range({"underlying": "SPY"}, per) == ("2010-01-04", "2015-12-31")
+    with pytest.raises(Unknown):
+        mk(None)._range(spec, per)                                                          # the worker cannot say: wait, do not fail
+    with pytest.raises(Unknown):
+        mk({"SPY": ("2010-01-04", "2023-12-29")})._range(spec, per)                         # up, but QQQ's folder is not there right now
+    assert mk(None)._range({"underlying": "SPY"}, per) == ("2010-01-04", "2015-12-31")      # SPY never needs the worker's word

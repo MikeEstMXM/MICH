@@ -41,25 +41,72 @@ def spy_env():
 
 def test_without_a_qqq_folder_only_spy_is_served(tmp_path, monkeypatch, registry):
     monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
-    stores = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
-    assert list(stores) == ["SPY"] and describe(stores)["SPY"]["first"] == "2010-01-04" and describe(stores)["SPY"]["last"] == "2023-12-29"
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert problems == {} and list(stores) == ["SPY"] and describe(stores)["SPY"]["first"] == "2010-01-04" and describe(stores)["SPY"]["last"] == "2023-12-29"
 
 
 def test_a_qqq_folder_adds_qqq_with_the_shared_rates_the_real_dividends_and_its_own_bounds(options_root, monkeypatch, registry):
     monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
-    stores = build_stores({"MICH_OPTIONS_DIR": str(options_root)})
-    assert list(stores) == ["SPY", "QQQ"]
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(options_root)})
+    assert problems == {} and list(stores) == ["SPY", "QQQ"]
     d = describe(stores)
     assert d["QQQ"]["sessions"] == 90 and d["QQQ"]["first"] == "2023-01-03" and d["QQQ"]["last"] <= "2023-12-29"
     assert stores["QQQ"]._rates and stores["QQQ"]._rates == stores["SPY"]._rates          # the T-bill series of SPY's fixtures, not a flat 4.5%
     assert registry.get_dividend("QQQ", date(2023, 12, 18)) == 0.80826 and registry.get_dividend("SPY", date(2023, 12, 15)) == 1.906
 
 
-def test_synthetic_2024_data_is_refused_as_qqq_data(tmp_path, monkeypatch, registry):
+def test_rates_are_always_spys_even_with_a_stray_rates_file_where_citronix_looks(options_root, tmp_path, monkeypatch, registry):
+    """citronix reads <data folder>/../../DGS3MO.csv: a different file there must not change QQQ's rates."""
+    from options_backtester.runner import historical_engine as he
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    root = tmp_path / "x" / "options"
+    root.mkdir(parents=True)
+    (root / "QQQ").symlink_to(options_root / "QQQ")
+    (tmp_path / "x" / "DGS3MO.csv").write_text("DATE,DGS3MO\n2023-01-03,9.99\n")
+    assert he.HistoricalDataStore(root / "QQQ")._rates == {date(2023, 1, 3): 0.0999}      # citronix on its own would use the stray file
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(root)})
+    assert problems == {} and stores["QQQ"]._rates == stores["SPY"]._rates and len(stores["QQQ"]._rates) > 1000
+
+
+def test_synthetic_2024_data_is_not_served_as_qqq_and_spy_keeps_running(tmp_path, monkeypatch, registry):
     monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
     (tmp_path / "QQQ").symlink_to(qqq_synthetic_dir())
-    with pytest.raises(RuntimeError, match="synthetic and must not be used"):
-        build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and "synthetic and must not be used" in problems["QQQ"]
+    assert registry.get_dividend("QQQ", date(2023, 12, 18)) != 0.80826      # nothing was installed for the refused symbol
+
+
+def test_a_bad_qqq_folder_is_reported_and_leaves_spy_alone(tmp_path, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    (tmp_path / "QQQ").mkdir()
+    (tmp_path / "QQQ" / "2023-01-03.parquet").write_bytes(b"not a parquet file")
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and "QQQ" in problems
+    (tmp_path / "QQQ" / "2023-01-03.parquet").unlink()
+    (tmp_path / "QQQ" / "chain.parquet").write_bytes(b"x")           # a name that is no date
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and "QQQ" in problems
+
+
+def test_a_folder_that_holds_another_symbols_options_is_not_served_as_qqq(tmp_path, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    (tmp_path / "QQQ").mkdir()
+    for f in sorted((fixtures_dir() / "options_data" / "SPY").glob("2020-01-0*.parquet"))[:3]:
+        (tmp_path / "QQQ" / f.name).symlink_to(f)
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and "does not hold QQQ options" in problems["QQQ"]
+
+
+def test_data_that_starts_before_the_dividend_series_is_not_served(tmp_path, monkeypatch, registry):
+    monkeypatch.setenv("CITRONIX_HISTORICAL_DATA_DIR", spy_env()["CITRONIX_HISTORICAL_DATA_DIR"])
+    import pandas as pd
+    (tmp_path / "QQQ").mkdir()
+    src = sorted(make_mini_qqq(tmp_path / "mini", 3).glob("*.parquet"))
+    for k, f in enumerate(src):          # the same three sessions, dated 2011 (the dividend file starts 2012-03-16)
+        df = pd.read_parquet(f)
+        df.to_parquet(tmp_path / "QQQ" / f"2011-01-0{k + 3}.parquet", index=False)
+    stores, problems = build_stores({"MICH_OPTIONS_DIR": str(tmp_path)})
+    assert list(stores) == ["SPY"] and "before the dividend series" in problems["QQQ"]
 
 
 @pytest.fixture(scope="module")
@@ -73,7 +120,7 @@ def runner(options_root):
 
 def test_the_child_reports_each_symbols_bounds_and_keeps_spys_top_level_keys(runner):
     assert runner.info["first"] == "2010-01-04" and runner.info["sessions"] > 3000       # the keys that always meant SPY
-    assert set(runner.info["symbols"]) == {"SPY", "QQQ"} and runner.bounds()["QQQ"][0] == "2023-01-03" and runner.bounds()["SPY"] == ("2010-01-04", "2023-12-29")
+    assert runner.info["problems"] == {} and set(runner.info["symbols"]) == {"SPY", "QQQ"} and runner.bounds()["QQQ"][0] == "2023-01-03" and runner.bounds()["SPY"] == ("2010-01-04", "2023-12-29")
 
 
 def test_a_qqq_job_runs_on_qqq_data_against_a_qqq_benchmark(runner):

@@ -132,6 +132,7 @@ The API writes both (`describe.py`): `Hold SPY. Every 30 days, buy a put 5% belo
 ## Version 1
 
 Version 1 specs (the only kind before QQQ, and every saved strategy made then) are read as version 2: `core.spy_pct` becomes `core.pct`, `when.spy_vs_sma` becomes
-`when.vs_sma`, `underlying` is `SPY`. This happens in memory, every time a spec is read; **nothing stored is rewritten** (the saved-strategies database keeps the text it was given,
-and its `spec_hash` column is never used to look anything up: the hash is computed from the migrated spec). A spec that says `version: 1` may not use version 2's words
+`when.vs_sma`, `underlying` is `SPY`. This happens in memory, every time a spec is read: **reading never rewrites anything** (the saved-strategies database keeps the text it was given,
+and its `spec_hash` column is never used to look anything up: the hash is computed from the migrated spec). Saving that strategy again (even a rename) writes it back in version 2 form;
+the code before QQQ cannot read such a row, so a rollback to it would lose sight of strategies saved or re-saved since. A stored spec this version cannot read at all (a future version, a hand edit) is skipped and logged, not an error for the others. A spec that says `version: 1` may not use version 2's words
 (`underlying`, `core.pct`, `when.vs_sma` are errors in it), and its errors name its own fields (`core.spy_pct`). The same strategy written either way has the same hash. The API answers in version 2 only.

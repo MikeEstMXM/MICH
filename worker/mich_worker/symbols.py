@@ -52,46 +52,70 @@ def rates_csv_for(spy_store: Any) -> Path:
     return Path(spy_store.fixtures_dir).parent.parent / "DGS3MO.csv"
 
 
-def build_stores(env: dict[str, str] | None = None) -> dict[str, Any]:
-    """{symbol: HistoricalDataStore} for every symbol with data here. SPY is required (as it always was); the others are optional.
-    Also installs each non-SPY symbol's dividends. Raises RuntimeError on anything that must not be served."""
+def build_stores(env: dict[str, str] | None = None) -> tuple[dict[str, Any], dict[str, str]]:
+    """-> ({symbol: HistoricalDataStore}, {symbol: why it is not served}).
+
+    SPY is required, as it always was: anything wrong with it raises RuntimeError and the runner does not start. Every other symbol is optional and
+    isolated: a folder that is missing is simply absent; one that is there but unusable (unreadable files, another symbol's data, data past 2023,
+    a window the dividend series does not cover) is reported in the second dict and left out, and SPY keeps being served. Each served non-SPY symbol
+    has its dividends installed."""
     from options_backtester.runner import historical_engine as he
     env = dict(os.environ if env is None else env)
     spy = he.HistoricalDataStore()
     rates = rates_csv_for(spy)
     if not spy._rates:
         raise RuntimeError("DGS3MO.csv (the T-bill rates next to options_data/) was not found: mount the whole fixtures/ directory")
+    if spy.end_date.year > LAST_REAL_YEAR:
+        raise RuntimeError(f"the options data reaches {spy.end_date}: 2024+ options data is synthetic and must not be used")
     stores: dict[str, Any] = {"SPY": spy}
+    problems: dict[str, str] = {}
     root = Path(env.get("MICH_OPTIONS_DIR") or DEFAULT_ROOT)
     for sym in UNDERLYINGS:
-        if sym == "SPY":
-            continue
         folder = root / sym
-        if not (folder.is_dir() and any(folder.glob("*.parquet"))):
+        if sym == "SPY" or not (folder.is_dir() and any(folder.glob("*.parquet"))):
             continue
-        stores[sym] = store_for(folder, rates)
-        install_dividends(sym, load_dividends(sym))
-    for sym, st in stores.items():
-        if st.end_date.year > LAST_REAL_YEAR:
-            raise RuntimeError(f"the {sym} options data reaches {st.end_date}: 2024+ options data is synthetic and must not be used")
-    return stores
+        try:
+            st = store_for(folder, rates)
+            check_store(sym, st, folder)
+            divs = load_dividends(sym)
+            if st.start_date < min(divs):
+                raise RuntimeError(f"the data starts {st.start_date}, before the dividend series ({min(divs)}): the earlier years would have no dividends")
+            install_dividends(sym, divs)
+            stores[sym] = st
+        except Exception as e:  # noqa: BLE001  (one symbol's bad folder must not take SPY down)
+            problems[sym] = f"{type(e).__name__}: {e}"[:300]
+    return stores, problems
+
+
+def check_store(symbol: str, st: Any, folder: Path) -> None:
+    """Refuse a folder that is not what it is named for, or is not real data. RuntimeError."""
+    import pyarrow.parquet as pq
+    if st.end_date.year > LAST_REAL_YEAR:
+        raise RuntimeError(f"the {symbol} options data reaches {st.end_date}: 2024+ options data is synthetic and must not be used")
+    files = sorted(folder.glob("*.parquet"))
+    for f in (files[0], files[-1]):
+        t = pq.read_table(f, columns=["underlying_symbol", "occ_symbol"]).slice(0, 1).to_pylist()
+        if not t or t[0]["underlying_symbol"] != symbol or not str(t[0]["occ_symbol"]).startswith(symbol):
+            raise RuntimeError(f"{f.name} does not hold {symbol} options (it says {t[0]['underlying_symbol'] if t else 'nothing'}): wrong folder?")
 
 
 def store_for(folder: Path, rates: Path):
-    """A citronix store over `folder` with the shared T-bill rates loaded from `rates` (citronix would look for them next to the folder)."""
-    from datetime import date as _date
-
+    """A citronix store over `folder` with the shared T-bill rates read from `rates`, always: citronix looks for them two folders above the data
+    (so a stray file there would otherwise be used, or none and a flat 4.5%)."""
     import pandas as pd
     from options_backtester.runner import historical_engine as he
+    if not rates.is_file():
+        raise RuntimeError(f"the T-bill rates file {rates} was not found")
     st = he.HistoricalDataStore(folder)
-    if not st._rates:
-        if not rates.is_file():
-            raise RuntimeError(f"the T-bill rates file {rates} was not found")
-        for _, row in pd.read_csv(rates).iterrows():   # the same parse as citronix's own (DATE, DGS3MO in percent)
-            try:
-                st._rates[_date.fromisoformat(str(row["DATE"]))] = float(row["DGS3MO"]) / 100.0
-            except (ValueError, TypeError):
-                pass
+    parsed: dict[date, float] = {}
+    for _, row in pd.read_csv(rates).iterrows():   # the same parse as citronix's own (DATE, DGS3MO in percent)
+        try:
+            parsed[date.fromisoformat(str(row["DATE"]))] = float(row["DGS3MO"]) / 100.0
+        except (ValueError, TypeError):
+            pass
+    if not parsed:
+        raise RuntimeError(f"{rates} holds no rates")
+    st._rates = parsed
     return st
 
 

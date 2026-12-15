@@ -93,6 +93,13 @@ def test_a_broken_version_1_spec_is_reported_in_its_own_field_names():
     assert fields(bad({"version": 1, "core": {"spy_pct": 0}})) == ["core.spy_pct"]    # nothing to run
 
 
+def test_a_version_1_specs_messages_use_its_own_words():
+    msgs = {e["field"]: e["message"] for e in bad({**V1, "core": {"spy_pct": 100, "x": 1}}).errors}
+    assert msgs["core.x"] == "unknown field (allowed: spy_pct)"
+    assert bad({**V1, "core": 5}).errors[0]["message"] == 'must be an object like {"spy_pct": 100}'
+    assert "allowed: iv, spy_vs_sma" in bad({**V1, "when": {"zzz": 1}}).errors[0]["message"]
+
+
 def test_a_version_2_spec_with_a_version_1_name_is_an_unknown_field():
     assert fields(bad({**spec(), "core": {"spy_pct": 100}})) == ["core.spy_pct", "core.pct"]
     assert "when.spy_vs_sma" in fields(bad({**spec(), "when": {"spy_vs_sma": {"side": "above", "days": 5}}}))

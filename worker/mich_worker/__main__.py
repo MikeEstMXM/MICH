@@ -55,7 +55,7 @@ def main(argv: list[str]) -> int:
 
     def health() -> dict:
         return {"status": "ok" if runner.alive() else "degraded", "citronix": commit, "code_version": version,
-                "runner": {"alive": runner.alive(), "error": runner.error, **runner.info}, "uptime_s": round(time.time() - started),
+                "runner": {"alive": runner.alive(), "error": runner.error, **runner.info, "symbols": runner.symbols}, "uptime_s": round(time.time() - started),
                 "timeout_s": timeout, **jobs.stats()}
 
     jobs.start()

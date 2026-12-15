@@ -3,6 +3,7 @@ import type { Job, Spec } from "../lib/compose";
 import { ComposeError, deleteStrategy, getRun, pollRun, previewSpec, runToResult, saveStrategy, startRun } from "../lib/compose";
 import { alignOverlay } from "../lib/overlay";
 import type { OptionsResult } from "../lib/options";
+import { benchName } from "../lib/options";
 import type { Stats } from "../lib/types";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -145,5 +146,13 @@ describe("overlay alignment", () => {
     expect(alignOverlay(res(days, [1, 2, 3]), res(days.slice(1), [1, 2]), "O")).toBeNull();
     expect(alignOverlay(res(days, [1, 2, 3]), res(["2020-01-02", "2020-01-04", "2020-01-06"], [1, 2, 3]), "O")).toBeNull();
     expect(alignOverlay(res(days, [1, 2, 3]), res(days, [1, NaN, 3]), "O")).toBeNull();
+  });
+});
+
+describe("benchName", () => {
+  it("is the symbol of a result's buy-and-hold benchmark, SPY when it cannot tell", () => {
+    expect(benchName({ benchmark: { key: "QQQ_BUY_HOLD" } })).toBe("QQQ");
+    expect(benchName({ benchmark: { key: "SPY_BUY_HOLD" } })).toBe("SPY");
+    expect(benchName({ benchmark: { key: "SOMETHING_ELSE" } })).toBe("SPY");
   });
 });

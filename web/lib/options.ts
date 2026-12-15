@@ -83,3 +83,9 @@ export function pickStrategy(meta: OptionsMeta, sel: Selection, s: string): Sele
   if (hasResult(meta, s, sel.p)) return { s, p: sel.p };
   return { s, p: meta.periods.map((x) => x.id).find((id) => hasResult(meta, s, id)) ?? sel.p };
 }
+
+/** The benchmark's symbol for the page's words ("SPY", "QQQ"): a result's benchmark is buy and hold of the strategy's own symbol, key `<SYMBOL>_BUY_HOLD`. */
+export function benchName(result: { benchmark: { key: string } }): string {
+  const m = /^([A-Z]{1,6})_BUY_HOLD$/.exec(result.benchmark.key);
+  return m ? m[1] : "SPY";
+}

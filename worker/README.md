@@ -27,7 +27,7 @@ Private: no published port, no internet, no secrets. The API is its only caller 
   `/app/citronix/options_backtester/fixtures` (it holds `options_data/SPY` and `DGS3MO.csv`, the T-bill rates; without the csv every run
   would use a flat 4.5% and no longer match the pre-run). The runner refuses to start without the rates, or with data past 2023 (synthetic).
 
-* **More symbols (QQQ):** `MICH_OPTIONS_DIR` (default `/data/mich/options`) holds `<SYMBOL>/*.parquet` in citronix's per-session schema; mount it read-only. A symbol with no folder is not served (the API says so;
+* **More symbols (QQQ):** `MICH_OPTIONS_DIR` (default `/data/mich/options`) holds `<SYMBOL>/*.parquet` in citronix's per-session schema; mount it read-only. A symbol with no folder is not served, and one whose folder is unusable (wrong symbol, past 2023, starts before the dividends, unreadable) is left out and listed in `/healthz` > `runner.problems`; SPY keeps running either way (the API says so;
   SPY alone is the deployment as it was). The T-bill rates are SPY's `DGS3MO.csv`, shared. Each symbol's first/last session comes from its data and is in `/healthz` > `runner.symbols`. QQQ's dividends are
   `mich_worker/data/dividends/QQQ.csv` (source and checks: `docs/decisions.md` > Composer on QQQ; rebuild with `scripts/fetch_dividends.py QQQ --write`, needs internet, the worker itself never does).
   The runner refuses to start if any symbol's data reaches past 2023 (citronix's synthetic sets).

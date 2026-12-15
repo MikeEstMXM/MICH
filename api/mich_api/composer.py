@@ -21,7 +21,7 @@ import http.client
 import urllib.error
 import urllib.request
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -139,6 +139,10 @@ create table if not exists runs (
 """
 
 
+class Unknown(Exception):
+    """The worker cannot say, right now, what data it has for the strategy's symbol."""
+
+
 class Composer:
     def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[str], tuple[float, str]]):
         self.dir = Path(directory) if directory else None
@@ -222,6 +226,11 @@ class Composer:
             raise unavailable("The composer worker cannot say which data it has right now.")
         return known
 
+    def _need_data(self, underlying: str) -> None:
+        """A strategy on a symbol the worker has no data for cannot be run, so it is not saved (its pre-runs would have nothing to run on): 422 naming `underlying`."""
+        if underlying != sp.DEFAULT_UNDERLYING and sp.data_bounds(underlying, self._known(underlying)) is None:
+            raise spec_error(sp.SpecError([{"field": "underlying", "message": f"there is no {underlying} options data loaded", "leg": None}]))
+
     def symbols(self) -> dict[str, dict]:
         """{symbol: {available, date_min, date_max}} for the page: what can be run today (a symbol the worker has no data for is unavailable)."""
         known = self.worker.bounds() if self.worker.base else None
@@ -233,13 +242,14 @@ class Composer:
 
     def _range(self, spec: dict, per: dict) -> tuple[str, str] | None:
         """A standard period as this spec's symbol can run it: clipped to the data it has (QQQ starts in 2012, so '2010-2015' runs 2012-2015).
-        None = no data in the period at all, or the worker cannot say yet."""
-        sym = spec.get("underlying", sp.DEFAULT_UNDERLYING)
+        None = the period has too little of that symbol's data to run (less than MIN_RANGE_DAYS). Raises `Unknown` when the worker cannot say
+        what data it has (down, restarting, or the symbol's folder is not there right now): the caller waits, it does not fail the run."""
+        sym = spec["underlying"]
         b = sp.data_bounds(sym, self.worker.bounds())
         if b is None:
-            return None
+            raise Unknown()
         d_from, d_to = max(per["from"], b[0]), min(per["to"], b[1])
-        return (d_from, d_to) if d_from < d_to else None
+        return (d_from, d_to) if (date.fromisoformat(d_to) - date.fromisoformat(d_from)).days >= sp.MIN_RANGE_DAYS else None
 
     @staticmethod
     def _passthrough(code: int, out: dict, ok_status: int) -> tuple[int, dict]:
@@ -280,6 +290,16 @@ class Composer:
             return db.execute("select * from strategies where id=?", (sid,)).fetchone()
 
     @staticmethod
+    def _ok(row: sqlite3.Row) -> bool:
+        """Can this code read the stored spec? A row it cannot (a spec from a newer version after a rollback, a hand edit) is skipped and logged, never a 500 for the whole list."""
+        try:
+            _load(row["spec"])
+            return True
+        except ValueError:
+            log.warning("saved strategy %s has a spec this version cannot read; skipped", row["id"] if "id" in row.keys() else row["strategy_id"])
+            return False
+
+    @staticmethod
     def _hash(row: sqlite3.Row) -> str:
         """The spec's hash as this code computes it. The `spec_hash` column holds what the code that saved the row computed: a version 1 spec saved
         before QQQ hashes differently now (its normalised form gained fields), so the column is never used to look a result up or to compare."""
@@ -291,6 +311,8 @@ class Composer:
         row = self._row(sid)
         if row is None:
             raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+        if not self._ok(row):
+            raise ApiError(422, "unreadable_strategy", "This saved strategy was written by a different version and cannot be read here.")
         return _load(row["spec"])
 
     def save(self, body: object) -> tuple[int, dict]:
@@ -298,6 +320,7 @@ class Composer:
         results and queues the five periods again; a rename alone keeps them. One transaction: checks and writes cannot interleave."""
         b = only_keys(body, {"id", "name", "spec"})
         spec = parse_spec(b.get("spec"))
+        self._need_data(spec["underlying"])
         name = sp.clean_name(b.get("name", spec["name"]))
         if not name:
             raise bad("invalid_name", f"give it a plain name of 1 to {sp.NAME_MAX} characters", "name")
@@ -316,7 +339,7 @@ class Composer:
                     raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
                 if old is None and db.execute("select count(*) from strategies").fetchone()[0] >= MAX_SAVED:
                     raise ApiError(409, "too_many", f"At most {MAX_SAVED} saved strategies. Delete one first.")
-                same = next((r for r in db.execute("select * from strategies where id is not ?", (sid,)) if self._hash(r) == h), None)
+                same = next((r for r in db.execute("select * from strategies where id is not ?", (sid,)) if self._ok(r) and self._hash(r) == h), None)
                 if same:
                     raise ApiError(409, "already_saved", f"This is the same strategy as '{same['name']}'.", extra={"id": same["id"]})
                 clash = db.execute("select id from strategies where name_key=? and id is not ?", (name.casefold(), sid)).fetchone()
@@ -332,7 +355,7 @@ class Composer:
                     fresh = True
                 else:
                     db.execute("update strategies set name=?, name_key=?, spec=?, spec_hash=? where id=?", (name, name.casefold(), text, h, sid))
-                    fresh = self._hash(old) != h
+                    fresh = not self._ok(old) or self._hash(old) != h
                     if fresh:
                         stale = self._open_jobs(db, sid)
                         db.execute("delete from runs where strategy_id=?", (sid,))
@@ -392,7 +415,7 @@ class Composer:
         self.reconcile()
         with closing(self._db()) as db:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
-            return {"strategies": [self._entry(db, r) for r in rows], "limits": limits()}
+            return {"strategies": [self._entry(db, r) for r in rows if self._ok(r)], "limits": limits()}
 
     # -- keeping the pre-runs moving --
     def reconcile(self, force: bool = False) -> None:
@@ -415,6 +438,8 @@ class Composer:
                     per = periods.get(r["period"])
                     if per is None:
                         continue
+                    if not self._ok(r):
+                        continue
                     spec = _load(r["spec"])
                     try:
                         self._advance(db, r, spec, per)
@@ -436,10 +461,11 @@ class Composer:
             else:
                 return
         else:
-            rng = self._range(spec, per)
+            try:
+                rng = self._range(spec, per)
+            except Unknown:
+                return   # the worker cannot say what data it has yet: stay pending, ask again on the next read
             if rng is None:
-                if self.worker.bounds() is None and spec["underlying"] != sp.DEFAULT_UNDERLYING:
-                    return   # the worker cannot say what data it has yet: stay pending
                 db.execute("update runs set status='failed', error=?, updated_at=? where strategy_id=? and period=? and (select spec_hash from strategies where id=?)=?",
                            (f"no {spec['underlying']} data in this period", _now(), r["strategy_id"], r["period"], r["strategy_id"], r["shash"]))
                 return
@@ -470,6 +496,8 @@ class Composer:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
             out_s, summary, results = [], {}, []
             for r in rows:
+                if not self._ok(r):
+                    continue
                 e = self._entry(db, r)
                 out_s.append({"key": e["key"], "label": e["label"], "description": e["description"], "params": e["params"], "mine": True,
                               "code_line": e["code_line"], "spec_hash": e["spec_hash"], "created": e["created"],
@@ -487,6 +515,8 @@ class Composer:
         row = self._row(sid)
         if row is None:
             raise bad("invalid_strategy", "strategy must be one of the listed strategies", "strategy")
+        if not self._ok(row):
+            raise ApiError(422, "unreadable_strategy", "This saved strategy was written by a different version and cannot be read here.")
         per = {p["id"]: p for p in self._periods()}.get(period_id)
         if per is None:
             raise bad("invalid_period", "period must be one of the listed periods", "period")
@@ -495,7 +525,10 @@ class Composer:
         if run is None or run["status"] != "done":
             raise ApiError(404, "not_ready", "This period has not been run yet.", extra={"status": run["status"] if run else "missing"})
         spec = _load(row["spec"])
-        rng = self._range(spec, per)
+        try:
+            rng = self._range(spec, per)
+        except Unknown:
+            raise unavailable("The composer worker cannot say which data it has right now.") from None
         if rng is None:
             raise ApiError(404, "not_ready", "There is no data for this strategy in this period.", extra={"status": "failed"})
         code, out = self.worker.call("GET", f"/results/{self._hash(row)}?from={rng[0]}&to={rng[1]}", timeout=20)
@@ -512,7 +545,8 @@ class Composer:
 
 
 def _load(text: str) -> dict:
-    """A stored spec in its current (version 2) form. Stored text is never rewritten: a version 1 spec is migrated here, every time it is read."""
+    """A stored spec in its current (version 2) form. Reading never rewrites it: a version 1 spec is migrated here, every time it is read.
+    Raises ValueError (SpecError is one) for a row this code cannot read (a future version after a rollback, a hand edit)."""
     return sp.validate(json.loads(text))
 
 

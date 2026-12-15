@@ -91,13 +91,29 @@ describe("/options labels the period chips by the strategy on the page", () => {
   it("a QQQ strategy's first chip reads 2012\u201323, a built-in's 2010\u201323", () => {
     expect(chips("MINE_Q")).toBe("2012\u201323 2020"); expect(chips("SPY_30D_95_110_COLLAR")).toBe("2010\u201323 2020");
   });
-  it("and the other index's rows, which ran the longer span under that chip, read as dashes there (not under chips that start inside both windows)", () => {
-    const m2 = { ...meta, summary: { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.09, max_dd: -0.34 }, MINE_Q: { cagr: 0.158, max_dd: -0.325 }, SPY_BUY_HOLD: { cagr: 0.118, max_dd: -0.3 } }, "2020": { SPY_30D_95_110_COLLAR: { cagr: 0.12, max_dd: -0.15 } } } } as unknown as OptionsMeta;
-    const list = (s: string, p: string) => html(h(StrategyList, { meta: m2, sel: { s, p }, firstColumn: "x", onPick: () => {} })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    const qqq = list("MINE_Q", "2010-2023");
-    expect(qqq).toContain("+15.8%"); expect(qqq).not.toContain("+9.0%"); expect(qqq).not.toContain("+11.8%");      // SPY's 2010\u201323 numbers are not shown under 2012\u201323
-    expect(list("MINE_Q", "2020")).toContain("+12.0%");                                                              // 2020 is inside both windows
-    expect(list("SPY_30D_95_110_COLLAR", "2010-2023")).toContain("+9.0%");                                           // an SPY page keeps every row
+  const sums = { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.09, max_dd: -0.34 }, MINE_Q: { cagr: 0.158, max_dd: -0.325 }, SPY_BUY_HOLD: { cagr: 0.118, max_dd: -0.3 } }, "2020": { SPY_30D_95_110_COLLAR: { cagr: 0.12, max_dd: -0.15 } } };
+  const matched = { QQQ: { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.133, max_dd: -0.281 }, SPY_BUY_HOLD: { cagr: 0.139, max_dd: -0.342 } } } };
+  const text = (m: OptionsMeta, s: string, p: string) => html(h(StrategyList, { meta: m, sel: { s, p }, firstColumn: "x", onPick: () => {} })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  it("on a QQQ page the SPY rows (built-ins and SPY buy and hold) show their numbers over QQQ's window, not the longer span's", () => {
+    const qqq = text({ ...meta, summary: sums, matched } as unknown as OptionsMeta, "MINE_Q", "2010-2023");
+    expect(qqq).toContain("+15.8%");                                                                                  // the page's own strategy: its own numbers
+    expect(qqq).toContain("+13.3%"); expect(qqq).toContain("\u221228.1%");                                             // the collar over 2012\u201323
+    expect(qqq).toContain("+13.9%"); expect(qqq).toContain("\u221234.2%");                                             // so does SPY buy and hold
+    expect(qqq).not.toContain("+9.0%"); expect(qqq).not.toContain("+11.8%");                                          // SPY's 2010\u201323 numbers are not shown under 2012\u201323
+  });
+  it("a dash only while a window run is not done: no entry, or no matched numbers at all (an older API)", () => {
+    for (const m of [{ ...meta, summary: sums, matched: { QQQ: { "2010-2023": { SPY_BUY_HOLD: { cagr: 0.139, max_dd: -0.342 } } } } }, { ...meta, summary: sums }]) {
+      const qqq = text(m as unknown as OptionsMeta, "MINE_Q", "2010-2023");
+      expect(qqq).toContain("+15.8%"); expect(qqq).not.toContain("+13.3%"); expect(qqq).not.toContain("+9.0%"); expect(qqq).toContain("\u2014");
+    }
+  });
+  it("under chips that start inside both windows nothing is re-run: the ordinary numbers", () => {
+    const m = { ...meta, summary: sums, matched } as unknown as OptionsMeta;
+    expect(text(m, "MINE_Q", "2020")).toContain("+12.0%"); expect(text(m, "MINE_Q", "2020")).not.toContain("+13.3%");
+  });
+  it("on an SPY page every row keeps its own numbers: the QQQ row too, as the spec has it", () => {
+    const spy = text({ ...meta, summary: sums, matched } as unknown as OptionsMeta, "SPY_30D_95_110_COLLAR", "2010-2023");
+    expect(spy).toContain("+9.0%"); expect(spy).toContain("+11.8%"); expect(spy).toContain("+15.8%"); expect(spy).not.toContain("+13.3%");
   });
 });
 

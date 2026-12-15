@@ -27,13 +27,15 @@ export function PeriodSwitch({ meta, sel, onPick }: { meta: OptionsMeta; sel: Se
 export function StrategyList({ meta, sel, firstColumn, onPick }: { meta: OptionsMeta; sel: Selection; firstColumn: string; onPick: (s: string) => void }) {
   const sum = meta.summary[sel.p] ?? {};
   // The chips are labelled for the strategy on the page (a QQQ strategy's `2010-2023` reads `2012\u201323`). A row on an index whose data starts earlier ran the longer span under that
-  // chip id, so its numbers would sit under a label that is not theirs: they read as a dash there. (The other direction, a QQQ row under an SPY page's chip, is shown as it is.)
+  // chip id, so its own numbers would sit under a label that is not theirs: on that page it shows the same strategy re-run over the page index's window (`meta.matched`, pre-run by the API;
+  // a dash only until that run is done). The other direction, a QQQ row under an SPY page's chip, is shown as it is: its own numbers.
   const start = (s?: OptionsStrategy) => meta.composer?.symbols?.[s ? strategySym(s) : "SPY"]?.date_min ?? null;
-  const pageStart = start(meta.strategies.find((x) => x.key === sel.s));
+  const page = meta.strategies.find((x) => x.key === sel.s);
+  const pageStart = start(page), pageSym = page ? strategySym(page) : "SPY";
   const chipFrom = meta.periods.find((p) => p.id === sel.p)?.from ?? null;
   const longer = (s?: OptionsStrategy) => { const own = start(s); return !!pageStart && !!own && !!chipFrom && own < pageStart && chipFrom < pageStart; };
   const cells = (key: string, ok: boolean, s?: OptionsStrategy) => {
-    const v = ok && !longer(s) ? sum[key] : undefined;
+    const v = longer(s) ? meta.matched?.[pageSym]?.[sel.p]?.[key] : ok ? sum[key] : undefined;
     return [<span className="n" key="c">{v ? pct(v.cagr) : DASH}</span>, <span className="n dd" key="d">{v ? pctU(v.max_dd) : DASH}</span>];
   };
   const row = (s: OptionsStrategy) => (

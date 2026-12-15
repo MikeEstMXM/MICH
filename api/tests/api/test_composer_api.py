@@ -49,12 +49,12 @@ class FakeRunner:
 
     def __call__(self, spec, d_from, d_to, timeout):
         with self.lock:
-            self.calls.append((spec["name"], d_from, d_to))
+            self.calls.append((spec.get("name") or spec["builtin"], d_from, d_to))   # a built-in's "spec" is {"builtin": key}
         if self.gate is not None:
             self.gate.wait(15)
         if self.fail:
             return {"ok": False, "error": self.fail, "seconds": 0.2}
-        return {"ok": True, "core": core(d_from, d_to, 0.0002 + 0.0001 * len(spec["legs"])), "seconds": 0.01}
+        return {"ok": True, "core": core(d_from, d_to, 0.0002 + 0.0001 * len(spec.get("legs", []))), "seconds": 0.01}
 
 
 class Worker:
@@ -63,12 +63,13 @@ class Worker:
     def __init__(self, tmp_path, symbols=None):
         self.runner = FakeRunner()
         self.symbols = symbols
+        self.health_extra: dict = {}   # what /healthz says besides the symbols (a test changes it to look like a new worker version)
         self.cache_dir = tmp_path / "wcache"
         self.cache = Cache(self.cache_dir, "c" * 40, "t1")
         bounds = (lambda: {s: (v["first"], v["last"]) for s, v in symbols.items()}) if symbols else None
         self.jobs = Jobs(self.cache, self.runner, timeout_s=5, max_queue=30, bounds=bounds)
         self.jobs.start()
-        self.srv = make_server("127.0.0.1", 0, self.jobs, lambda: {"status": "ok", **({"runner": {"symbols": symbols}} if symbols else {})})
+        self.srv = make_server("127.0.0.1", 0, self.jobs, lambda: {"status": "ok", **self.health_extra, **({"runner": {"symbols": symbols}} if symbols else {})})
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"

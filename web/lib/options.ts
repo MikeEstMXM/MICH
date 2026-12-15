@@ -14,6 +14,9 @@ export interface OptionsMeta {
   /** period id -> strategy key (or the benchmark key) -> headline numbers, for the picker */
   summary: Record<string, Record<string, { cagr: number; max_dd: number } | undefined>>;
   results: { strategy: string; period: string }[];
+  /** index -> period id -> strategy key (or the benchmark key) -> headline numbers over that index's window of the period (QQQ: 2012 on): the strategies on an index whose data
+   *  starts earlier (every SPY one) re-run over this one's span, so the picker on this index's pages is like for like. A run not done yet has no entry. */
+  matched?: Record<string, Record<string, Record<string, { cagr: number; max_dd: number } | undefined>>>;
   /** the composer's state: `enabled` = saved strategies and runs are configured; `date_min`/`date_max` = the dates the data covers */
   composer?: { enabled: boolean; worker_up: boolean; date_min: string; date_max: string; symbols?: Record<string, { available: boolean; date_min: string | null; date_max: string | null }> };
 }

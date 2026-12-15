@@ -31,6 +31,7 @@ from mich_composer.describe import code_line, describe, params
 from mich_composer.shape import wrap
 from mich_composer.templates import templates
 
+from . import matched as mt
 from .errors import ApiError, bad
 
 log = logging.getLogger("mich.api")
@@ -120,6 +121,11 @@ class WorkerClient:
         self._health = (time.monotonic(), h)
         return h
 
+    def version(self) -> str:
+        """What the worker's results are stamped with (its citronix commit and code version, from /healthz): a window-matched run of another version is run again."""
+        h = self.health() or {}
+        return f"{str(h.get('citronix') or '')[:12]}-{h.get('code_version') or ''}"
+
     def bounds(self) -> dict[str, tuple[str, str]] | None:
         """{symbol: (first, last)} of the options data the worker has, from its /healthz (cached with it). None = the worker is down or too old to say."""
         h = self.health()
@@ -136,7 +142,7 @@ create table if not exists strategies (
 create table if not exists runs (
   strategy_id text not null references strategies(id) on delete cascade, period text not null, status text not null, job_id text,
   cagr real, max_dd real, end_value real, error text, updated_at text not null, primary key (strategy_id, period));
-"""
+""" + mt.SCHEMA_SQL
 
 
 class Unknown(Exception):
@@ -144,9 +150,13 @@ class Unknown(Exception):
 
 
 class Composer:
-    def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[str], tuple[float, str]]):
+    def __init__(self, directory: Path | None, worker: WorkerClient, periods: Callable[[], list[dict]], spot: Callable[[str], tuple[float, str]],
+                 builtins: Callable[[], list[str]] | None = None):
+        """`builtins` = the keys of the built-in strategies the picker lists (SPY); they get window-matched runs too. None = none."""
         self.dir = Path(directory) if directory else None
         self.worker, self._periods, self._spot = worker, periods, spot
+        self._builtins = builtins or (lambda: [])
+        self._matched = mt.Matched(worker.call)
         self._lock = threading.Lock()
         self._last_reconcile = 0.0
         self._sent: list[float] = []
@@ -393,6 +403,7 @@ class Composer:
             stale = self._open_jobs(db, sid)
             if db.execute("delete from strategies where id=?", (sid,)).rowcount == 0:
                 raise ApiError(404, "unknown_strategy", "No saved strategy with that id.")
+            stale += self._matched.forget(db, sid)
         self._cancel(stale)
         return {"deleted": sid}
 
@@ -428,7 +439,8 @@ class Composer:
                 return
             self._last_reconcile = now
         try:
-            periods = {p["id"]: p for p in self._periods()}
+            periods_list = self._periods()
+            periods = {p["id"]: p for p in periods_list}
         except ApiError:
             return
         try:
@@ -445,8 +457,32 @@ class Composer:
                         self._advance(db, r, spec, per)
                     except ApiError:
                         return   # the worker is down: leave everything as it is and try again on the next read
+                self._reconcile_matched(db, periods_list)   # after the strategies' own runs: these are the lowest priority
         except ApiError:
             return
+
+    # -- window-matched runs (see mich_api/matched.py) --
+    def _matched_targets(self, db: sqlite3.Connection, periods: list[dict]) -> list[mt.Target]:
+        """The runs that should exist now: every built-in the picker lists and every readable saved strategy, over each other index's window."""
+        try:
+            keys = self._builtins()
+        except ApiError:
+            keys = []
+        subjects: list[tuple[str, str, str, dict | None]] = [(k, sp.DEFAULT_UNDERLYING, "builtin", None) for k in keys]
+        for r in db.execute("select * from strategies order by created_at, id"):
+            if self._ok(r):
+                spec = _load(r["spec"])
+                subjects.append((r["id"], spec["underlying"], sp.spec_hash(spec), spec))
+        ok = lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days >= sp.MIN_RANGE_DAYS   # noqa: E731
+        return mt.targets(periods, self.worker.bounds(), subjects, ok)
+
+    def _reconcile_matched(self, db: sqlite3.Connection, periods: list[dict]) -> None:
+        bounds = self.worker.bounds()
+        if bounds is None:
+            return   # the worker cannot say what data it has: leave the table as it is
+        want = self._matched_targets(db, periods)
+        self._cancel(self._matched.sync(db, want, self.worker.version()))
+        self._matched.advance(db, want, short_error)
 
     def _advance(self, db: sqlite3.Connection, r: sqlite3.Row, spec: dict, per: dict) -> None:
         job = None
@@ -488,9 +524,11 @@ class Composer:
 
     # -- what /api/options/meta and /result add --
     def meta_extra(self) -> dict:
-        """{strategies: [...], summary: {period: {id: {cagr, max_dd}}}, results: [{strategy, period}]} for the saved strategies."""
+        """{strategies: [...], summary: {period: {id: {cagr, max_dd}}}, results: [{strategy, period}], matched: {...}} for the saved strategies.
+        `matched` = {index: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}: the SPY strategies (built-ins and saved) and SPY buy and hold over that
+        index's window of the period, for the picker on that index's pages; a run that is not done yet has no entry."""
         if not self.configured:
-            return {"strategies": [], "summary": {}, "results": []}
+            return {"strategies": [], "summary": {}, "results": [], "matched": {}}
         self.reconcile()
         with closing(self._db()) as db:
             rows = db.execute("select * from strategies order by created_at, id").fetchall()
@@ -506,7 +544,7 @@ class Composer:
                     if v["status"] == "done":
                         summary.setdefault(p, {})[e["key"]] = {"cagr": v["cagr"], "max_dd": v["max_dd"]}
                         results.append({"strategy": e["key"], "period": p})
-            return {"strategies": out_s, "summary": summary, "results": results}
+            return {"strategies": out_s, "summary": summary, "results": results, "matched": self._matched.summary(db)}
 
     def result(self, sid: str, period_id: str) -> bytes:
         """A saved strategy's standard-period result, in the same bytes shape as a built-in's."""

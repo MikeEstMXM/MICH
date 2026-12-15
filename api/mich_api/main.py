@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mich_composer import spec as sp_spec
+from mich_composer.builtins import is_builtin
 
 from . import service as svc
 from .access import HEADER as ACCESS_HEADER, AuthError, Verifier
@@ -80,7 +81,10 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         state["spot"][symbol] = (time.monotonic(), (round(last[0], 2), last[1].isoformat()))
         return state["spot"][symbol][1]
 
-    comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spot)
+    def builtin_keys() -> list[str]:
+        return [x["key"] for x in options.meta()["strategies"] if is_builtin(x["key"])]
+
+    comp = composer or Composer(cfg.composer_dir, WorkerClient(cfg.worker_url), lambda: options.meta()["periods"], spot, builtin_keys)
 
     def who(request: Request) -> str:
         return client_ip(request.headers, request.client.host if request.client else None)
@@ -258,7 +262,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         if comp.configured:
             extra = comp.meta_extra()
             meta = {**meta, "strategies": meta["strategies"] + extra["strategies"], "results": meta["results"] + extra["results"],
-                    "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}}
+                    "summary": {p: {**row, **extra["summary"].get(p, {})} for p, row in meta["summary"].items()}, "matched": extra["matched"]}
         meta = {**meta, "composer": {"enabled": comp.configured and bool(comp.worker.base), "worker_up": comp.worker.health() is not None,
                                      "date_min": sp_spec.DATA_FIRST, "date_max": sp_spec.DATA_LAST, "symbols": comp.symbols()}}
         return JSONResponse(meta, headers=private)

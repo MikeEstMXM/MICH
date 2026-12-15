@@ -462,7 +462,7 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
   Files: `web/lib/symbols.ts`, `web/components/compose/IndexBlock.tsx`, `useOverlay.ts`, `web/lib/overlay.ts`.
 - **Deviations from the design:** (1) disabled overlay options (the design lists them as normal ones; running a strategy with no stored result over those dates takes minutes);
   (2) the Index block is not drawn when only one index is served;
-  (3) on a QQQ strategy's `/options` page, SPY rows on a chip that starts before QQQ's data show a dash instead of their longer-window numbers (design note 3 covers only the other direction, QQQ rows under SPY chips, shown as they are);
+  (3) on a QQQ strategy's `/options` page, SPY rows on a chip that starts before QQQ's data showed a dash instead of their longer-window numbers (design note 3 covers only the other direction, QQQ rows under SPY chips, shown as they are); **replaced by window-matched numbers, see "Window-matched pre-runs" below**;
   (4) `?index=` is honoured with `?t=` (or on Start when no draft is kept), either case.
 - **Independent review** (a fresh subagent: 17 findings, 7 deviations). Fixed, with tests where code: the dividend-window change was uncommitted; the ingest wrote the repo's per-day table on every run, kept only the last month's quarantine file,
   could publish an empty or shorter folder, and had no tests; a stale stored result made the overlay fail instead of running; the overlay failed when the other index lacked the run's first or last day; the head showed the new index's name over the old preview;
@@ -471,6 +471,27 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
   `gate_b_checks.py` re-implements citronix's convention for the benchmark, so it checks the arithmetic and the price source, not the convention.
 - **Risks.** (1) The vendor says <1% field error and >99% completeness and shows no redistribution licence; the data stays on the host. (2) The IV placeholder (0.2) rows exist in this set as in SPY's (counts in the report): a strategy that reads IV on them sees a placeholder.
   (3) Results from 2012-13 rest on sparse far-out strikes (strike table in the report). (4) Deploy: mount `~/data/mich/options` read-only at `/data/mich/options` on the worker; with no QQQ folder only SPY is offered.
+
+## Window-matched pre-runs (the picker on a QQQ page; branch composer/qqq-matched)
+
+- **Problem.** The chips keep their ids on every index but relabel (`2010-2023` is `2012–23` on QQQ). An SPY row under that chip holds its 2010–23 numbers, so on a QQQ page it sat under a label that is not its own: a dash (the
+  deviation above), i.e. an empty list on the first thing you see when comparing. Max drawdown also could not be compared (SPY's 2011 fall is not in QQQ's window).
+- **Decision: run the SPY strategies over QQQ's window.** For every index P and every chip that starts before P's data, each SPY strategy (the 10 built-ins, SPY buy and hold, every saved SPY strategy) is run from P's first
+  day (taken from the worker's `/healthz`, i.e. from the data) to the chip's end: today `2010-2023` -> 2012-01-03..2023-12-29 and `2010-2015` -> 2012-01-03..2015-12-31, 22 runs for the ten built-ins plus 2 per saved SPY
+  strategy (buy and hold comes free with each built-in's run: the same engine run carries it). Chips that start inside both windows (2016-23, 2020, 2022) need nothing.
+- **Reverse direction unchanged** (design note 3, spec §8): QQQ rows on an SPY page under `2010–23`/`2010–15` show their own 2012-start numbers, no mark. Not like for like (max DD especially), accepted by the spec; the API gives the web
+  everything it needs to change that.
+- **Where it runs.** On the worker, as a new job kind: `POST /jobs {builtin: <key>, from, to}` runs citronix's built-in class (default parameters, SPY data, citronix's own SPY buy-and-hold class, one engine for both, as
+  `scripts/run_options.py` does: pinned by `test_runner.py`, which compares the worker's 2020 run of two built-ins with the host script's published files, series and stats exactly). A built-in's cache key is `sha256("builtin:KEY")`;
+  the job's summary also carries the benchmark's numbers. Saved strategies go through the normal spec path. New priority **`background`**: behind a person's Run and behind a save's own pre-runs (nothing running is interrupted).
+  `mich_composer/builtins.py` holds the key -> class list (a test pins it to `run_options.STRATEGIES`; `run_options.py` itself is not edited, its file is part of the host pre-run's "is it current" check and editing it would make the host rerun all 55).
+- **API side** (`mich_api/matched.py`, called from `Composer.reconcile`, after the strategies' own runs): table `matched_runs(subject, symbol, period, ident, window, version, status, numbers...)` in `composer.db`. A row is stamped with what it is
+  for (the strategy's spec hash or `builtin`, the window, the worker's `<citronix>-<code version>` from `/healthz`); a stamp that no longer matches (spec overwritten, QQQ data changed, new worker code) queues it again and the old numbers go
+  at once. A delete or overwrite cancels waiting runs. At most 3 are on the worker at a time so a save's pre-runs and a Run are never behind a wall of them. A rename keeps them. A worker that is down leaves the table as it is.
+- **What the page reads.** `/api/options/meta` gains `matched: {QQQ: {period: {strategy | SPY_BUY_HOLD: {cagr, max_dd}}}}` (done runs only). `StrategyList` (`web/components/OptionsPicker.tsx`): when a row's index starts earlier
+  than the page's and the chip starts before the page's data, it reads `matched[page index][chip][key]`; no entry = a dash, i.e. **a dash only while the run is pending (or failed)**. Everything else reads `summary` as before.
+- **Not done:** the overlay (Composer result) still lists a built-in only from its stored standard-period result, so a built-in cannot be overlaid on a QQQ run of 2012–23 (its window result sits in the worker cache and could serve it; it is
+  not wired). Rows are not marked as "re-run over 2012–23": the chip label says so and no mark was designed. A failed window run stays a dash with no reason shown.
 
 ## Dead ends
 

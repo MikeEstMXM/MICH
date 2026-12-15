@@ -11,7 +11,8 @@ Private: no published port, no internet, no secrets. The API is its only caller 
 * `mich_worker/runner.py`: a long-lived **child process** that builds citronix's data store once (~6 s) and runs jobs; the parent kills it on a
   timeout and starts a new one (a thread cannot be interrupted). Results go through MICH's own `mich_composer.shape.convert_core` (same
   metrics code as the pre-run script): `{amount, range, series, stats}`; the API adds the header.
-* `mich_worker/jobs.py`: one job at a time. A person's Run (`priority: user`) goes before save-time pre-runs (`prerun`), never interrupting what runs.
+* `mich_worker/jobs.py`: one job at a time. A person's Run (`priority: user`) goes before save-time pre-runs (`prerun`), those before window-matched runs (`background`), never interrupting what runs.
+  A job is a composer spec or `{builtin: KEY}` (one of the ten citronix built-ins over SPY's data; its summary carries the SPY buy-and-hold numbers too).
   Identical waiting jobs are joined; a finished one is answered from the cache. At most 30 waiting (429 after that).
 * `mich_worker/cache.py`: `<MICH_WORKER_CACHE>/<citronix commit[:12]>-<code version>/<spec hash[:32]>__<from>__<to>.json`. The code version
   hashes the compiler, runner, spec rules, result shape and MICH's metrics, so editing any of them cannot serve a stale result.

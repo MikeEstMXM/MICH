@@ -139,7 +139,8 @@ Built: the spec, the compiler, the worker, the API and the screen `/options/comp
   `GET /api/options/run/<id>` (status, `ahead`, short `error`, and the `/api/options/result` shape when done),
   `GET|POST /api/options/strategies` (POST with `id` overwrites), `DELETE /api/options/strategies/<id>`. Saved strategies (SQLite `composer.db` in `MICH_COMPOSER_DIR`, host `~/data/mich/composer/`) appear in
   `/api/options/meta` as `mine` entries (key `MINE_XXXXXXXX`) with the five standard periods pre-run by the worker on save, and `/api/options/result?strategy=MINE_...&period=...` serves them.
-  A person's own Run goes ahead of the save-time pre-runs in the worker queue.
+  A person's own Run goes ahead of the save-time pre-runs in the worker queue. Strategies on an earlier-starting index (every SPY built-in and saved one) are also run over QQQ's window
+  (`2010-2023` -> 2012-23, `2010-2015` -> 2012-15) at the lowest priority, so the picker on a QQQ page compares like with like (`matched` in `/api/options/meta`; see decisions.md > Window-matched pre-runs).
 - Env: `MICH_COMPOSER_DIR` (API, writable, SQLite), `MICH_WORKER_URL` (API, e.g. `http://mich-options-worker:8080`). Unset = saved strategies and runs answer 503; preview and templates still work.
 - **The screen** `/options/compose` (a third tab next to backtest and paper; design and screenshots in `~/boss/projects/mich-options/design/composer/`): pick a template or Blank, then edit rows (Holding, up to four Legs, Only when,
   Period). The shape of the payoff at expiry redraws as you change anything (drag a strike on the chart or on its price line) and the sentence under the title rewrites itself with the changed words underlined; the

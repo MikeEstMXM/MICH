@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { OptionsMeta, OptionsResult } from "../lib/options";
 import { alignOverlay, benchmarkAsResult, bhSym, canOverlay, sameRange } from "../lib/overlay";
 import { allBounds, boundsOf, chipFor, clampDates, offeredSyms, periodLabel, strategySym, symOf } from "../lib/symbols";
-import { PeriodSwitch, StrategyList } from "../components/OptionsPicker";
+import { PeriodSwitch, StrategyList, pageChipLabel } from "../components/OptionsPicker";
 import type { Stats } from "../lib/types";
 
 const QQQ = { min: "2012-01-03", max: "2023-12-29" }, SPY = { min: "2010-01-04", max: "2023-12-29" };
@@ -90,6 +90,11 @@ describe("/options labels the period chips by the strategy on the page", () => {
   const chips = (s: string) => html(h(PeriodSwitch, { meta, sel: { s, p: "2010-2023" }, onPick: () => {} })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   it("a QQQ strategy's first chip reads 2012\u201323, a built-in's 2010\u201323", () => {
     expect(chips("MINE_Q")).toBe("2012\u201323 2020"); expect(chips("SPY_30D_95_110_COLLAR")).toBe("2010\u201323 2020");
+  });
+  it("the picker sheet's column head (a phone) is the chip's label for the page's index too: QQQ's rows and the re-run SPY rows are 2012\u201323, not 2010\u201323", () => {
+    expect(pageChipLabel(meta, { s: "MINE_Q", p: "2010-2023" }, "2010-2023")).toBe("2012\u201323");
+    expect(pageChipLabel(meta, { s: "SPY_30D_95_110_COLLAR", p: "2010-2023" }, "2010-2023")).toBe("2010\u201323");
+    expect(pageChipLabel(meta, { s: "MINE_Q", p: "2020" }, "2020")).toBe("2020");
   });
   const sums = { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.09, max_dd: -0.34 }, MINE_Q: { cagr: 0.158, max_dd: -0.325 }, SPY_BUY_HOLD: { cagr: 0.118, max_dd: -0.3 } }, "2020": { SPY_30D_95_110_COLLAR: { cagr: 0.12, max_dd: -0.15 } } };
   const matched = { QQQ: { "2010-2023": { SPY_30D_95_110_COLLAR: { cagr: 0.133, max_dd: -0.281 }, SPY_BUY_HOLD: { cagr: 0.139, max_dd: -0.342 } } } };

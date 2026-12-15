@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OptionsMeta, OptionsResult, Selection } from "@/lib/options";
-import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, shortPeriod, hasResult } from "@/lib/options";
+import { getOptionsMeta, getOptionsResult, OptionsError, pickStrategy, resolveSelection, hasResult } from "@/lib/options";
 import type { Saved } from "@/lib/compose";
 import { getSaved } from "@/lib/compose";
 import { savedFacts } from "@/lib/compose-draft";
@@ -13,7 +13,7 @@ import { Icon } from "./Icon";
 import { OptionsBar } from "./OptionsBar";
 import { Loading, Panel, type Failure } from "./OptionsPanels";
 import { OptionsResults } from "./OptionsResults";
-import { PeriodSwitch, StrategyList } from "./OptionsPicker";
+import { PeriodSwitch, StrategyList, pageChipLabel } from "./OptionsPicker";
 import { SignOff } from "./SignOff";
 import { StartBlock } from "./StartBlock";
 
@@ -218,7 +218,7 @@ export function Options() {
       {open && meta && sel && (
         <div className="sheet" ref={sheetRoot} role="dialog" aria-modal="true" aria-label="Choose a strategy" tabIndex={-1}>
           <div className="sheet-head"><h2>Strategy</h2><button className="icon-btn" aria-label="Close" onClick={closeSheet}><Icon name="xmark" /></button></div>
-          <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={shortPeriod(sel.p)} onPick={pickS} /></div>
+          <div className="sheet-list"><StrategyList meta={meta} sel={sel} firstColumn={pageChipLabel(meta, sel, sel.p)} onPick={pickS} /></div>
         </div>
       )}
       {toast && <div className="toast show" role="status">{toast}</div>}

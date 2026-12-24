@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from mich_api.access import AccessSettings, AuthError, ConfigError, Verifier
 from mich_api.main import create_app
 from ..options_kit import PERIODS, build
+from ..sentiment_kit import build as build_sentiment
 from .access_kit import AUD, HEADER, OWNER, TEAM, Certs, Clock, Key, key, other_key  # noqa: F401  (fixtures)
 
 STRATEGY, PERIOD = "SPY_30D_95_110_COLLAR", "2020"
@@ -45,7 +46,7 @@ def access():
 
 @pytest.fixture
 def client(settings, results, access, certs, clock):
-    cfg = dataclasses.replace(settings, options_dir=results, access=access)
+    cfg = dataclasses.replace(settings, options_dir=results, futures_dir=build_sentiment(results.parent / "futures").parent, access=access)
     with TestClient(create_app(cfg, Verifier(access, fetch=certs, clock=clock))) as c:
         yield c
 
@@ -62,7 +63,8 @@ def get(client, path, headers=None, **params):
 
 
 RESULT = f"/api/options/result?strategy={STRATEGY}&period={PERIOD}"
-PRIVATE = ["/api/options/meta", RESULT]
+FROM_MANIFEST = ["/api/options/meta", RESULT]   # these two answer from the manifest
+PRIVATE = FROM_MANIFEST + ["/api/options/sentiment"]  # the whole Access matrix below runs on each (what sentiment serves: test_sentiment_api.py)
 
 
 # -- the happy path ---------------------------------------------------------------------------------------------------
@@ -270,7 +272,7 @@ def rewrite_manifest(results, edit):
 @pytest.mark.parametrize("name", ["../manifest.json", "/etc/passwd", "SPY_30D_95_110_COLLAR__2020.json/../x.json", "x.json", "TREND_PUT_SPREAD__2020.json", "SPY_30D_95_110_COLLAR__2020.JSON"])
 def test_a_manifest_naming_another_file_is_refused(client, H, results, name):
     rewrite_manifest(results, lambda m: m["results"][0].__setitem__("file", name))
-    for path in PRIVATE:
+    for path in FROM_MANIFEST:
         r = get(client, path, H())
         assert r.status_code == 503 and r.json()["error"]["code"] == "options_unavailable"
         assert "root:" not in r.text
@@ -314,7 +316,7 @@ def test_a_missing_directory_is_503_not_a_crash(settings, access, certs, clock, 
 
 def test_error_bodies_leak_no_paths(client, H, results):
     rewrite_manifest(results, lambda m: m["results"][0].__setitem__("file", "../manifest.json"))
-    for path in PRIVATE:
+    for path in FROM_MANIFEST:
         t = get(client, path, H()).text
         assert str(results) not in t and "manifest" not in t
 

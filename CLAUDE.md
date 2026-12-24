@@ -17,6 +17,10 @@ about 20.5k symbols, about 8.5k of them delisted).
   (`web/lib/meta.ts`), and one `<SignOff />` last in `.app` whose motto text is read from `ds/components/sign-off/motto.json`
   (Latin only; never type it into a template, never add a translation in any attribute or comment). See `docs/decisions.md`, Web.
 - `histdata/`: offline tools that built the data (Python, one `uv` project each: universe, bars, crosscheck, report, sp500). Not deployed. Data never goes in git.
+- `histdata/futures/`: the sentiment data job (branch `feat/sentiment`, not merged, not deployed, no timer yet). Daily futures bars (MarketParquet free
+  window, key in `~/sysop/secrets/marketparquet.env`) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, served by the private `/options/sentiment` page (see "Sentiment page" below).
+  Run `cd histdata/futures && uv run --frozen python -m mich_futures`; tests `uv run --frozen pytest -q`. Read its `README.md` and `docs/decisions.md` (vendor roll
+  step, spike bars, identity of the 130 symbols). All vendor symbols flow through; `definitions.py` is the one place for names, ETF labels, main-market links, CFTC codes.
 - `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
   mix it into the new app.
 
@@ -259,6 +263,24 @@ Private like the rest of `/options` (Access gate; no link from the public site, 
 - **Tests:** `cd web && npm test && npm run typecheck`. `tests/compose-draft.test.ts` (rules, words, `localCurve` against `tests/fixtures/compose-preview-*.json`, captured from the live preview), `compose-state.test.ts` (opening, dirty, preview state), `compose.test.ts` (client, polling, overlay alignment), `compose-ui.test.ts` (markup of the parts and states), `proxy.test.ts`. Refresh a fixture by POSTing the spec to a running API's `/api/options/preview`.
 - **Check it live:** the fake-Access stack of the mich-sim-dev skill plus the worker (`worker/` venv: `PYTHONPATH=worker:worker/vendor/citronix:api CITRONIX_HISTORICAL_DATA_DIR=<citronix>/options_backtester/fixtures/options_data/SPY MICH_WORKER_CACHE=<scratch> MICH_WORKER_HOST=127.0.0.1 MICH_WORKER_PORT=8180 .venv/bin/python -m mich_worker serve`; API with `MICH_COMPOSER_DIR=<scratch> MICH_WORKER_URL=http://127.0.0.1:8180`).
   A backtest takes 10-40 s. In browser_exec, bring the tab to the front (`Page.bringToFront`) before measuring: a hidden tab never fires ResizeObserver, so charts stay 0 px wide. After `next build` restart `next start` by the PID that holds the port (the old server serves chunks that no longer exist and every page breaks).
+
+## Sentiment page (private: `/options/sentiment`, `mich_api/sentiment.py`; branch feat/sentiment)
+
+Which way futures trend and how funds are positioned, from `~/data/mich/futures/sentiment.json` (built by `histdata/futures`). Same Access gate as the rest of `/options` (fourth tab, `sentiment`; no link from the public site, ever). No warnings, flags,
+disclaimers or caveat text in the page or as API fields (owner decision, like the options pages). Design and spec: `~/boss/projects/mich-sentiment/design/spec.md` (the design folder embeds closes: keep it private). Plan: `~/boss/projects/mich-sentiment/plan.md`.
+
+- **API:** `GET /api/options/sentiment`, Access JWT + allowed email, `private, no-store`, unknown query parameter = 422. `SentimentStore` re-reads `$MICH_FUTURES_DIR/sentiment.json` when its stat signature changes (the job renames a new file into place; mount the FOLDER
+  read-only, a single-file mount would keep the old inode), validates and **trims** it (`shape()`: only the fields the page uses; the job's `flags`, `identity_basis`, `dataset`, `code`, `text`, `thresholds` are dropped on purpose), and serves the bytes. Missing, over 12 MB
+  or malformed = 503 `sentiment_unavailable` (never a 500, never the previous file once the current one is bad). The API container holds no vendor key and never calls the vendor.
+- **Page:** `web/components/sentiment/` (`SentimentPage` state and glue, `Summary` rendered twice like the paper page: phone in the page, desktop in the left column, CSS shows one; `MarketGroup`, `MarketRow`, `MarketOpen`, `MarketChart`, `FindSheet`, `TrendMark`), `web/lib/sentiment.ts`
+  (types, client, every rule that is not markup: `layout()`, `find()`, formats, chart averages and ticks), `web/app/sentiment.css` (the design's `sentiment.css`, ported as it is). Tests: `web/tests/sentiment.test.ts`; the proxy list in `proxy.test.ts`.
+- **Every symbol is reachable (owner requirement).** `layout()` puts each market in exactly one place: a headline row, a row inside its group's "N more" (by subgroup), or under its main market's "Also listed" (a market whose `main` is present and which is not headline; main-of-main chains resolve to the root, a loop keeps its own rows).
+  Groups and subgroups the data adds later appear after the known ones. A test runs this on the real file when `~/data/mich/futures/sentiment.json` exists and proves each code finds itself first in search.
+- **The page owns its words** (`HEADING`, `SHORT`, `noun`, the facts' labels in `lib/sentiment.ts`); it does not show `summary.text`. State: loading, signed out/offline (`OptionsPanels`), `No data yet` (the API's own 503 code `sentiment_unavailable`; any other 503 is "Can't reach MICH"), `No reading`.
+- **Weight:** the rows of a closed "more" are not rendered, a chart is drawn only for the open market. The payload is one request (0.7 MB, 110 kB gzipped by the API; Next's proxy hop does not compress, Cloudflare does at the edge).
+- **Layout breakpoints:** the left column (reading + search) from 960 px, the one-line market row and the chart-beside-facts open market only from 1360 px (the results column is too narrow before; see decisions.md). Phone-row styles serve everything below 1360.
+- **Don't break:** the search sheet needs `body.search-open` set before its input is focused (a hidden input refuses focus: `FindSheet` sets it in its own effect); `<details>` for "more" is controlled (`open` + `onToggle`); `.mkt` rows are buttons, an "Also listed" row is a plain div with `id="k-SYM"`.
+- **Check it live:** the fake-Access stack of the mich-sim-dev skill with `MICH_FUTURES_DIR=<scratch>` holding a copy of `sentiment.json` (the API picks up a swapped file at once: copy a variant over it to see Mixed, No reading, No data yet).
 
 ## Conventions and traps
 

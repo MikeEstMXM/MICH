@@ -27,6 +27,7 @@ from .config import Settings
 from .errors import ApiError, bad
 from .indexes import IndexData
 from .options import OptionsStore
+from .sentiment import SentimentStore
 from .paper import MAX_BODY, PaperBridge, parse_reinit, parse_start, parse_stop
 from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
@@ -75,6 +76,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     in_flight = InFlight(1)
     verifier = access_verifier or (Verifier(cfg.access) if cfg.access else None)
     options = OptionsStore(cfg.options_dir)
+    sentiment = SentimentStore(cfg.futures_dir)
     paper = PaperBridge(cfg.paper_dir)
 
     def spot(symbol: str) -> tuple[float, str]:
@@ -294,6 +296,14 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
         if (q.get("strategy") or "").startswith("MINE_"):
             return Response(comp.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
         return Response(options.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
+
+    @app.get("/api/options/sentiment")
+    def options_sentiment(request: Request):
+        signed_in(request)
+        extra = set(_single(request))
+        if extra:
+            raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
+        return Response(sentiment.payload(), media_type="application/json", headers=private)
 
     # -- paper trading: the API hands commands to the trader (a spool directory) and shows its snapshot. No keys here. ----
     def check_same_site(request: Request) -> None:

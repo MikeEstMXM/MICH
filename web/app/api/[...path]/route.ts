@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 
 /** Same-origin proxy to the API container, so the browser only ever talks to one host (no CORS, one tunnel rule).
  *  GET only. Forwards CF-Connecting-IP so the API can rate-limit the real visitor, and passes Retry-After back.
- *  The private options routes (options/meta, options/result, options/paper) also get Cf-Access-Jwt-Assertion forwarded: the API
+ *  The private options routes (options/meta, options/result, options/paper, options/sentiment) also get Cf-Access-Jwt-Assertion forwarded: the API
  *  checks the Cloudflare Access token itself, this proxy neither checks nor strips it. Public routes never carry it.
  *  The only POSTs are the private ones: the three paper-trading commands (options/paper/start|stop|reinit) and the composer's
  *  (options/preview, options/run, options/strategies), JSON only, same origin only, small bodies, the token forwarded. The composer
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const API_URL = (process.env.API_URL ?? "http://mich-sim-api:8000").replace(/\/$/, "");
 const ALLOWED = new Set(["meta", "range", "symbols", "securities", "backtest"]);
-const OPTIONS = new Set(["meta", "result", "paper", "templates", "strategies"]); // GET /api/options/<name>
+const OPTIONS = new Set(["meta", "result", "paper", "templates", "strategies", "sentiment"]); // GET /api/options/<name>
 const PAPER_COMMANDS = new Set(["start", "stop", "reinit"]); // POST /api/options/paper/<name>
 const COMPOSER_POSTS = new Set(["preview", "run", "strategies"]); // POST /api/options/<name>
 const RUN_ID = /^[0-9a-f]{16}$/; // GET /api/options/run/<id>

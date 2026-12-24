@@ -149,6 +149,19 @@ Built: the spec, the compiler, the worker, the API and the screen `/options/comp
   the composer's routes (GET templates, strategies, run/<id>; POST preview, run, strategies; DELETE strategies/MINE_XXXXXXXX), JSON and same origin only. The draft (the spec, period, saved id) is kept in this browser's
   `localStorage` (`mich-compose-draft`).
 
+## Sentiment (private)
+
+`/options/sentiment`: which way futures are trending across stocks, bonds, commodities and others, and how big funds are positioned. Private like the rest of `/options` (fourth tab in the options bar, no link from the
+public site). The data is built offline by `histdata/futures` (daily MarketParquet bars + weekly CFTC positioning -> `~/data/mich/futures/sentiment.json`); the API reads that one file and holds no vendor key.
+
+- **API:** `GET /api/options/sentiment` (Access JWT + allowed email like its siblings, `private, no-store`). `mich_api/sentiment.py` checks the shape of the file, keeps only the fields the page uses (no quality flags, no job wording) and serves it as JSON,
+  about 0.7 MB raw and 110 kB gzipped, nearly all of it the year of closes behind each market's chart. It re-reads the file when it changes (the job runs daily; no API restart) and answers 503 `sentiment_unavailable` when the file is missing, too big or malformed.
+  Env: `MICH_FUTURES_DIR` (default `/data/mich/futures`, mount the **folder** read-only: the job replaces the file by rename, which a single-file mount would miss).
+- **Page:** the reading first ("Leaning to risk / safety", "Mixed", "No reading") with the lean marker and the nine markets that drive it; a search by code, ETF or name; then four groups, each with its headline markets and one "N more" that opens
+  the rest by subgroup. A market opens in place: its year with the 20- and 50-day averages, fund positioning, and its smaller listings under "Also listed". **Every symbol in the file is reachable**, and one the vendor adds later appears with no code change
+  (`web/lib/sentiment.ts` `layout()`; a test pins it against the real file when it is on the machine). Files: `web/components/sentiment/*`, `web/lib/sentiment.ts`, `web/app/sentiment.css`. Design: `~/boss/projects/mich-sentiment/design/spec.md`.
+- Tests: `cd api && uv run pytest -q tests/api/test_sentiment_api.py`; `cd web && npm test` (`tests/sentiment.test.ts`, `proxy.test.ts`).
+
 ## Deploy
 
 Not deployed from here. See `deploy/compose.example.yaml` and "Deploying" in `CLAUDE.md`. In short: build `api/` and
@@ -168,6 +181,7 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_GLOBAL_RUN_BURST` / `_PER_MIN` | api | `30` / `240` | Whole-site cap on fresh computations |
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
 | `MICH_OPTIONS_DIR` | api | `/data/mich/options-results` | Pre-run options results (mount read-only; optional) |
+| `MICH_FUTURES_DIR` | api | `/data/mich/futures` | Folder holding `sentiment.json` from `histdata/futures` (mount read-only; optional: missing = `/api/options/sentiment` answers 503). No vendor key in the container |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` | api | unset | Cloudflare Access check for `/api/options/*`; all three or none (none = those routes answer 503) |
 | `MICH_PAPER_DIR` | api, paper trader | unset (api) / `/data/mich/paper` (trader) | Spool directory: the API mounts `inbox/` read-write and `public/` read-only; the trader mounts the whole directory |
 | `MICH_COMPOSER_DIR` | api | unset | Saved strategies (SQLite `composer.db`); writable mount, host `~/data/mich/composer/`, directory owned by uid 10001. Unset = save/run answer 503 |

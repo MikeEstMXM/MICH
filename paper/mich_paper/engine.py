@@ -203,10 +203,11 @@ class Trader:
         return self.store.q("SELECT * FROM orders WHERE alpaca_id IS NULL AND (status='planned' OR (status='unsent' AND created_at > ?)) ORDER BY id", recent)
 
     def _in_flux(self, symbol: str) -> bool:
-        """An order of ours in this symbol is unresolved (no Alpaca id) or has fills that are not booked yet. A fill that is not ours
-        is allocated to the books by what they hold, so it must wait until our own fills in that symbol are booked."""
-        return (any(o["symbol"] == symbol for o in self._unresolved_orders())
-                or self.store.one("SELECT 1 FROM orders WHERE symbol=? AND booked_qty != filled_qty", symbol) is not None)
+        """An order of ours in this symbol is still working (its fills may not have been read yet), or has fills that are not booked
+        yet. A fill that is not ours is allocated to the books by what they hold, so it must wait until our own fills in that symbol
+        are booked. An 'unsent' order (Alpaca said it does not exist) does not count."""
+        done = ", ".join(f"'{x}'" for x in sorted(TERMINAL))
+        return self.store.one(f"SELECT 1 FROM orders WHERE symbol=? AND (status NOT IN ({done}) OR booked_qty != filled_qty)", symbol) is not None
 
     def _identify_fill(self, a: dict) -> tuple[str, int | None]:
         """A FILL activity whose order id is not one of ours. While an order of ours in that symbol has no Alpaca id (its submit
@@ -219,8 +220,8 @@ class Trader:
             held_before = self.store.one("SELECT 1 FROM activities WHERE id=? AND handled='held'", a.get("id")) is not None
             if not order_id:   # nothing to look up: once held it stays held (a fill of ours must never be released as foreign later)
                 return self._hold(a, "the fill names no order") if (held_before or self._in_flux(sym)) else ("foreign", None)
-            if not self._in_flux(sym):
-                return "foreign", None
+            if not self._in_flux(sym) and not any(o["symbol"] == sym for o in self._unresolved_orders()):
+                return "foreign", None   # nothing of ours in this symbol could be it, and none of ours is waiting to be booked
             try:
                 alp = self.client.get_order(order_id)
             except AlpacaError as e:   # includes 'not found': a lookup that fails is a reason to wait, not to guess
@@ -249,6 +250,14 @@ class Trader:
                    "It is booked as soon as its order is identified; until then the books are out of sync with Alpaca." + (" For @ledger." if late else ""),
                    activity=a)
         return "hold", None
+
+    def _retry_held(self) -> None:
+        """Ask again about the fills kept back (from their stored payloads; no new request for activities)."""
+        s = self.store
+        if s.one("SELECT 1 FROM activities WHERE handled='held' LIMIT 1") is None:
+            return
+        with s.tx():
+            lifecycle.process(s, [], init_ts=s.get("init_at") or "1970-01-01T00:00:00Z", event=self.event, identify=self._identify_fill)
 
     def sync_orders(self) -> None:
         """Pick up fills of our own orders that arrived after the run (partial fills, slow fills) and settle unsent ones."""
@@ -327,6 +336,7 @@ class Trader:
         self.sync_orders()
         self.ingest_activities()
         self.sync_orders()
+        self._retry_held()   # a fill held for an order that the second pass has just booked
         self.reconcile()
         return not (self.store.flag("out_of_sync") or self.store.flag("needs_reinit"))
 

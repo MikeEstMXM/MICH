@@ -12,6 +12,7 @@ from pathlib import Path
 from .alpaca import parse_occ
 from .db import Store, now_iso
 from .strategies import CATALOG, citronix_commit, default_params, label_of
+from .valuation import usable, value_positions
 
 SCHEMA = 1
 
@@ -23,6 +24,7 @@ def _mask(n: str | None) -> str | None:
 def _position(sym: str, r, marks: dict) -> dict:
     p = parse_occ(sym)
     mark = marks.get(sym)
+    mark = mark if usable(mark) else None   # a missing, zero or NaN mark is "no mark" (the book's value then uses the entry price)
     mult = 100 if p else 1
     return {"symbol": sym, "kind": "option" if p else "stock", "right": p["type"] if p else None,
             "strike": p["strike"] if p else None, "expiry": p["expiration"] if p else None, "qty": r["qty"],
@@ -38,14 +40,14 @@ def build(store: Store, *, next_run: datetime | None, trader_started: str, extra
         navs = store.q("SELECT day, kind, spot, nav FROM nav WHERE book_id=? ORDER BY day, kind", b["id"])
         hist = [{"date": r["day"], "nav": round(r["nav"], 2), "spy": r["spot"], "kind": r["kind"]} for r in navs if r["kind"] in ("start", "eod")]
         live = b["status"] in ("starting", "running", "stopping")
-        stock = sum(r["qty"] * marks.get(s, 0) for s, r in pos.items() if not parse_occ(s))
-        opts = sum(r["qty"] * 100 * marks.get(s, r["avg_price"]) for s, r in pos.items() if parse_occ(s))
+        stock, opts, missing = value_positions(pos, marks)   # same rule as the NAV: no mark -> the entry price, named in marks_missing
         value = round(b["cash"] + stock + opts, 2) if live else b["final_nav"]
         fills = store.q("SELECT ts, symbol, qty, price, cash, source FROM fills WHERE book_id=? AND qty != 0 ORDER BY id DESC LIMIT 10", b["id"])
         books.append({
             "id": b["id"], "code": b["strategy"], "label": b["label"] or label_of(b["strategy"]),
             "status": {"starting": "new"}.get(b["status"], b["status"]), "started": b["started_at"], "stopped": b["stopped_at"],
-            "allocated": b["amount"], "cash": round(b["cash"], 2), "value": value, "settings": json.loads(b["settings"]),
+            "allocated": b["amount"], "cash": round(b["cash"], 2), "value": value,
+            "marks_missing": missing if live else [], "settings": json.loads(b["settings"]),
             "defaults": default_params(b["strategy"]) if b["strategy"] in CATALOG else {},
             "citronix_commit": b["citronix_commit"], "start_spot": b["start_spot"],
             "next_run": next_run.isoformat() if (next_run and live) else None,

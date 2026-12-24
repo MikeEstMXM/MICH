@@ -1,6 +1,6 @@
 # MICH Sim: decisions, dead ends, known limits
 
-What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is for choices.
+What was chosen and why. Facts about the data are in the root `CLAUDE.md`, rules per folder in each folder's `CLAUDE.md`; this file is for choices.
 
 ## Repo restructure
 
@@ -42,9 +42,9 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
 
 ## Data handling
 
-- **Returns use `adjustment=all`** (total return: dividends verified, see CLAUDE.md); real prices are read from `raw` for
+- **Returns use `adjustment=all`** (total return: dividends verified, see the root CLAUDE.md, "Data facts"); real prices are read from `raw` for
   display only.
-- **Securities, not symbols** (see CLAUDE.md "Ticker reuse"). Rejected alternatives: clip by the universe's `list_date` and
+- **Securities, not symbols** (see `api/mich_api/CLAUDE.md`, "Ticker reuse"). Rejected alternatives: clip by the universe's `list_date` and
   `delist_date` (the first is "first snapshot that saw the symbol", wrong for ~31% of single-row symbols per the
   completeness report) and the `bars_asof/` era re-pull (covers only 886 rows and is a weak test per its own notes). Bars
   are what gets simulated, so the bars decide where a life starts and ends; the universe only supplies names and official dates.
@@ -264,10 +264,29 @@ Why it is built this way, and what was found while building it. How it runs: `pa
   put cover ignored the cash already securing existing shorts / shorts at higher strikes / the long's expiry (now `put_cash_needed`: greedy matching per strike and expiry), `done_stops_only` ended the day's trading, one activity without a
   stamp stopped all ingestion, `sync_orders` kept polling every `done_for_day` order. All fixed with regression tests (`tests/test_review2.py`, `test_review3.py`, `test_fuzz_*.py`). Left as they are, on purpose: an immediate run (Start/Stop)
   that ends `no_data`/`open_orders`/`error` is not retried until the next scheduled 10:00 run; strategy state is saved only at the end of a successful run (looks idempotent, not proven on the real strategies).
+- **A fill is booked once: held, not guessed (fix/paper-double-booking, 2026-12-24).** Cause: an order was accepted and filled but the submit answer was lost, so the order row had no Alpaca id. At the next sync the lookup by
+  client_order_id failed once; ingestion saw a FILL whose order id was unknown and booked it as a *foreign* fill (to the books holding the position), and when the lookup worked the order booked the same shares again as `run`. The books ended at 100
+  shares, Alpaca at 200. Fix (`engine._identify_fill`, `lifecycle.process(identify=)`): a FILL with an unknown order id is only called foreign when no order of ours in that symbol could be it. If one could (no Alpaca id yet, still working,
+  or filled but not booked), the trader asks Alpaca for the order the fill belongs to and compares its `client_order_id` with our unresolved orders: ours -> the order is linked and its fills are booked at once from the order (so `booked_qty`
+  keeps it to once); not ours -> it still waits until our own fills in that symbol are booked, because a foreign fill is split over what the books hold *at that moment*; the lookup failing (any error, `not found` too) -> the fill is **held**
+  (`activities.handled='held'`, payload kept, retried from the stored payload at every sync however old, asked again within the same sync after the orders settle, counted in `last_reconcile.held_fills`, which makes the books `out_of_sync` with
+  the reason, `fill_held` warning then `critical` after an hour). No `books.db` schema change: `handled` is a free text column. `Store.tx()` now nests (savepoints) so an order can be booked inside the ingest transaction. `_open_orders()` also
+  returns filled-but-unbooked orders, so a run, Stop or a release of a stopping book waits for them. Stop and the decide run call `_heal()` after settling (retry held fills, reconcile), so a flag caused only by a held fill that settling cleared does
+  not refuse the Stop or cost the run. An `unsent` order (Alpaca said not found for two minutes) keeps its book from being released and can hold a fill for one day only (ours are day orders; `sync_orders` still asks for it for two days).
+  **Accepted limits:** a fill with no order id that was held stays held for good (Alpaca's rows always carry one); OPASN/OPEXC/OPEXP are not subject to the hold; a NotFound answer for a fill's own order counts as a failed lookup, so while an
+  `unsent` order is under a day old a genuine foreign fill in that symbol waits (visible, self-ending); `check_identity`'s one `get_order` call is still not guarded against a 5xx (a sync then raises before it books anything, nothing is booked wrongly).
+- **A book's value = its NAV (same fix).** `snapshot.py` valued shares with no stored mark at 0 (options fell back to entry price), so a $200,000 book showed $130,000 while the NAV was right. One rule now in `valuation.py` for both: no usable mark
+  (missing, zero, NaN) -> the book's own entry price, for shares and options alike, and the symbol is listed in the book's new `marks_missing` (empty when all are marked); the position's own `mark`/`value` stay `null`. `_marks` no longer
+  writes an entry-price fallback into the stored marks (it looked like a real mark on the page). `state.json` stays schema 1: only that one key was added to each book and `last_reconcile.held_fills`; the API serves the file as it is and the page reads typed
+  fields only. The page does not show `marks_missing` (no wording asked for).
+- **Fourth, fifth and sixth independent reviews (fresh subagents, fake Alpaca; this fix).** First: four high (a foreign fill booked against holdings that still included our unbooked sale, also when bigger than our lost order; Stop releasing a book whose
+  identified fill was not booked, and that fill then dropped by `fill_for_stopped_book`) and two lesser (empty option snapshot valued 0, NaN mark in a position row). Second (of those fixes): one high (a known order whose fills had not been read yet counted as settled)
+  and two lesser (a never-created order holding foreign fills for two days, a held fill not retried inside the same sync). Third: no critical or high; Stop/decide run refused or degraded by a flag their own settling clears, an unsent order not keeping
+  its book, settling cancelling a filled order, all fixed. Tests: `tests/test_fill_identity.py` (the cases), `test_fill_identity_review.py`, `_review2.py`, `_review3.py` (the reviewers' failing tests, randomised outage runs included).
 
 ## Paper pages (web, branch paper/v1)
 
-Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `CLAUDE.md` > Paper trading.
+Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `paper/README.md`; the rules and traps: `paper/CLAUDE.md`.
 
 - **Two pages, real links.** `backtest` and `paper` tabs on `/options` and `/options/paper` (`OptionsBar`); the tabs row shows on desktop too (`paper.css`). The app bar was re-vendored from design-system 825b991 and MICH's `.appbar-title` side padding dropped, as the spec asked.
   `/` gets the same app-bar CSS and measured identical except the MICH link's tap target (76 -> 52 px wide, the name did not move). Nothing public links to either page.
@@ -525,6 +544,17 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
 - **Refresh.** The page loads once; coming back to the tab after 30 minutes loads again (the data changes once a day). A refresh that fails on the network leaves what is on screen; one answered "signed out" or "no data yet" replaces it (that is the truth now).
 - **Deploy shape.** API container: `MICH_FUTURES_DIR` + the folder mounted read-only, no vendor key (the key stays on the host with the job). Mount the folder, not the file (the job renames a new file into place). The folder also holds `bars.parquet` and `cftc.parquet` (vendor data, private);
   the API never opens them.
+
+## One check command (`just check`, `just check-full`; branch chore/check-command)
+
+- **Why.** Checking a change meant assembling the api, web, worker and paper commands (and the vendor and PYTHONPATH settings) from the old single CLAUDE.md. Now: `just check` (quick, while building), `just check <area>`, `just check-full` (before handover). The logic is `scripts/check.py` (standard library only); the `justfile` is two lines on top of it.
+- **What quick means was decided from timings** (one suite alone, this 8-core machine): api 150 s, worker 14 min (gates 8 min), paper 150 s, web tests 6 s + tsc 16 s + build 38 s, histdata tools 1-12 s each. Quick leaves out: real-data tests, the worker's gates, tests over 3 s (api) or 5 s (worker; each is a heavy backtest or a worker round trip), and the paper fuzz files (271 seeded sequences, about 100 s). The leave-outs are named lists in `scripts/check.py` (`slow`); no test was edited, deleted or skipped, and `check-full` runs all of them. A new slow test lands in quick until someone adds it to that list.
+- **Parallel, and sharded.** The areas run at the same time, and the big pytest suites are split into groups of files that run as separate processes (no xdist: it would need a new dependency in every lock file). One catch-all shard takes every file not named, so a new test file is never missed. Memory peaked at about 6 GB used of 11 GB in the full run. Sequential would be about 4 min for quick and 20+ for full.
+- **Timing tests run alone.** Two tests in `tests/api/test_real_data.py` time themselves (limits of 3 s and 1 s) and failed while the other jobs kept the CPUs busy (3.4 s and 1.06 s). The whole file therefore runs last, by itself, in `check-full` (about 30 s). Any other test that times itself will need the same (`quiet` in `AREAS`).
+- **A skip is not a pass in full.** `check-full` fails an area if any test was skipped (in practice a skip means a data folder is missing, so the check proved nothing). In quick, skips are listed with their reasons. A missing venv, `vendor/citronix` (or one not at the pinned commit), `node_modules`, citronix's `fixtures/` or real data is reported as MISSING with the fix command, before any test runs.
+- **histdata is in.** All seven tools' tests are quick (1-12 s), offline, and use their own venv, so `just check histdata` is part of both commands.
+- **Not included:** `paper/scripts/e2e.py` (needs market hours and a real paper account; the full output says so), Docker image builds and any network or browser run.
+- **No network, no lock changes.** The Python jobs run `uv run --frozen --offline`: a check never downloads anything or rewrites a `uv.lock`; a stale venv fails with uv's own message and the fix is `uv sync --frozen` in that folder.
 
 ## Dead ends
 

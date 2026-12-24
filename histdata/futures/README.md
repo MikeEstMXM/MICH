@@ -2,11 +2,11 @@
 
 Keeps `~/data/mich/futures/` current for the private **MICH Sentiment** page: daily futures bars for every symbol the vendor serves
 (130 so far), weekly CFTC positioning where the CFTC reports that market, and one computed `sentiment.json`. Offline tool, like its
-siblings: it is not part of the API or the web app, and nothing here schedules itself. Plan: `~/boss/projects/mich-sentiment/plan.md`.
+siblings: it is not part of the API or the web app. The schedule is a systemd user timer on the host (`CLAUDE.md`). Plan: `~/boss/projects/mich-sentiment/plan.md`.
 
 ```bash
-cd /home/mharm/code/MikeEstMXM/MICH-wt/sentiment/histdata/futures   # worktree of branch feat/sentiment; after the merge: MICH/histdata/futures
-uv run --frozen python -m mich_futures            # the whole update; a timer would run exactly this
+cd /home/mharm/code/MikeEstMXM/MICH/histdata/futures
+uv run --frozen python -m mich_futures            # the whole update; the systemd timer mich-futures.timer (06:30 UTC) runs exactly this
 uv run --frozen python -m mich_futures --dry-run  # fetch + compute, write nothing (no files, log or lock)
 uv run --frozen python -m mich_futures --today 2026-12-24
 uv run --frozen pytest -q                          # 194 tests, no network

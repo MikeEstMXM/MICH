@@ -22,6 +22,7 @@ from .db import Store, mult, now_iso
 from .market import Market, MarketDataError, Quote, fetch_market, mark_quotes, quote_of, spot_from_snapshot
 from .planner import (OrderPiece, UNDERLYING, account_coverage_ok, coverage_problems, incremental_split, make_cid, net,
                       option_limit, pieces_for, short_call_contracts, split_fill, stock_limit)
+from .valuation import usable, value_positions
 from .strategies import (CATALOG, BookView, Plan, citronix_commit, label_of, minimum_allocation, normalise_settings,
                          plan_book)
 
@@ -66,6 +67,7 @@ class Trader:
         self.governors: dict = {}
         self._minimums: dict | None = None
         self._recent_events: dict[tuple[str, str], datetime] = {}
+        self._linked = 0   # orders identified from a fill (counted so ingest knows when asking again can help)
 
     # ---- time and events ------------------------------------------------------------------------------------------
     def now(self) -> datetime:
@@ -178,11 +180,94 @@ class Trader:
         after = (datetime.fromisoformat(cursor.replace("Z", "+00:00")) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         acts = self.client.get_activities(after=after)
         init_ts = s.get("init_at") or "1970-01-01T00:00:00Z"
+        linked_before = self._linked
         with s.tx():
-            counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event)
+            counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event, identify=self._identify_fill)
+            for _ in range(3):   # a fill held only because an order of ours (listed after it) was not identified yet: ask again at once
+                if not counts.get("held") or self._linked == linked_before:
+                    break
+                linked_before = self._linked
+                again = lifecycle.process(s, acts, init_ts=init_ts, event=self.event, identify=self._identify_fill)
+                held_now = again.pop("held", 0)
+                counts = {**{k: v for k, v in counts.items() if k != "held"}, **{k: counts.get(k, 0) + v for k, v in again.items()}}
+                if held_now:
+                    counts["held"] = held_now
             if acts:
                 s.set("activity_cursor", max((lifecycle._ts(a) for a in acts), key=lifecycle._sort_dt))
         return counts
+
+    def _unresolved_orders(self) -> list[sqlite3.Row]:
+        """Orders of ours that may exist at Alpaca although we do not hold their Alpaca id: sent without an answer ('planned'), or
+        given up after Alpaca said 'not found' for two minutes ('unsent'). Ours are day orders, so an 'unsent' one that is more
+        than a day old can no longer fill (sync_orders still asks for it for two days, to settle its row)."""
+        recent = (self.now() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return self.store.q("SELECT * FROM orders WHERE alpaca_id IS NULL AND (status='planned' OR (status='unsent' AND created_at > ?)) ORDER BY id", recent)
+
+    def _in_flux(self, symbol: str) -> bool:
+        """An order of ours in this symbol is still working (its fills may not have been read yet), or has fills that are not booked
+        yet. A fill that is not ours is allocated to the books by what they hold, so it must wait until our own fills in that symbol
+        are booked. An 'unsent' order (Alpaca said it does not exist) does not count."""
+        done = ", ".join(f"'{x}'" for x in sorted(TERMINAL))
+        return self.store.one(f"SELECT 1 FROM orders WHERE symbol=? AND (status NOT IN ({done}) OR booked_qty != filled_qty)", symbol) is not None
+
+    def _identify_fill(self, a: dict) -> tuple[str, int | None]:
+        """A FILL activity whose order id is not one of ours. While an order of ours in that symbol has no Alpaca id (its submit
+        answer was lost, its lookup by client_order_id failed) the fill may be that order's, so it is never called foreign on a
+        guess: ask Alpaca for the order the fill belongs to and compare its client_order_id with ours.
+        ("own", id): the order is linked and its fills booked now, from the order. ("foreign", None): no order of ours can be it
+        and none of ours in that symbol is waiting to be booked. ("hold", None): cannot tell yet; kept and retried at every sync."""
+        try:
+            sym, order_id = a.get("symbol"), a.get("order_id")
+            held_before = self.store.one("SELECT 1 FROM activities WHERE id=? AND handled='held'", a.get("id")) is not None
+            if not order_id:   # nothing to look up: once held it stays held (a fill of ours must never be released as foreign later)
+                return self._hold(a, "the fill names no order") if (held_before or self._in_flux(sym)) else ("foreign", None)
+            if not self._in_flux(sym) and not any(o["symbol"] == sym for o in self._unresolved_orders()):
+                return "foreign", None   # nothing of ours in this symbol could be it, and none of ours is waiting to be booked
+            try:
+                alp = self.client.get_order(order_id)
+            except AlpacaError as e:   # includes 'not found': a lookup that fails is a reason to wait, not to guess
+                return self._hold(a, f"Alpaca would not say whose order {order_id} is ({e})")
+            mine = next((o for o in self._unresolved_orders() if o["cid"] == alp.get("client_order_id")), None)
+            if mine is not None:
+                self._linked += 1
+                self._apply_order_state(mine["id"], alp)   # links the order and books its fills (once, by booked_qty)
+                self.event("info", "fill_identified", f"fill {a.get('id')} belongs to our order {mine['cid']} (its submit answer had been lost)")
+                return "own", int(mine["id"])
+            if self._in_flux(sym):
+                return self._hold(a, f"not one of our orders, but an order of ours in {sym} is still unresolved or unbooked: booked after it")
+            return "foreign", None
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, the fill stays held rather than being booked on a guess
+            return self._hold(a, f"{type(e).__name__}: {e}")
+
+    def _hold(self, a: dict, why: str) -> tuple[str, int | None]:
+        age = None
+        try:
+            age = (self.now() - lifecycle._dt(lifecycle._ts(a))).total_seconds()
+        except Exception:  # noqa: BLE001
+            pass
+        late = age is not None and age > 3600
+        self.event("critical" if late else "warning", "fill_held",
+                   f"fill {a.get('id')} ({a.get('side')} {a.get('qty')} {a.get('symbol')}) is held, not booked: {why}. "
+                   "It is booked as soon as its order is identified; until then the books are out of sync with Alpaca." + (" For @ledger." if late else ""),
+                   activity=a)
+        return "hold", None
+
+    def _heal(self) -> bool:
+        """After orders were settled (cancelled, booked) outside sync(): ask again about held fills and re-check the books, so a
+        flag raised only because of them is cleared. True if the books match Alpaca."""
+        s = self.store
+        if s.one("SELECT 1 FROM activities WHERE handled='held' LIMIT 1") is None:
+            return not s.flag("out_of_sync")
+        self._retry_held()
+        return bool(self.reconcile()["ok"])
+
+    def _retry_held(self) -> None:
+        """Ask again about the fills kept back (from their stored payloads; no new request for activities)."""
+        s = self.store
+        if s.one("SELECT 1 FROM activities WHERE handled='held' LIMIT 1") is None:
+            return
+        with s.tx():
+            lifecycle.process(s, [], init_ts=s.get("init_at") or "1970-01-01T00:00:00Z", event=self.event, identify=self._identify_fill)
 
     def sync_orders(self) -> None:
         """Pick up fills of our own orders that arrived after the run (partial fills, slow fills) and settle unsent ones."""
@@ -226,7 +311,8 @@ class Trader:
         fills_n = s.one("SELECT COUNT(*) n FROM fills WHERE source IN ('run','foreign_fill')")["n"]
         new_fills = fills_n - int(s.get("recon_fill_count") or 0)
         tol = 2.0 + 0.05 * max(new_fills, 0)
-        res = {"ok": not diffs and abs(drift) <= tol, "position_diffs": diffs, "cash_drift": drift, "tolerance": round(tol, 2),
+        held = s.one("SELECT COUNT(*) n FROM activities WHERE handled='held'")["n"]   # fills kept back until their order is identified
+        res = {"ok": not diffs and abs(drift) <= tol and not held, "held_fills": held, "position_diffs": diffs, "cash_drift": drift, "tolerance": round(tol, 2),
                "alpaca_cash": float(acct["cash"]), "books_cash": round(book_cash, 2), "unallocated": round(s.unallocated, 2)}
         if res["ok"]:
             if drift:
@@ -242,6 +328,8 @@ class Trader:
                 why.append("positions differ: " + ", ".join(f"{k} books {v['books']} alpaca {v['alpaca']}" for k, v in sorted(diffs.items())[:6]))
             if abs(drift) > tol:
                 why.append(f"cash differs by {drift:+.2f} (tolerance {tol:.2f})")
+            if held:
+                why.append(f"{held} fill(s) held until their order is identified")
             msg = "; ".join(why)
             if not s.flag("out_of_sync") or s.get("flag_out_of_sync_reason") != msg:
                 self.event("critical", "out_of_sync", f"books do not match Alpaca: {msg}. Start is blocked. For @ledger.", **res)
@@ -258,12 +346,20 @@ class Trader:
         self.sync_orders()
         self.ingest_activities()
         self.sync_orders()
+        self._retry_held()   # a fill held for an order that the second pass has just booked
         self.reconcile()
         return not (self.store.flag("out_of_sync") or self.store.flag("needs_reinit"))
 
     # ---- orders: send, wait, book ---------------------------------------------------------------------------------
     def _apply_order_state(self, order_id: int, alp: dict) -> None:
         """Record Alpaca's view of one of our orders and book any new fills to the books."""
+        row = self._record_order_state(order_id, alp)
+        if row["filled_qty"] > row["booked_qty"]:
+            self._book_fills(row, alp)
+
+    def _record_order_state(self, order_id: int, alp: dict) -> sqlite3.Row:
+        """Store Alpaca's id, status and filled quantity for one of our orders; nothing is booked here (an order whose
+        filled_qty is ahead of its booked_qty is booked by the next sync_orders)."""
         s = self.store
         row = s.one("SELECT * FROM orders WHERE id=?", order_id)
         filled = int(float(alp.get("filled_qty") or 0))
@@ -271,9 +367,7 @@ class Trader:
         status = alp.get("status", row["status"])
         s.x("UPDATE orders SET alpaca_id=?, status=?, filled_qty=?, filled_avg=?, updated_at=? WHERE id=?",
             alp["id"], status, filled, avg or None, now_iso(), order_id)
-        row = s.one("SELECT * FROM orders WHERE id=?", order_id)
-        if filled > row["booked_qty"]:
-            self._book_fills(row, alp)
+        return s.one("SELECT * FROM orders WHERE id=?", order_id)
 
     def _book_fills(self, row: sqlite3.Row, alp: dict) -> None:
         s = self.store
@@ -364,12 +458,14 @@ class Trader:
                 self.event("warning", "order_cancel_failed", f"{row['cid']}: {e}")
 
     def _open_orders(self) -> list:
-        return [o for o in self.store.q("SELECT * FROM orders") if o["status"] not in TERMINAL]
+        """Orders that are still working, and orders that have filled but whose fills are not all booked yet (a book must not be
+        released, nor a run planned, on top of those)."""
+        return [o for o in self.store.q("SELECT * FROM orders") if o["status"] not in TERMINAL or o["booked_qty"] != o["filled_qty"]]
 
     def _settle_open_orders(self) -> bool:
         """Cancel every order of ours that is still working and book what filled. False if something is still open."""
         for o in self._open_orders():
-            if o["alpaca_id"]:
+            if o["alpaca_id"] and o["status"] not in TERMINAL:   # (a filled order whose booking is pending is booked below, not cancelled)
                 try:
                     self.client.cancel_order(o["alpaca_id"])
                 except AlpacaError as e:
@@ -555,6 +651,8 @@ class Trader:
             return "market_closed"
         if not self._settle_open_orders():
             return "open_orders"
+        if stops_only and self._heal():   # the flag was only a fill held for an order that settling has just cleared
+            stops_only = False
         books = [b for b in s.live_books() if only is None or b["id"] in only]
         if stops_only:
             books = [b for b in books if b["status"] == "stopping" and self.stop_blocked_reason(b["id"]) is None]
@@ -711,7 +809,7 @@ class Trader:
     def finalise_stops(self) -> None:
         """A stopping book with nothing left to close hands its cash back to the unallocated pool."""
         s = self.store
-        open_books = {int(k) for o in self._open_orders() for k in json.loads(o["requests"])}
+        open_books = {int(k) for o in [*self._open_orders(), *self._unresolved_orders()] for k in json.loads(o["requests"])}
         for b in s.q("SELECT * FROM books WHERE status='stopping'"):
             if s.positions(b["id"]) or b["id"] in open_books:
                 continue
@@ -818,6 +916,7 @@ class Trader:
             raise Refused("no running book with that id")
         if not self._settle_open_orders() and any(str(row["id"]) in json.loads(o["requests"]) for o in self._open_orders()):
             raise Refused("this book has an order that is still working at Alpaca; try again in a minute")
+        self._heal()
         if (s.flag("out_of_sync") or s.flag("needs_reinit")) and s.positions(row["id"]):
             why = "the paper account was reset; re-init first" if s.flag("needs_reinit") else self.stop_blocked_reason(row["id"])
             if why:
@@ -842,10 +941,8 @@ class Trader:
         qs = mark_quotes(self.client, syms)
         for sym in syms:
             q = qs.get(sym)
-            if q is None:
-                self.event("warning", "mark_missing", f"no quote for {sym}: marked at its entry price")
-                row = s.one("SELECT avg_price FROM positions WHERE symbol=? LIMIT 1", sym)
-                marks[sym] = row["avg_price"] if row else 0.0
+            if q is None or not usable(q.mid):   # left out of the marks: valuation.py values it at each book's own entry price and says so
+                self.event("warning", "mark_missing", f"no quote for {sym}: valued at its entry price")
             else:
                 marks[sym] = q.mid
         return spot, marks, {}
@@ -866,9 +963,7 @@ class Trader:
         spot, marks, _ = self._marks(books, close=True)
         out = {}
         for b in books:
-            pos = s.position_rows(b["id"])
-            stock = pos[UNDERLYING]["qty"] * spot if UNDERLYING in pos else 0.0
-            opt = sum(r["qty"] * 100 * marks[sym] for sym, r in pos.items() if is_option(sym))
+            stock, opt, _missing = value_positions(s.position_rows(b["id"]), marks)
             nav = b["cash"] + stock + opt
             s.x("INSERT INTO nav(book_id,day,kind,spot,cash,stock_value,option_value,nav) VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(book_id,day,kind) DO UPDATE SET spot=excluded.spot, cash=excluded.cash, stock_value=excluded.stock_value, "

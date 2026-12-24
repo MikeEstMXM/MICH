@@ -1,9 +1,9 @@
 import { NextRequest } from "next/server";
 
 /** Same-origin proxy to the API container, so the browser only ever talks to one host (no CORS, one tunnel rule).
- *  GET only. Forwards CF-Connecting-IP so the API can rate-limit the real visitor, and passes Retry-After back.
- *  The private options routes (options/meta, options/result, options/paper, options/sentiment) also get Cf-Access-Jwt-Assertion forwarded: the API
- *  checks the Cloudflare Access token itself, this proxy neither checks nor strips it. Public routes never carry it.
+ *  The public routes are GET only. Forwards CF-Connecting-IP so the API can rate-limit the real visitor, and passes Retry-After back.
+ *  The private options routes (GET options/{meta,result,paper,templates,strategies,sentiment} and options/run/<id>) also get Cf-Access-Jwt-Assertion
+ *  forwarded: the API checks the Cloudflare Access token itself, this proxy neither checks nor strips it. Public routes never carry it.
  *  The only POSTs are the private ones: the three paper-trading commands (options/paper/start|stop|reinit) and the composer's
  *  (options/preview, options/run, options/strategies), JSON only, same origin only, small bodies, the token forwarded. The composer
  *  also reads options/templates, options/strategies and options/run/<id>, and deletes options/strategies/MINE_XXXXXXXX.

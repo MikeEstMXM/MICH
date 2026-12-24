@@ -1,0 +1,47 @@
+{
+  "request": "POST /api/options/run",
+  "sent": {
+    "from": "2020-01-02",
+    "spec": {
+      "core": {"pct": 100},
+      "dte": 30,
+      "execution": {"no_quote": "use_last", "slippage": 0},
+      "legs": [
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "buy",
+          "strike": {"pct_of_spot": 95, "snap": "down"},
+          "type": "put"
+        },
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "sell",
+          "strike": {"pct_of_spot": 110, "snap": "up"},
+          "type": "call"
+        }
+      ],
+      "name": "Collar 95/110",
+      "underlying": "SPY",
+      "version": 2,
+      "when": {}
+    },
+    "to": "2020-12-31"
+  },
+  "status": 202,
+  "body": {
+    "ahead": 0,
+    "cached": false,
+    "error": null,
+    "eta_s": null,
+    "from": "2020-01-02",
+    "id": "0000000000000001",
+    "queued_s": 0.0,
+    "run_s": null,
+    "started_at": null,
+    "status": "queued",
+    "summary": null,
+    "to": "2020-12-31"
+  }
+}

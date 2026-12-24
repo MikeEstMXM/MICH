@@ -1,0 +1,7 @@
+{
+  "request": "GET /api/options/meta",
+  "status": 503,
+  "body": {
+    "error": {"code": "options_unavailable", "message": "The options data is not available right now."}
+  }
+}

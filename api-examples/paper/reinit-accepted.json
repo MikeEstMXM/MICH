@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/options/paper/reinit",
+  "sent": {"confirm": "reinit"},
+  "status": 200,
+  "body": {
+    "archived": "books-2026-12-15.db",
+    "initialised": true,
+    "message": "re-initialised",
+    "status": "accepted"
+  }
+}

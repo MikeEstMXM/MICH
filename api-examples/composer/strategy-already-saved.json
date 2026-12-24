@@ -1,0 +1,46 @@
+{
+  "request": "POST /api/options/strategies",
+  "sent": {
+    "name": "Another name",
+    "spec": {
+      "core": {"pct": 100},
+      "dte": 30,
+      "execution": {"no_quote": "use_last_or_zero", "slippage": 0.05},
+      "legs": [
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "buy",
+          "strike": {"pct_of_spot": 95, "snap": "nearest"},
+          "type": "put"
+        },
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "sell",
+          "strike": {"pct_of_spot": 80, "snap": "nearest"},
+          "type": "put"
+        },
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "sell",
+          "strike": {"pct_of_spot": 108, "snap": "nearest"},
+          "type": "call"
+        }
+      ],
+      "name": "Put-spread collar",
+      "underlying": "SPY",
+      "version": 2,
+      "when": {}
+    }
+  },
+  "status": 409,
+  "body": {
+    "error": {
+      "code": "already_saved",
+      "id": "MINE_0000000B",
+      "message": "This is the same strategy as 'Put spread'."
+    }
+  }
+}

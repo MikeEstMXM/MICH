@@ -1,0 +1,11 @@
+{
+  "request": "GET /api/options/result?strategy=NOPE&period=2020",
+  "status": 422,
+  "body": {
+    "error": {
+      "code": "invalid_strategy",
+      "field": "strategy",
+      "message": "strategy must be one of the listed strategies"
+    }
+  }
+}

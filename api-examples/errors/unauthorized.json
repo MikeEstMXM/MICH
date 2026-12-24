@@ -1,0 +1,5 @@
+{
+  "request": "GET /api/options/meta",
+  "status": 401,
+  "body": {"error": {"code": "unauthorized", "message": "Sign in required."}}
+}

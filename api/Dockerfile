@@ -19,11 +19,14 @@ COPY mich_engine ./mich_engine
 COPY mich_composer ./mich_composer
 COPY mich_api ./mich_api
 
-# Test image: `docker build --target test -t mich-sim-api-test api && docker run --rm mich-sim-api-test`
+# Test image: `docker build --target test --build-context examples=api-examples -t mich-sim-api-test api && docker run --rm mich-sim-api-test`
+# (run from the repo root: the shared API examples live outside this build context, so they come in as a named context and land in /api-examples,
+# where tests/examples_kit.py looks for them. Only this stage uses it: the runtime image is built as before, from api/ alone.)
 FROM base AS test
 RUN uv sync --frozen --no-install-project
 COPY scripts ./scripts
 COPY tests ./tests
+COPY --from=examples . /api-examples
 CMD ["pytest", "-q", "-p", "no:cacheprovider"]
 
 # Runtime image: non-root, no shell tools beyond the base, data is mounted read-only at /data/mich/nasdaq.

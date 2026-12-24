@@ -17,6 +17,10 @@ about 20.5k symbols, about 8.5k of them delisted).
   (`web/lib/meta.ts`), and one `<SignOff />` last in `.app` whose motto text is read from `ds/components/sign-off/motto.json`
   (Latin only; never type it into a template, never add a translation in any attribute or comment). See `docs/decisions.md`, Web.
 - `histdata/`: offline tools that built the data (Python, one `uv` project each: universe, bars, crosscheck, report, sp500). Not deployed. Data never goes in git.
+- `histdata/futures/`: the sentiment data job (branch `feat/sentiment`, not merged, not deployed, no timer yet). Daily futures bars (MarketParquet free
+  window, key in `~/sysop/secrets/marketparquet.env`) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json` for a future private `/options/sentiment` page.
+  Run `cd histdata/futures && uv run --frozen python -m mich_futures`; tests `uv run --frozen pytest -q`. Read its `README.md` and `docs/decisions.md` (vendor roll
+  step, spike bars, identity of the 130 symbols). All vendor symbols flow through; `definitions.py` is the one place for names, ETF labels, main-market links, CFTC codes.
 - `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
   mix it into the new app.
 

@@ -6,13 +6,20 @@ too low (a share with no mark used to count as 0) and never presented as a marke
 """
 from __future__ import annotations
 
+import math
+
 from .alpaca import is_option
 
 
+def usable(mark: float | None) -> bool:
+    """A mark is a positive, finite number. Zero is what an empty quote works out to, not a price."""
+    return mark is not None and isinstance(mark, (int, float)) and math.isfinite(mark) and mark > 0
+
+
 def price_of(symbol: str, entry_price: float, marks: dict[str, float]) -> tuple[float, bool]:
-    """(price to value one unit at, True if it is a real mark). No mark -> the entry price."""
+    """(price to value one unit at, True if it is a real mark). No usable mark -> the entry price."""
     m = marks.get(symbol)
-    if m is None or m != m:   # missing or NaN
+    if not usable(m):
         return float(entry_price), False
     return float(m), True
 

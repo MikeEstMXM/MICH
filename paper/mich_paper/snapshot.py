@@ -12,7 +12,7 @@ from pathlib import Path
 from .alpaca import parse_occ
 from .db import Store, now_iso
 from .strategies import CATALOG, citronix_commit, default_params, label_of
-from .valuation import value_positions
+from .valuation import usable, value_positions
 
 SCHEMA = 1
 
@@ -24,6 +24,7 @@ def _mask(n: str | None) -> str | None:
 def _position(sym: str, r, marks: dict) -> dict:
     p = parse_occ(sym)
     mark = marks.get(sym)
+    mark = mark if usable(mark) else None   # a missing, zero or NaN mark is "no mark" (the book's value then uses the entry price)
     mult = 100 if p else 1
     return {"symbol": sym, "kind": "option" if p else "stock", "right": p["type"] if p else None,
             "strike": p["strike"] if p else None, "expiry": p["expiration"] if p else None, "qty": r["qty"],

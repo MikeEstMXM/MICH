@@ -72,6 +72,7 @@ def mult(symbol: str) -> int:
 class Store:
     def __init__(self, path: Path | str):
         self.path = str(path)
+        self._sp = 0
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
@@ -87,6 +88,19 @@ class Store:
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
+        if self.db.in_transaction:   # inside another tx(): a savepoint, so the inner work can be undone without ending the outer one
+            self._sp += 1
+            name = f"tx{self._sp}"
+            self.db.execute(f"SAVEPOINT {name}")
+            try:
+                yield self.db
+            except BaseException:
+                self.db.execute(f"ROLLBACK TO {name}")
+                self.db.execute(f"RELEASE {name}")
+                raise
+            else:
+                self.db.execute(f"RELEASE {name}")
+            return
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield self.db

@@ -66,3 +66,10 @@ def test_parquet_round_trip_keeps_every_column(tmp_path):
 def test_serialised_bytes_do_not_depend_on_insertion_order():
     a, b = bar(d="2026-12-22"), bar(d="2026-12-23")
     assert s.to_bytes(stored(a, b)) == s.to_bytes(stored(b, a))
+
+
+def test_a_final_bar_with_the_same_close_takes_a_volume_or_open_interest_the_vendor_filled_in_later():
+    old = stored(bar(volume=100.0, oi=0.0))
+    merged, st = s.merge(old, [bar(volume=120.0, oi=777.0)])
+    b = next(iter(merged.values()))
+    assert (b["volume"], b["open_interest"]) == (120.0, 777.0) and st.revised == 0

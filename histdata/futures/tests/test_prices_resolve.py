@@ -43,9 +43,10 @@ def test_a_contract_whose_yahoo_prices_disagree_is_left_out_whole():
     assert res.yahoo_rejected == [{"symbol": "ES", "expiry_month": "2027-03", "shared": 5, "agree": 0}]
 
 
-def test_one_odd_day_in_many_does_not_reject_the_contract():
-    f = finz_bars([100, 101, 102, 103, 104])
-    y = [yrow(d=d, close=c) for d, c in zip(days(5, 10), [100, 101, 102, 103, 150])]
+def test_one_odd_day_in_twelve_does_not_reject_the_contract():
+    closes = [100 + i for i in range(12)]
+    f = finz_bars(closes)
+    y = [yrow(d=d, close=c) for d, c in zip(days(12, 10), closes[:-1] + [150])]
     res = r.resolve(f, y, CONFIRMED)
     assert res.yahoo_rejected == [] and res.conflict_count == 1
 
@@ -87,6 +88,38 @@ def test_without_days_to_compare_yahoo_is_used_only_for_a_confirmed_market():
     assert len(ok.contracts["ES"]["2025-12"].bars) == 4
     weak = r.resolve({}, y, {"ES": "weak"})
     assert "2025-12" not in weak.contracts.get("ES", {}) and weak.yahoo_rejected[0]["shared"] == 0
+
+
+def test_with_one_or_two_shared_days_every_one_must_agree():
+    f = finz_bars([100, 101, 102])
+    for shared_close, kept in ((101.0, True), (150.0, False)):
+        y = [yrow(d="2026-12-09", close=99), yrow(d="2026-12-10", close=100), yrow(d="2026-12-11", close=shared_close)]
+        res = r.resolve(f, y, CONFIRMED)
+        assert (len(res.contracts["ES"]["2027-03"].bars) == 4) is kept and bool(res.yahoo_rejected) is not kept
+
+
+def test_one_disagreeing_day_in_21_is_tolerated_but_one_in_five_is_not():
+    closes = [100 + i for i in range(21)]
+    f = finz_bars(closes)
+    y = [yrow(d=d, close=c + (3 if i == 4 else 0)) for i, (d, c) in enumerate(zip(days(21, 10), closes))]
+    assert r.resolve(f, y, CONFIRMED).yahoo_rejected == []
+    f5, y5 = finz_bars(closes[:5]), [yrow(d=d, close=c + (3 if i == 2 else 0)) for i, (d, c) in enumerate(zip(days(5, 10), closes))]
+    assert r.resolve(f5, y5, CONFIRMED).yahoo_rejected
+
+
+def test_two_vendor_contracts_in_one_month_keep_one_the_same_one_in_any_order():
+    bars = [bar(contract="VXF27", month="2027-01", d=d, close=15 + i) for i, d in enumerate(days(3, 10))]
+    bars += [bar(contract="VX01F27", month="2027-01", d=days(1, 12)[0], close=30)]
+    one = r.resolve(stored(*bars), [], None)
+    other = r.resolve(stored(*reversed(bars)), [], None)
+    for res in (one, other):
+        assert res.contracts["ES"]["2027-01"].code == "VXF27" and len(res.contracts["ES"]["2027-01"].bars) == 3
+        assert res.duplicate_months == [{"symbol": "ES", "expiry_month": "2027-01", "codes": ["VX01F27", "VXF27"]}]
+
+
+def test_yahoo_bars_carry_no_open_interest():
+    res = r.resolve(finz_bars([100, 101, 102]), [yrow(d="2026-12-09", close=99)], CONFIRMED)
+    assert res.contracts["ES"]["2027-03"].bars["2026-12-09"]["open_interest"] is None
 
 
 def test_a_weak_market_is_used_for_a_contract_that_FinzData_can_check():

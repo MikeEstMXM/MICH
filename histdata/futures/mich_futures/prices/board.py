@@ -7,16 +7,21 @@ No I/O here; run.py writes the result. Two kinds of document, so a phone opens a
             the last HISTORY_SESSIONS sessions of every live expiry (to draw the curve and compare expiries), the CFTC positioning.
 
 Definitions (each has a test):
-  live          a contract is live if it has a bar on the market's newest session; one that missed the newest session is still live when
-                it has the session before it, unless its expiry month is the current month (then it has expired or been dropped).
-  most active   the live contract with a bar on the newest session and the highest volume that day, then open interest, then the nearest
-                expiry. A market whose contracts all have zero volume (settlement-only index series) gets its nearest expiry.
+  live          a contract is live if it has a bar on the market's newest session. One that missed the newest session but had the one before
+                is still live when its contract month is two or more months after the newest session's month (it cannot have expired: crude
+                oil, natural gas, heating oil, gasoline and Brent stop in the month BEFORE the one in their name), or one month after it while
+                the newest session is thin (a market of THIN_MIN_CONTRACTS or more contracts, under THIN_SESSION of the day before's contracts
+                have a bar: the vendor sent part of the day). Otherwise it has expired or been dropped (a contract never survives in its own month).
+  most active   the live contract with the highest volume on its last bar, then open interest, then the nearest expiry. A preliminary
+                last bar with no volume yet is ranked by the bar before it (the vendor fills the newest session in the next night). A market
+                whose contracts all have zero volume (settlement-only index series) gets its nearest expiry.
   ended         a market whose newest session is more than ENDED_DAYS behind the newest session of any market is not published (SGX mini
                 JGB stopped on 2026-02-06); it is listed in `Output.ended`.
-  open interest None while the vendor has not published it (the newest session's bars come with 0 until the next night).
-  change        last close minus the previous close of THE SAME contract (so a roll never shows as a move); None when the previous bar of
-                that contract is more than 7 days older.
-Prices are as traded, never adjusted. No flags or wording about quality go into these documents.
+  open interest None while the vendor has not published it (the newest session's bars come with 0 until the next night, Yahoo has none).
+  change        last close minus the previous close of THE SAME contract (so a roll never shows as a move), and only when that previous bar is the
+                market's session just before the bar's own (a contract with a hole in its bars shows none) and no more than 7 days older.
+Prices are as traded, never adjusted. No flags or wording about quality go into these documents. `expiry` is the contract month, the month
+the exchange puts in the name (the contract itself can stop earlier: see `live`).
 """
 from __future__ import annotations
 
@@ -32,6 +37,8 @@ from .units import unit_for
 SCHEMA = 1
 HISTORY_SESSIONS = 260          # sessions of every live expiry in a detail document (about a year)
 MAX_GAP_DAYS = 7                # a change is not computed across a longer gap
+THIN_MIN_CONTRACTS = 5          # a market with fewer contracts than this has no "thin" sessions: one expiring contract would look like one
+THIN_SESSION = 0.7              # share of the previous session's contracts a newest session must reach to count as complete
 ENDED_DAYS = 10                 # a market whose newest session is this far behind the newest market's has stopped trading: not on the board
 
 
@@ -53,6 +60,10 @@ def _days(a: str, b: str) -> int:
     return (date.fromisoformat(a) - date.fromisoformat(b)).days
 
 
+def _month_index(month: str) -> int:
+    return int(month[:4]) * 12 + int(month[5:7])
+
+
 def live_contracts(contracts: dict[str, Contract]) -> tuple[list[Contract], str, list[str]]:
     """(live contracts sorted by expiry, newest session, sessions of the market)."""
     sessions = sorted({d for c in contracts.values() for d in c.bars})
@@ -60,6 +71,10 @@ def live_contracts(contracts: dict[str, Contract]) -> tuple[list[Contract], str,
         return [], "", []
     newest = sessions[-1]
     prev = sessions[-2] if len(sessions) > 1 else None
+    n_new = sum(1 for c in contracts.values() if newest in c.bars)
+    n_prev = sum(1 for c in contracts.values() if prev and prev in c.bars)
+    thin = prev is not None and n_prev >= THIN_MIN_CONTRACTS and n_new < THIN_SESSION * n_prev
+    now = _month_index(newest[:7])
     live = []
     for month in sorted(contracts):
         c = contracts[month]
@@ -68,36 +83,60 @@ def live_contracts(contracts: dict[str, Contract]) -> tuple[list[Contract], str,
         last = max(c.bars)
         if last == newest:
             live.append(c)
-        elif prev is not None and last == prev and month > newest[:7]:
+        elif prev is not None and last == prev and (_month_index(month) >= now + 2 or (thin and _month_index(month) >= now + 1)):
             live.append(c)
     return live, newest, sessions
 
 
-def _row(c: Contract) -> dict:
+def _row(c: Contract, session_pos: dict[str, int]) -> dict:
     dates = sorted(c.bars)
     last = dates[-1]
     b = c.bars[last]
     change = pct = None
     if len(dates) > 1:
-        pb = c.bars[dates[-2]]
-        if _days(last, dates[-2]) <= MAX_GAP_DAYS and pb["close"]:
+        pd = dates[-2]
+        pb = c.bars[pd]
+        if session_pos.get(pd, -9) == session_pos.get(last, -1) - 1 and _days(last, pd) <= MAX_GAP_DAYS and pb["close"]:
             change = _clean(b["close"] - pb["close"])
             pct = round(100.0 * (b["close"] - pb["close"]) / abs(pb["close"]), 3)
-    # open interest of the newest session is published a day late: a preliminary bar with traded volume and no open interest has none yet
-    oi = None if (b["status"] != "final" and not b["open_interest"] and b["volume"] > 0) else int(b["open_interest"])
     return {"contract": c.code, "expiry": c.expiry_month, "price": b["close"], "date": last, "change": change, "change_pct": pct,
-            "volume": int(b["volume"]), "open_interest": oi, "source": b["source"], "final": b["status"] == "final"}
+            "volume": int(b["volume"]), "open_interest": _open_interest(b), "source": b["source"], "final": b["status"] == "final"}
+
+
+def _open_interest(b: dict) -> int | None:
+    """None when nobody has published it: Yahoo has none, and the vendor's newest session carries 0 until the next night."""
+    oi = b["open_interest"]
+    if oi is None or (b["status"] != "final" and not oi):
+        return None
+    return int(oi)
+
+
+def _activity(c: Contract) -> tuple[float, float]:
+    """(volume, open interest) to rank a contract by: its last bar's, or the bar before it while the last one is still unfilled."""
+    dates = sorted(c.bars)
+    b = c.bars[dates[-1]]
+    vol, oi = b["volume"], b["open_interest"] or 0
+    if len(dates) > 1:
+        before = c.bars[dates[-2]]
+        if b["status"] != "final" and not vol:
+            vol = before["volume"]
+        if not oi:
+            oi = before["open_interest"] or 0
+    return vol, oi
 
 
 def most_active(live: list[Contract], newest: str) -> Contract | None:
-    cands = [c for c in live if newest in c.bars]
-    if not cands:
+    if not live:
         return None
-    return sorted(cands, key=lambda c: (-c.bars[newest]["volume"], -c.bars[newest]["open_interest"], c.expiry_month))[0]
+    return sorted(live, key=lambda c: (-_activity(c)[0], -_activity(c)[1], c.expiry_month))[0]
+
+
+POSITIONING_FIELDS = ("side", "net_pct", "percentile", "change_pts", "report_date", "participant")      # what the API serves (api/mich_api/sentiment.py)
 
 
 def _positioning(doc: dict | None) -> dict | None:
-    return doc if doc else None
+    """The CFTC block, cut to the fields the API serves (the job's own `stale` flag, dataset and code stay out)."""
+    return {k: doc.get(k) for k in POSITIONING_FIELDS} if doc else None
 
 
 def build_market(sym: str, contracts: dict[str, Contract], headline: bool, positioning: dict | None) -> tuple[dict, dict] | None:
@@ -110,7 +149,8 @@ def build_market(sym: str, contracts: dict[str, Contract], headline: bool, posit
     currency, unit = unit_for(sym)
     ident = {"symbol": sym, "name": d["name"], "group": d["group"], "subgroup": d["subgroup"], "etf": d["etf"], "main": d["main"],
              "relation": d["relation"], "headline": headline, "currency": currency, "unit": unit}
-    rows = [_row(c) for c in live]
+    pos = {d: i for i, d in enumerate(sessions)}
+    rows = [_row(c, pos) for c in live]
     top_row = next(r for r in rows if r["contract"] == top.code)
     item = {**ident, **{k: top_row[k] for k in ("contract", "expiry", "price", "date", "change", "change_pct", "volume", "open_interest")},
             "expiries": len(rows)}
@@ -149,7 +189,7 @@ def build(res: Resolved, sentiment: dict | None) -> Output:
     as_of = max((m["date"] for m in items), default=None)
     reports = [m["positioning"]["report_date"] for m in details.values() if m["positioning"]]
     board = {"schema": SCHEMA, "as_of": as_of, "positioning_as_of": max(reports) if reports else None,
-             "headline": [{"symbol": s, "group": g} for s, g in HEADLINE], "groups": v1build.GROUPS, "markets": items}
+             "headline": [{"symbol": s, "group": g} for s, g in HEADLINE if s in details], "groups": v1build.GROUPS, "markets": items}
     # the version covers everything served, so a changed detail file always changes the board
     body = json.dumps([board, details], sort_keys=True, separators=(",", ":"))
     version = hashlib.sha256(body.encode()).hexdigest()[:16]

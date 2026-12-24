@@ -6,7 +6,8 @@
   4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py)
   5 resolve   FinzData wins; Yahoo fills older days where the two agree on the days they share (resolve.py)
   6 build     board + one detail document per market, serialised in memory first (board.py)
-  7 write     finzdata files, prices/<version>/<SYM>.json, prices/audit.json, then prices/board.json LAST, then the status file
+  7 write     prices/<version>/<SYM>.json and _audit.json, then prices/board.json LAST, then the status file
+              (the finzdata store is written right after the merge: validated bars are kept even if a later step fails)
 
 Exit code 0 = outputs are current (state ok or warn), 1 = failed; a failed run leaves the last good files untouched.
 Only one run at a time (`futures_prices.lock`; a second exits 0 and says so). Re-running on the same data changes no file.
@@ -66,18 +67,16 @@ def _dump(doc: dict) -> bytes:
 
 def live_roots(roots: list[dict]) -> list[str]:
     """Markets that trade: newest bar within LIVE_DAYS of the newest root's."""
-    dated = [(r["root"], r["last_date"]) for r in roots if r.get("root") and r.get("last_date")]
+    dated = []
+    for r in roots:
+        try:
+            dated.append((str(r["root"]), date.fromisoformat(str(r["last_date"])[:10])))
+        except (KeyError, TypeError, ValueError):
+            continue                                        # a listing without a root or a usable date is not a market we can fetch
     if not dated:
         return []
-    newest = date.fromisoformat(max(d for _, d in dated))
-    out = []
-    for root, d in dated:
-        try:
-            if (newest - date.fromisoformat(d)).days <= LIVE_DAYS:
-                out.append(root)
-        except ValueError:
-            continue
-    return out
+    newest = max(d for _, d in dated)
+    return [root for root, d in dated if (newest - d).days <= LIVE_DAYS]
 
 
 def order(symbols: list[str]) -> list[str]:
@@ -181,7 +180,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
     client = make_client()
-    roots = client.roots()
+    roots = [r for r in client.roots() if isinstance(r, dict) and r.get("root")]
     if not roots:
         raise finzlib.FinzError("FinzData lists no markets")
     live = live_roots(roots)
@@ -198,6 +197,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     failed: list[str] = []
     not_fetched: list[str] = []
     streak = 0
+    dropped_notes: list[str] = []
     t_fetch = clock()
     for i, root in enumerate(targets):
         if clock() - t_fetch > budget_s:
@@ -221,11 +221,13 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             continue
         streak = 0
         bars, notes = finzlib.parse_rows(root, raw, today)
-        st["warnings"].extend(notes)
+        dropped_notes.extend(notes)
         if bars:
             fresh_by_root[root] = bars
         elif raw:
             failed.append(root)
+    if dropped_notes:
+        st["warnings"].append(f"{len(dropped_notes)} markets had rows left out: " + "; ".join(dropped_notes[:3]) + (" ..." if len(dropped_notes) > 3 else ""))
     fetched = len(fresh_by_root)
     st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining})
     if not fetched or (not only and fetched < MIN_FETCH_SHARE * len(targets)):
@@ -234,11 +236,23 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     fresh_newest = max(b["date"] for b in fresh)
 
     stored = storelib.load(fdir / "contract_bars.parquet")
+    prev_markets = st.get("markets")
     stored_newest = max((k[2] for k in stored), default=None)
     if stored_newest and fresh_newest < stored_newest:
         raise finzlib.FinzError(f"the vendor window ends {fresh_newest}, before our stored data ({stored_newest}); refusing")
     merged, ms = storelib.merge(stored, fresh)
     st.update({"new_bars": ms.new, "replaced_bars": ms.replaced, "finalised_bars": ms.finalised, "revised_bars": ms.revised})
+    if not stored and prev_markets:
+        st["warnings"].append("the FinzData store was empty or missing; starting again with the vendor's last 30 days")
+    changed: list[str] = []
+    store_bytes = storelib.to_bytes(merged)
+    roots_bytes = _dump({"schema": 1, "roots": sorted(roots, key=lambda r: r["root"])})
+    if not dry_run:                       # validated bars are kept even if the build below fails: the vendor's window is only 30 days
+        fdir.mkdir(parents=True, exist_ok=True)
+        if write_bytes(fdir / "contract_bars.parquet", store_bytes):
+            changed.append("finzdata/contract_bars.parquet")
+        if write_bytes(fdir / "roots.json", roots_bytes):
+            changed.append("finzdata/roots.json")
     if ms.revised:
         st["warnings"].append(f"{ms.revised} final bars corrected by the vendor, e.g. " + "; ".join(ms.revisions[:3]))
     if ms.ignored:
@@ -268,19 +282,21 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     st["behind"] = behind
 
     # resolve + build
-    yrows, ystatus = load_yahoo(config.out_dir() / "yahoo")
-    res = resolvelib.resolve(merged, yrows, ystatus if yrows else None)
+    try:
+        yrows, ystatus = load_yahoo(config.out_dir() / "yahoo")
+        res = resolvelib.resolve(merged, yrows, ystatus if yrows else None)
+    except Exception as e:                        # Yahoo history is a bonus: a broken file must never stop the FinzData prices
+        st["warnings"].append(f"Yahoo history not used ({e.__class__.__name__}: {e})"[:200])
+        res = resolvelib.resolve(merged, [], None)
     out = boardlib.build(res, sentiment)
     if not out.board["markets"]:
         raise finzlib.FinzError("no market has a live contract; refusing to publish")
     board_bytes = boardlib.dumps(out.board)
     detail_bytes = {s: boardlib.dumps(d) for s, d in out.details.items()}
-    store_bytes = storelib.to_bytes(merged)
-    roots_bytes = _dump({"schema": 1, "roots": sorted(roots, key=lambda r: r["root"])})
     version = out.board["version"]
     single = sorted(s for s in out.details if len(res.sources.get(s, ())) < 2)
     audit = {"schema": 1, "version": version, "conflict_count": res.conflict_count, "conflicts": res.conflicts,
-             "yahoo_rejected": res.yahoo_rejected, "yahoo_markets_skipped": res.yahoo_markets_skipped,
+             "yahoo_rejected": res.yahoo_rejected, "yahoo_markets_skipped": res.yahoo_markets_skipped, "duplicate_months": res.duplicate_months,
              "sources": {s: sorted(v) for s, v in sorted(res.sources.items()) if s in out.details},
              "no_live_contract": out.skipped, "ended": out.ended, "unserved": unserved}
     audit_bytes = _dump(audit)
@@ -289,25 +305,21 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         st["warnings"].append(f"newest price is {out.board['as_of']}, {lag} days behind today")
     if res.conflict_count:
         st["warnings"].append(f"{res.conflict_count} closes differ between FinzData and Yahoo by more than {resolvelib.AGREE_REL:.1%} (FinzData used)")
+    if res.duplicate_months:
+        st["warnings"].append("more than one contract in a month: " + ", ".join(f"{d['symbol']} {d['expiry_month']} {'/'.join(d['codes'])}" for d in res.duplicate_months[:5]))
     if res.yahoo_rejected:
         st["warnings"].append(f"Yahoo history left out for {len(res.yahoo_rejected)} contracts that do not agree with FinzData or cannot be compared")
     if out.skipped:
         st["warnings"].append("no live contract: " + ",".join(out.skipped))
     if out.ended:
         st["warnings"].append("ended (not on the board): " + ",".join(out.ended))
-    changed: list[str] = []
     if not dry_run:
-        fdir.mkdir(parents=True, exist_ok=True)
-        if write_bytes(fdir / "contract_bars.parquet", store_bytes):
-            changed.append("finzdata/contract_bars.parquet")
-        if write_bytes(fdir / "roots.json", roots_bytes):
-            changed.append("finzdata/roots.json")
         vdir = pdir / version
         n_new = sum(write_bytes(vdir / f"{s}.json", b) for s, b in detail_bytes.items())
+        if write_bytes(vdir / "_audit.json", audit_bytes):
+            n_new += 1
         if n_new:
             changed.append(f"prices/{version}/ ({n_new} files)")
-        if write_bytes(pdir / "audit.json", audit_bytes):
-            changed.append("prices/audit.json")
         if write_bytes(pdir / "board.json", board_bytes):          # last: a reader never sees the board before its detail files
             changed.append("prices/board.json")
         _prune(pdir, keep=version)

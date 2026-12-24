@@ -106,6 +106,55 @@ again, a missing future one after 7 days (new listings); a 404 on a found symbol
 (then `gone`, its bars stay); a front series never goes `gone`. Old bars Yahoo no longer serves are kept, the dates it still serves are replaced.
 A re-run that learns nothing changes no file.
 
+## Nightly contract prices (`mich_futures/prices/`, branch feat/futures-prices)
+
+The price board of real contracts (ES Mar 2027 at 7,441.50), phone first. Plan: `~/boss/projects/mich-sentiment/plan-v2.md`. The v1 files above keep
+updating unchanged (the Trend view and the live page need them): `python -m mich_futures.nightly` runs the v1 update and then this job, each with its own
+status file and lock, and exits 1 if either failed.
+
+```bash
+cd histdata/futures
+uv run --frozen python -m mich_futures.nightly         # closes + positioning (v1), then contract prices: the one nightly command
+uv run --frozen python -m mich_futures.prices          # the price job alone
+uv run --frozen python -m mich_futures.prices --dry-run              # fetch + build, write nothing
+uv run --frozen python -m mich_futures.prices --markets ES,CL --no-backup   # fetch only these (the board is still built from everything stored)
+```
+
+Needs `~/sysop/secrets/finzdata.env` (mode 600, `FINZDATA_API_KEY=...`, a free FinzData account: personal use, 1,000 calls a day, 60 a minute, last 30
+days of daily bars). The key goes only into one `X-API-Key` header, never into a URL, log or status file. A night is about 130 calls, 1.6 s apart (3.5 min),
+~6 MB of downloads, a few hundred MB of RAM.
+
+| step | what | failure means |
+|---|---|---|
+| roots | `GET /v1/futures/roots`: the vendor's market list; a root whose newest bar is 10+ days old has ended | failed run |
+| fetch | `GET /v1/futures/daily?root=ES`: every contract of the market, last 30 days, one call per market | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (the rest keep their last bars); under half the markets = failed run |
+| merge | into `finzdata/contract_bars.parquet`: bars are never deleted; `preliminary` bars (the newest two sessions) are replaced, `final` ones corrected | |
+| backup | Yahoo (`yahoo/run.py`, max 200 calls) for markets FinzData failed or is 2 sessions behind on; never fatal | warning |
+| resolve | FinzData wins; Yahoo history fills older days only where the two agree on shared days (`resolve.py`) | |
+| build | board + one detail document per market, serialised in memory first | failed run |
+| write | `finzdata/*`, `prices/<version>/<SYM>.json`, `prices/audit.json`, then `prices/board.json` LAST, then the status file | |
+
+Exit code 0 = outputs are current (ok or warn), 1 = failed (nothing written, last good files stay). One run at a time (`futures_prices.lock`). Re-running on
+the same data changes no file (the version is a hash of everything served).
+
+### Outputs (`~/data/mich/futures/prices/`, `finzdata/`; status `~/data/mich/status/futures_prices.json`, log `futures/logs/futures_prices.log`)
+
+* `prices/board.json` (the opening payload, about 40 KB for 130 markets, 8 KB gzipped): `{schema, as_of, positioning_as_of, headline[], groups[], markets[], version}`; per
+  market `symbol, name, group, subgroup, etf, main, relation, headline, currency, unit, contract, expiry, price, date, change, change_pct, volume, open_interest, expiries`
+  (the most active contract; `change` is against the same contract's previous close). Order as in v1 (headline markets first).
+* `prices/<version>/<SYM>.json` (fetched when a market is opened; median 17 KB, largest 190 KB): the identity fields, `as_of`, `most_active`, `expiries[]` (every live expiry with
+  `contract, expiry, price, date, change, change_pct, volume, open_interest, source, final`), `history{contract, dates[], close[], volume[]}` (the most active contract, all bars we hold),
+  `curve{dates[], contracts{CODE: closes[]}}` (the last 260 sessions of every live expiry, null where it had no bar), `positioning` (the CFTC block of `sentiment.json`) and `version`.
+  The board's `version` names the folder: a reader takes the board first and the details of that version; the newest three versions are kept.
+* `prices/audit.json` (not served): which sources hold each market, FinzData/Yahoo conflicts, Yahoo contracts left out, markets that ended or have no live contract.
+* `finzdata/contract_bars.parquet`: every bar received (our_symbol, contract, expiry_month, date, source, open, high, low, close, volume, open_interest, status), as traded, never adjusted;
+  `finzdata/roots.json`: the vendor's market list as last seen (names, exchange, currency, contract counts).
+
+Definitions (code in `board.py`, each has a test): a contract is **live** if it has a bar on the market's newest session, or on the one before it unless its expiry month is
+the current one; the **most active** is the live contract with a bar on the newest session and the highest volume, then open interest, then the nearest expiry; **change** is the
+last close minus the previous close of the same contract (none across a gap of more than 7 days), so a roll never shows as a move; a market whose newest session is 10+ days behind
+the others has ended and is not published; `open_interest` is null while the vendor has not published it (the newest session's bars carry 0 until the next night).
+
 ## Where things are decided
 
 `mich_futures/definitions.py` is the one place for names, groups, ETF labels, main-market links and CFTC codes. A symbol the vendor adds

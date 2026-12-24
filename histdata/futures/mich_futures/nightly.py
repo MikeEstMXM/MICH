@@ -16,9 +16,23 @@ from . import run as v1
 
 
 def main(argv: list[str] | None = None) -> int:
+    """`--dry-run` and `--today D` go to both steps; `--markets` and `--no-backup` only to the price step."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    rc1 = v1.main(argv)
-    rc2 = prices.run.main(argv)
+    both, only_prices, i = [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--dry-run",):
+            both.append(a)
+        elif a in ("--today", "--markets") and i + 1 < len(argv):
+            (both if a == "--today" else only_prices).extend([a, argv[i + 1]])
+            i += 1
+        elif a == "--no-backup":
+            only_prices.append(a)
+        else:
+            both.append(a)                       # an unknown flag: let the step's own parser say so
+        i += 1
+    rc1 = v1.main(both)
+    rc2 = prices.run.main(both + only_prices)
     return 1 if (rc1 or rc2) else 0
 
 

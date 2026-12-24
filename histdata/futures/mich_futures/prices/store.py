@@ -69,6 +69,8 @@ def merge(stored: dict[Key, dict], fresh: list[dict]) -> tuple[dict[Key, dict], 
                 if len(st.revisions) < 20:
                     st.revisions.append(f"{k[1]} {k[2]}: {old['close']} -> {b['close']}")
                 out[k] = b
+            elif any(old[c] != b[c] for c in ("open", "high", "low", "volume", "open_interest")):
+                out[k] = b                       # the same close with other numbers around it (volume or open interest filled in): take the vendor's
             continue
         # stored is preliminary
         if b["status"] == "final":

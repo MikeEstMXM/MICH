@@ -13,6 +13,7 @@ Five 429s in a row on /roots and /daily showed two kinds of answer: `rate limit:
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import time
@@ -23,7 +24,6 @@ from datetime import date
 from pathlib import Path
 
 from .. import config
-from ..vendor import _NoRedirect
 
 BASE = "https://api.finzdata.com"
 KEY_NAME = "FINZDATA_API_KEY"
@@ -54,6 +54,13 @@ def read_key(path: Path | None = None) -> str:
             if key:
                 return key
     raise FinzError(f"{KEY_NAME} not found in {path}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Any redirect is refused: urllib would copy the `X-API-Key` header to the other host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused on a call that carries the key", headers, fp)
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
@@ -93,7 +100,7 @@ class Client:
             self.calls += 1
             try:
                 status, headers, body = self._open(url)
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
                 last = e.__class__.__name__
                 self._sleep(2 ** attempt * 2)
                 continue
@@ -144,7 +151,7 @@ def parse_rows(root: str, raw: list[dict], today: date | None = None) -> tuple[l
         status ('final' | 'preliminary')
 
     Dropped: no close, a close that is not a number, zero or (except crude oil) negative, a date that is not a date or lies more than a
-    day ahead, a second row for the same contract and date (the later one wins). Volume or open interest that is missing is 0.
+    day ahead, a second row for the same contract and date (the later one wins). A missing volume is 0, a missing open interest stays None.
     """
     bars: dict[tuple[str, str], dict] = {}
     notes: list[str] = []
@@ -185,7 +192,7 @@ def parse_rows(root: str, raw: list[dict], today: date | None = None) -> tuple[l
             bar[c] = v if v is not None else close
         bar["close"] = close
         bar["volume"] = _num(r.get("volume")) or 0.0
-        bar["open_interest"] = _num(r.get("open_interest")) or 0.0
+        bar["open_interest"] = _num(r.get("open_interest"))        # None = the vendor sent none (0 is a real value)
         key = (contract, bar["date"])
         if key in bars:
             dropped["duplicate"] += 1

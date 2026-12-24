@@ -59,7 +59,8 @@ def test_a_market_with_no_volume_anywhere_shows_its_nearest_expiry():
 # ---- expiry ----
 
 def test_a_contract_that_stopped_before_the_newest_session_in_its_expiry_month_is_gone():
-    # ESZ26 expired on 12-18; the market's newest session is 12-21: the December contract has expired, not just missed a day
+    # ESZ26 expired on 12-18; the market's newest session is 12-21: the December contract has expired, not just missed a day.
+    # (two contracts only: not enough for a "thin" day)
     out = build(es("2026-12", "2026-12-17", 99, 50), es("2026-12", "2026-12-18", 99.5, 50),
                 es("2027-03", "2026-12-17", 100, 40), es("2027-03", "2026-12-18", 100, 40), es("2027-03", "2026-12-21", 101, 40))
     d = out.details["ES"]
@@ -79,9 +80,46 @@ def test_a_contract_that_missed_two_sessions_is_dropped():
     assert [e["contract"] for e in out.details["ES"]["expiries"]] == ["ESH27"]
 
 
-def test_the_most_active_contract_must_have_a_bar_on_the_newest_session():
-    out = build(es("2027-03", "2026-12-22", 100, 9999), es("2027-06", "2026-12-22", 103, 5), es("2027-06", "2026-12-23", 104, 6))
-    assert item(out)["contract"] == "ESM27"                                  # March has no bar on the 23rd
+def test_a_thin_back_month_on_the_newest_session_does_not_take_the_front_contracts_place():
+    # the vendor sent only a back month for the 24th: the front stays the most active, with its own date and its own change
+    out = build(es("2027-03", "2026-12-22", 5000, 1_000_000), es("2027-03", "2026-12-23", 5010, 1_000_000), es("2027-06", "2026-12-22", 5030, 4),
+                es("2027-06", "2026-12-23", 5040, 5), es("2027-06", "2026-12-24", 5031, 5))
+    m = item(out)
+    assert (m["contract"], m["price"], m["date"], m["change"]) == ("ESH27", 5010, "2026-12-23", 10)
+
+
+def test_a_preliminary_newest_bar_with_no_volume_yet_is_ranked_by_the_bar_before_it():
+    out = build(es("2027-03", "2026-12-22", 100, 900), es("2027-03", "2026-12-23", 101, 0, status="preliminary"),
+                es("2027-06", "2026-12-22", 103, 3), es("2027-06", "2026-12-23", 104, 40, status="preliminary"))
+    assert item(out)["contract"] == "ESH27"
+
+
+def test_one_month_ahead_survives_a_missed_session_only_on_a_thin_day():
+    """Eight contracts: the newest session has two of them (the vendor sent part of the day). The December contract's month is the
+    current one and the January one is next month: January is kept, December is not."""
+    months = ["2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06", "2027-09"]
+    bars = [bar(contract=f"ES{m}", month=m, d="2026-12-22", close=100, volume=5) for m in months]
+    bars += [bar(contract=f"ES{m}", month=m, d="2026-12-23", close=101, volume=5) for m in months[-2:]]
+    live = [e["expiry"] for e in build(*bars).details["ES"]["expiries"]]
+    assert "2026-12" not in live and "2027-01" in live and "2027-09" in live
+    full = [bar(contract=f"ES{m}", month=m, d="2026-12-22", close=100, volume=5) for m in months]
+    full += [bar(contract=f"ES{m}", month=m, d="2026-12-23", close=101, volume=5) for m in months[2:]]       # a normal day: January is gone
+    assert "2027-01" not in [e["expiry"] for e in build(*full).details["ES"]["expiries"]]
+
+
+def test_a_contract_that_stops_in_the_month_before_its_name_is_dropped_at_once():
+    # CLF27 (January) stopped trading on 12-21; on the 22nd every other contract has a bar
+    months = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]
+    bars = [bar(sym="CL", contract=f"CL{m}", month=m, d=d, close=80, volume=5) for m in months for d in ("2026-12-21",)]
+    bars += [bar(sym="CL", contract=f"CL{m}", month=m, d="2026-12-22", close=81, volume=5) for m in months[1:]]
+    assert "2027-01" not in [e["expiry"] for e in build(*bars).details["CL"]["expiries"]]
+
+
+def test_a_hole_in_a_contracts_bars_means_no_daily_change_not_a_two_day_change():
+    out = build(es("2027-03", "2026-12-21", 100, 9), es("2027-03", "2026-12-22", 101, 9), es("2027-03", "2026-12-23", 102, 9),
+                es("2027-06", "2026-12-21", 200, 5), es("2027-06", "2026-12-23", 210, 5))       # June has no bar on the 22nd
+    rows = {e["contract"]: e for e in out.details["ES"]["expiries"]}
+    assert rows["ESH27"]["change"] == 1 and rows["ESM27"]["change"] is None and rows["ESM27"]["price"] == 210
 
 
 def test_a_market_that_stopped_trading_long_ago_is_not_published():
@@ -149,13 +187,15 @@ def test_prices_are_exactly_as_received_no_rounding_of_treasury_fractions():
 
 
 def test_names_group_unit_currency_and_positioning_come_with_the_market():
-    pos = {"side": "long", "net_pct": 12.5, "report_date": "2026-12-21"}
+    pos = {"side": "long", "net_pct": 12.5, "percentile": 80, "change_pts": 1.5, "report_date": "2026-12-21", "participant": "Asset Manager"}
+    served = {**pos}
+    pos = {**pos, "stale": False, "dataset": "gpe5-46if", "code": "13874A", "reports": 156}           # the job's own fields: not served
     sentiment = {"markets": [{"symbol": "ES", "positioning": pos}, {"symbol": "CL", "positioning": None}]}
     out = build(es("2027-03", "2026-12-23", 7441.5), bar(sym="CL", contract="CLG27", month="2027-02", d="2026-12-23", close=81.29), sentiment=sentiment)
     m = item(out)
     assert (m["name"], m["group"], m["etf"], m["currency"], m["unit"], m["headline"]) == ("S&P 500", "Stocks", "SPY", "USD", "index points", True)
     assert item(out, "CL")["unit"] == "US dollars per barrel" and out.details["CL"]["positioning"] is None
-    assert out.details["ES"]["positioning"] == pos and out.board["positioning_as_of"] == "2026-12-21"
+    assert out.details["ES"]["positioning"] == served and out.board["positioning_as_of"] == "2026-12-21"
 
 
 def test_an_unknown_market_flows_through_with_its_code_as_the_name():
@@ -189,10 +229,10 @@ def test_board_is_small_for_a_phone():
     assert len(b.dumps(build(*bars).board)) < 60_000
 
 
-def test_open_interest_is_none_until_the_vendor_publishes_it_for_a_preliminary_bar_that_traded():
+def test_open_interest_is_none_until_the_vendor_publishes_it():
     prelim = build(es("2027-03", "2026-12-23", 100, volume=50, oi=0, status="preliminary"), es("2027-06", "2026-12-23", 103, volume=0, oi=0, status="preliminary"))
     rows = {e["contract"]: e for e in prelim.details["ES"]["expiries"]}
-    assert rows["ESH27"]["open_interest"] is None and rows["ESM27"]["open_interest"] == 0 and item(prelim)["open_interest"] is None
-    final = build(es("2027-03", "2026-12-23", 100, volume=50, oi=0))
-    assert item(final)["open_interest"] == 0
+    assert rows["ESH27"]["open_interest"] is None and rows["ESM27"]["open_interest"] is None and item(prelim)["open_interest"] is None
+    assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=0)))["open_interest"] == 0                       # final: a real zero
     assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=1234, status="preliminary")))["open_interest"] == 1234
+    assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=None)))["open_interest"] is None                  # the vendor sent none (Yahoo has none)

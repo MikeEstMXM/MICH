@@ -56,12 +56,12 @@ def test_duplicate_contract_date_keeps_the_later_row():
     assert len(bars) == 1 and bars[0]["close"] == 2.0 and "duplicate" in notes[0]
 
 
-def test_missing_open_high_low_fall_back_to_the_close_and_missing_volume_is_zero():
+def test_missing_open_high_low_fall_back_to_the_close_missing_volume_is_zero_and_missing_open_interest_is_none():
     r = row(close=5.5)
     for k in ("open", "high", "low", "volume", "open_interest"):
         r[k] = None
     b = finz.parse_rows("ES", [r], None)[0][0]
-    assert (b["open"], b["high"], b["low"], b["volume"], b["open_interest"]) == (5.5, 5.5, 5.5, 0.0, 0.0)
+    assert (b["open"], b["high"], b["low"], b["volume"], b["open_interest"]) == (5.5, 5.5, 5.5, 0.0, None)
 
 
 # ---- key file ----
@@ -160,3 +160,62 @@ def test_error_messages_never_contain_the_key():
     with pytest.raises(finz.FinzError) as e:
         c.daily("ES")
     assert "K-SECRET" not in str(e.value)
+
+
+def test_a_redirect_is_refused_and_the_key_is_not_sent_to_the_other_host():
+    import http.server
+    import threading
+    got = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            got.append(self.headers.get("X-API-Key"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/stolen")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    threads = [threading.Thread(target=x.serve_forever, daemon=True) for x in (target, redirector)]
+    for t in threads:
+        t.start()
+    try:
+        c = finz.Client(key="K-SECRET", sleep=lambda s: None, clock=lambda: 0.0)
+        status, headers, body = c._urlopen(f"http://127.0.0.1:{redirector.server_port}/v1/futures/roots")
+        assert status == 302 and got == []                     # the 302 comes back as an answer; the other server was never asked
+    finally:
+        for x in (target, redirector):
+            x.shutdown()
+            x.server_close()
+
+
+def test_a_connection_that_breaks_mid_answer_is_retried_like_any_network_error():
+    import http.client
+    calls = []
+
+    def opener(url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"x")
+        return ok([row()])
+    c = finz.Client(key="K", opener=opener, sleep=lambda s: None, clock=lambda: 0.0)
+    assert c.daily("ES") == [row()] and len(calls) == 2
+
+
+def test_a_missing_open_interest_stays_none():
+    r = row()
+    r["open_interest"] = None
+    assert finz.parse_rows("ES", [r], None)[0][0]["open_interest"] is None

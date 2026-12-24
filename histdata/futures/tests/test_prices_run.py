@@ -89,7 +89,7 @@ def test_a_night_writes_the_store_the_details_the_audit_and_the_board_and_a_stat
     cl = json.loads((fut / "prices" / board["version"] / "CL.json").read_text())
     assert [e["contract"] for e in cl["expiries"]] == ["CLG27", "CLH27"]               # CLF27 stopped on the 21st: not live
     assert len(storelib.load(fut / "finzdata" / "contract_bars.parquet")) == 16
-    assert (fut / "finzdata" / "roots.json").exists() and (fut / "prices" / "audit.json").exists()
+    assert (fut / "finzdata" / "roots.json").exists() and (fut / "prices" / board["version"] / "_audit.json").exists()
     assert fc.asked == ["ES", "NQ", "CL"] and s["bytes"]["board"] > 0 and s["calls"] == 4
 
 
@@ -108,7 +108,7 @@ def test_the_board_is_written_last(env, monkeypatch):
     real = prun.write_bytes
     monkeypatch.setattr(prun, "write_bytes", lambda path, data: order.append(path.name) or real(path, data))
     go()
-    assert order[-2:] == ["board.json", "futures_prices.json"] and order.index("audit.json") < order.index("board.json")
+    assert order[-2:] == ["board.json", "futures_prices.json"] and order.index("_audit.json") < order.index("board.json")
     assert order.index("contract_bars.parquet") < order.index("board.json") and order.index("ES.json") < order.index("board.json")
 
 
@@ -242,7 +242,7 @@ def test_yahoo_history_is_merged_where_it_agrees_and_conflicts_are_audited(env):
     board = json.loads((fut / "prices" / "board.json").read_text())
     detail = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
     assert detail["history"]["dates"][:2] == ["2026-12-17", "2026-12-18"] and len(detail["history"]["dates"]) == 5
-    audit = json.loads((fut / "prices" / "audit.json").read_text())
+    audit = json.loads((fut / "prices" / board["version"] / "_audit.json").read_text())
     assert audit["sources"]["ES"] == ["finzdata", "yahoo"] and audit["sources"]["CL"] == ["finzdata"] and audit["conflict_count"] == 0
 
 
@@ -319,3 +319,48 @@ def test_the_time_budget_stops_the_fetching_and_the_rest_keeps_its_last_bars(env
     code, fc = go(budget_s=500, clock=lambda: next(ticks))
     s = status(st)
     assert code == 0 and fc.asked == ["ES", "NQ"] and any("time budget" in w for w in s["warnings"]) and s["roots_fetched"] == 2
+
+
+def test_validated_bars_are_kept_even_when_the_build_fails(env, monkeypatch):
+    fut, st = env
+    monkeypatch.setattr(prun.boardlib, "dumps", lambda doc: (_ for _ in ()).throw(ValueError("boom")))
+    code, _ = go()
+    assert code == 1 and "boom" in status(st)["errors"][0]
+    assert len(storelib.load(fut / "finzdata" / "contract_bars.parquet")) == 16 and not (fut / "prices" / "board.json").exists()
+
+
+def test_a_listing_without_a_root_or_with_a_timestamp_date_does_not_break_the_night(env):
+    fut, st = env
+    data = vendor()
+    roots = roots_for(data) + [{"name": "no root"}, {"root": "BAD", "last_date": "soon"}, {"root": None, "last_date": "2026-12-23"}]
+    roots[0]["last_date"] = "2026-12-23T00:00:00"
+    code, fc = go(client=FakeClient(data, roots=roots))
+    assert code == 0 and fc.asked == ["ES", "NQ", "CL"]
+
+
+def test_a_broken_yahoo_file_never_stops_the_finzdata_prices(env):
+    fut, st = env
+    (fut / "yahoo").mkdir()
+    pq.write_table(pa.table({"nothing": [1]}), fut / "yahoo" / "contract_bars.parquet")
+    code, _ = go()
+    s = status(st)
+    assert code == 0 and s["markets"] == 3 and any("Yahoo history not used" in w for w in s["warnings"])
+
+
+def test_markets_the_vendor_sent_only_part_of_one_day_for_keep_their_front_contract(env):
+    fut, st = env
+    go()
+    data = vendor()
+    data["ES"] = data["ES"] + [vendor_row("ES", "ESM27", "2026-12-24", 7460.0, 3, 0, "preliminary")]       # only a back month on the 24th
+    go(data=data)
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    es = next(m for m in board["markets"] if m["symbol"] == "ES")
+    assert es["contract"] == "ESH27" and es["date"] == "2026-12-23"
+
+
+def test_the_positioning_block_served_has_no_job_fields(env):
+    fut, st = env
+    go()
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    d = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
+    assert set(d["positioning"]) <= {"side", "net_pct", "percentile", "change_pts", "report_date", "participant"}

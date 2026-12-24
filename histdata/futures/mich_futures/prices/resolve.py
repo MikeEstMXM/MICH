@@ -6,10 +6,11 @@ reach (and is the backup for a night FinzData misses). Rules, from the plan:
   * a bar is stored with its source; prices are as traded, never adjusted;
   * where both have a bar for the same contract and date, FinzData wins; a close that differs by more than AGREE_REL is a conflict
     (counted and listed, never blended);
-  * Yahoo is used for a contract only if the two agree on the days they share: at least MIN_OVERLAP shared days and AGREE_SHARE of them
-    within AGREE_REL. Otherwise Yahoo's bars of that contract are left out (reported);
+  * Yahoo is used for a contract only if the two agree on the days they share: every shared day within AGREE_REL, except that one day in
+    TOLERATE_EVERY may differ (21 shared days: two). Otherwise Yahoo's bars of that contract are left out (reported). With nothing shared
+    there is nothing to compare, and the market's mapping check decides (below);
   * Yahoo's mapping check (yahoo/markets.json) decides what may be used without a price check: a market that is `mismatch` is never used;
-    a contract with fewer than MIN_OVERLAP shared days (nothing to compare) is used only if its market is `confirmed`;
+    a contract with no shared day is used only if its market is `confirmed`;
   * Yahoo bars flagged `partial` (a frozen morning snapshot of a shortened session) or `spike` are never used: on the days both sources
     have such a bar, FinzData's settlement is the one that is right (measured 2026-12-24: 9,377 of 9,538 shared closes are identical; every
     difference above 0.1 % was a `partial` Yahoo bar).
@@ -23,8 +24,7 @@ from dataclasses import dataclass, field
 from .store import Key
 
 AGREE_REL = 1e-3
-MIN_OVERLAP = 3
-AGREE_SHARE = 0.8
+TOLERATE_EVERY = 10          # shared days per tolerated disagreement
 YAHOO_SKIP_FLAGS = ("partial", "spike")
 
 
@@ -44,6 +44,7 @@ class Resolved:
     yahoo_rejected: list[dict]                     # {symbol, expiry_month, shared, agree}
     yahoo_markets_skipped: list[str]               # mapping not confirmed
     sources: dict[str, set[str]]                   # symbol -> sources that have at least one bar
+    duplicate_months: list[dict]                   # {symbol, expiry_month, codes}: FinzData had several contracts for one month
 
 
 def _rel(a: float, b: float) -> float:
@@ -58,7 +59,17 @@ def resolve(finz: dict[Key, dict], yahoo_rows: list[dict], yahoo_status: dict[st
     """`yahoo_status`: our symbol -> its Yahoo mapping check (confirmed|weak|unchecked|mismatch); None = trust every market (tests)."""
     contracts: dict[str, dict[str, Contract]] = {}
     sources: dict[str, set[str]] = {}
-    for (sym, code, date), b in finz.items():
+    # one contract per (market, month). If the vendor ever lists two codes for a month, the one with more bars is kept (ties: the code that
+    # sorts first), the same one whatever order the bars arrive in; the others are reported, never mixed in.
+    codes: dict[tuple[str, str], dict[str, int]] = {}
+    for (sym, code, _), b in finz.items():
+        n = codes.setdefault((sym, b["expiry_month"]), {})
+        n[code] = n.get(code, 0) + 1
+    chosen = {k: sorted(v, key=lambda c: (-v[c], c))[0] for k, v in codes.items()}
+    dups = [{"symbol": k[0], "expiry_month": k[1], "codes": sorted(v)} for k, v in sorted(codes.items()) if len(v) > 1]
+    for (sym, code, date), b in sorted(finz.items()):
+        if chosen[(sym, b["expiry_month"])] != code:
+            continue
         c = contracts.setdefault(sym, {}).get(b["expiry_month"])
         if c is None:
             c = contracts[sym][b["expiry_month"]] = Contract(sym, code, b["expiry_month"])
@@ -84,13 +95,13 @@ def resolve(finz: dict[Key, dict], yahoo_rows: list[dict], yahoo_status: dict[st
     for (sym, month), yb in sorted(ybars.items()):
         c = contracts.setdefault(sym, {}).get(month)
         shared = [d for d in yb if c and d in c.bars]
-        if len(shared) < MIN_OVERLAP:
+        if not shared:
             if yahoo_status is not None and yahoo_status.get(sym) != "confirmed":
-                rejected.append({"symbol": sym, "expiry_month": month, "shared": len(shared), "agree": 0})
+                rejected.append({"symbol": sym, "expiry_month": month, "shared": 0, "agree": 0})
                 continue
         else:
             agree = sum(1 for d in shared if _rel(c.bars[d]["close"], yb[d]["close"]) <= AGREE_REL)
-            if agree < AGREE_SHARE * len(shared):
+            if len(shared) - agree > len(shared) // TOLERATE_EVERY:
                 rejected.append({"symbol": sym, "expiry_month": month, "shared": len(shared), "agree": agree})
                 continue
         if c is None:
@@ -105,6 +116,6 @@ def resolve(finz: dict[Key, dict], yahoo_rows: list[dict], yahoo_status: dict[st
                 continue                      # FinzData wins
             c.bars[d] = {"our_symbol": sym, "contract": r["contract"], "expiry_month": month, "date": d, "source": "yahoo",
                          "open": r["open"], "high": r["high"], "low": r["low"], "close": r["close"], "volume": r["volume"] or 0.0,
-                         "open_interest": 0.0, "status": "final"}
+                         "open_interest": None, "status": "final"}
             sources.setdefault(sym, set()).add("yahoo")
-    return Resolved(contracts, conflicts, n_conf, rejected, sorted(skipped), sources)
+    return Resolved(contracts, conflicts, n_conf, rejected, sorted(skipped), sources, dups)

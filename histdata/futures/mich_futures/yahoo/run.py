@@ -1,0 +1,300 @@
+"""Save Yahoo's futures history: `uv run --frozen python -m mich_futures.yahoo` (from histdata/futures). Nothing is scheduled here.
+
+  per market we hold that Yahoo carries (markets.py):
+    1 front     `ROOT=F` from its first bar: the front-month series, not roll-adjusted
+    2 contracts every listed expiry (`ROOT<month><yy>.<EXCH>`), found by asking for each code (contracts.Discovery), full history
+  then: verify the mapping against our own series (verify.py), rebuild the combined files, write markets.json and the status file.
+
+Resumable: the catalogue (catalogue.json) records every symbol tried. A re-run skips what was fetched within --refresh-hours, never
+asks again for a missing contract that has already expired, and asks again for a missing future one after 7 days (new listings).
+Gentle: one request at a time with a pause; after repeated 429 answers it stops and leaves everything saved so far.
+Exit code 0 = finished or stopped by --max-calls (state ok|warn|partial), 1 = failed or rate limited.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import logging
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pyarrow.parquet as pq
+
+from .. import config
+from ..atomic import write_bytes
+from ..definitions import HEADLINE_SYMBOLS
+from . import contracts, markets
+from .client import Client, RateLimited, YahooError
+from .parse import NY, parse_chart
+from .store import Store
+from . import verify as verifylib
+
+log = logging.getLogger("mich_futures.yahoo")
+MISSING_RECHECK_DAYS = 7
+SAVE_EVERY = 10
+
+
+def yahoo_dir() -> Path:
+    return config.out_dir() / "yahoo"
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _stamp(now: datetime) -> str:
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def held_symbols() -> list[str]:
+    """The markets we hold: the symbols of sentiment.json (falls back to the symbols in bars.parquet)."""
+    try:
+        d = json.loads((config.out_dir() / "sentiment.json").read_text())
+        return [m["symbol"] for m in d["markets"]]
+    except (OSError, ValueError, KeyError):
+        try:
+            return sorted({r["symbol"] for r in pq.read_table(config.out_dir() / "bars.parquet", columns=["symbol"]).to_pylist()})
+        except OSError:
+            return list(markets.YAHOO)
+
+
+def order(symbols: list[str]) -> list[str]:
+    head = [s for s in HEADLINE_SYMBOLS if s in symbols]
+    return head + [s for s in symbols if s not in head]
+
+
+def v1_bars() -> dict[str, dict[str, tuple[float, float]]]:
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    try:
+        t = pq.read_table(config.out_dir() / "bars.parquet", columns=["symbol", "date", "close", "g"])
+    except OSError:
+        return out
+    for r in t.to_pylist():
+        out.setdefault(r["symbol"], {})[r["date"]] = (r["close"], r["g"])
+    return out
+
+
+class Job:
+    def __init__(self, store: Store, client: Client, now: datetime, refresh_hours: float, max_calls: int | None):
+        self.store, self.client, self.now = store, client, now
+        self.today = now.astimezone(NY).date()
+        self.refresh = timedelta(hours=refresh_hours)
+        self.max_calls = max_calls
+        self.cat = store.load_catalogue()
+        self.since_save = 0
+        self.stopped_early = False
+        self.warnings: list[str] = []
+
+    # ---- helpers
+    def entry(self, symbol: str) -> dict:
+        return self.cat["symbols"].get(symbol, {})
+
+    def budget_left(self) -> bool:
+        return self.max_calls is None or self.client.calls < self.max_calls
+
+    def _due(self, symbol: str, expiry: str | None) -> bool:
+        """Does this symbol need a request now?"""
+        e = self.entry(symbol)
+        if not e:
+            return True
+        checked = _parse_stamp(e.get("checked_utc"))
+        age = (self.now - checked) if checked else None
+        status = e.get("status")
+        if status == "found":
+            return age is None or age >= self.refresh
+        if status in ("gone", "expired"):
+            return False
+        if status == "missing":
+            if expiry and expiry < self.today.strftime("%Y-%m"):
+                return False                     # expired and gone from Yahoo: nothing to wait for
+            return age is None or age >= timedelta(days=MISSING_RECHECK_DAYS)
+        return True                              # error: try again
+
+    def fetch(self, our: str, symbol: str, root: str) -> str:
+        """Fetch one symbol, store its bars, update the catalogue. Returns found|missing|gone|error."""
+        payload = None
+        prev = self.entry(symbol)
+        try:
+            payload = self.client.chart(symbol, 0, int(self.now.timestamp()) + 86400)
+            status = "found" if payload else ("gone" if prev.get("status") == "found" else "missing")
+        except YahooError as e:
+            log.warning("%s", e)
+            status = "error"
+        e = dict(prev)
+        e.update({"our_symbol": our, "kind": "front" if contracts.is_front(symbol) else "contract", "status": status,
+                  "checked_utc": _stamp(self.now)})
+        if not contracts.is_front(symbol):
+            e["expiry_month"] = contracts.expiry_month(symbol)
+        if payload:
+            parsed = parse_chart(payload, root, self.now)
+            rows, _ = self.store.save(our, symbol, parsed.bars)
+            e.update({"fetched_utc": _stamp(self.now), "bars": len(rows), "first_date": rows[0]["date"] if rows else None,
+                      "last_date": rows[-1]["date"] if rows else None, "dropped": parsed.dropped,
+                      "flags": count_flags(rows), "name": parsed.meta.get("longName") or parsed.meta.get("shortName"),
+                      "currency": parsed.meta.get("currency"), "exchange": parsed.meta.get("exchangeName"),
+                      "first_trade_date": _first_trade(parsed.meta)})
+        self.cat["symbols"][symbol] = e
+        self.since_save += 1
+        if self.since_save >= SAVE_EVERY:
+            self.flush()
+        return status
+
+    def flush(self) -> None:
+        self.cat["updated_utc"] = _stamp(self.now)
+        self.store.save_catalogue(self.cat)
+        self.since_save = 0
+
+    # ---- one market
+    def market(self, our: str) -> None:
+        m = markets.YAHOO[our]
+        if m.front:
+            sym = f"{m.root}=F"
+            if self._due(sym, None) and self.budget_left():
+                self.fetch(our, sym, m.root)
+        disc = contracts.Discovery(m.root, m.suffix, self.today)
+        while (sym := disc.next_symbol()) is not None:
+            expiry = contracts.expiry_month(sym)
+            if self._due(sym, expiry):
+                if not self.budget_left():
+                    self.stopped_early = True
+                    return
+                status = self.fetch(our, sym, m.root)
+                disc.report(status == "found")
+            else:
+                disc.report(self.entry(sym).get("status") in ("found", "gone", "expired"))
+        self.flush()
+
+
+def _parse_stamp(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _first_trade(meta: dict) -> str | None:
+    t = meta.get("firstTradeDate")
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") if isinstance(t, (int, float)) else None
+
+
+def count_flags(rows: list[dict]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for r in rows:
+        for f in filter(None, r["flag"].split(",")):
+            out[f] = out.get(f, 0) + 1
+    return out
+
+
+def summarise(cat: dict, held: list[str]) -> dict:
+    """Per market: the front series and the contracts saved."""
+    per: dict[str, dict] = {}
+    for sym, e in cat["symbols"].items():
+        our = e.get("our_symbol")
+        if our not in held or e.get("status") not in ("found", "gone", "expired") or not e.get("bars"):
+            continue
+        p = per.setdefault(our, {"front": None, "contracts": []})
+        item = {"symbol": sym, "first": e["first_date"], "last": e["last_date"], "bars": e["bars"], "flags": e.get("flags") or {}}
+        if e["kind"] == "front":
+            p["front"] = item
+        else:
+            item["expiry_month"] = e["expiry_month"]
+            p["contracts"].append(item)
+    for p in per.values():
+        p["contracts"].sort(key=lambda c: c["expiry_month"])
+    return per
+
+
+def load_series(store: Store, cat: dict, our: str) -> tuple[dict[str, float] | None, dict[str, dict[str, float]]]:
+    front, conts = None, {}
+    for sym, e in cat["symbols"].items():
+        if e.get("our_symbol") != our or not e.get("bars"):
+            continue
+        series = {r["date"]: r["close"] for r in store.load(sym)}
+        if e["kind"] == "front":
+            front = series
+        else:
+            conts[sym] = series
+    return front, conts
+
+
+def verify_all(store: Store, cat: dict, held: list[str]) -> dict:
+    ours = v1_bars()
+    out = {}
+    for our in held:
+        m = markets.YAHOO.get(our)
+        if m is None:
+            continue
+        front, conts = load_series(store, cat, our)
+        if not front and not conts:
+            out[our] = {"root": m.root, "suffix": m.suffix, "status": "no_data"}
+            continue
+        a = verifylib.assess(our, front, conts, ours)
+        a.update({"root": m.root, "suffix": m.suffix})
+        out[our] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in a.items()}
+    return out
+
+
+def run(root: Path | None = None, only: list[str] | None = None, max_calls: int | None = None, refresh_hours: float = 20.0,
+        pause: float = 1.2, client: Client | None = None, now: datetime | None = None) -> int:
+    t0 = time.time()
+    root = root or yahoo_dir()
+    now = now or _now_utc()
+    sdir = config.status_dir()
+    sdir.mkdir(parents=True, exist_ok=True)
+    lock = open(sdir / "futures_yahoo.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another Yahoo futures run is going; exiting")
+        return 0
+    store = Store(root)
+    held = held_symbols()
+    todo = [s for s in order(held) if s in markets.YAHOO and (not only or s in only)]
+    job = Job(store, client or Client(pause=pause), now, refresh_hours, max_calls)
+    state, errors = "ok", []
+    try:
+        for our in todo:
+            if not job.budget_left():
+                job.stopped_early = True
+                break
+            log.info("%s", our)
+            job.market(our)
+            if job.stopped_early:
+                break
+    except RateLimited as e:
+        state, errors = "failed", [str(e)]
+    finally:
+        job.flush()
+    counts = store.build_combined()
+    per = summarise(job.cat, held)
+    ver = verify_all(store, job.cat, todo if only else held)
+    missing = sorted(s for s in held if s not in markets.YAHOO)
+    doc = {"schema": 1, "generated_utc": _stamp(now), "markets": per, "verification": ver,
+           "not_on_yahoo": {s: markets.NOT_ON_YAHOO.get(s, "no Yahoo root known") for s in missing}}
+    write_bytes(root / "markets.json", (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode())
+    if job.stopped_early and state == "ok":
+        state = "partial"
+    bad = sorted(s for s, v in ver.items() if v["status"] in ("mismatch", "weak"))
+    status = {"state": state, "finished_utc": _stamp(_now_utc()), "markets_done": len(per), "markets_targeted": len(todo),
+              "calls": job.client.calls, "rows": counts, "weak_or_mismatch": bad, "errors": errors,
+              "duration_s": round(time.time() - t0, 1)}
+    write_bytes(sdir / "futures_yahoo.json", (json.dumps(status, indent=1) + "\n").encode())
+    print(json.dumps(status))
+    return 1 if state == "failed" else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mich_futures.yahoo", description=__doc__.split("\n")[0])
+    ap.add_argument("--markets", help="comma-separated codes of ours (default: every held market Yahoo carries)")
+    ap.add_argument("--max-calls", type=int, help="stop after this many requests (resume later)")
+    ap.add_argument("--refresh-hours", type=float, default=20.0, help="skip a symbol fetched more recently than this")
+    ap.add_argument("--pause", type=float, default=1.2, help="seconds between requests")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stderr)
+    only = [s.strip() for s in a.markets.split(",")] if a.markets else None
+    return run(only=only, max_calls=a.max_calls, refresh_hours=a.refresh_hours, pause=a.pause)

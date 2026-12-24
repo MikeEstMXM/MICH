@@ -100,7 +100,7 @@ def _row(c: Contract, session_pos: dict[str, int]) -> dict:
             change = _clean(b["close"] - pb["close"])
             pct = round(100.0 * (b["close"] - pb["close"]) / abs(pb["close"]), 3)
     return {"contract": c.code, "expiry": c.expiry_month, "price": b["close"], "date": last, "change": change, "change_pct": pct,
-            "volume": int(b["volume"]), "open_interest": _open_interest(b), "source": b["source"], "final": b["status"] == "final"}
+            "volume": int(b["volume"]), "open_interest": _open_interest(b)}
 
 
 def _open_interest(b: dict) -> int | None:

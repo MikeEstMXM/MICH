@@ -6,7 +6,7 @@
   4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py)
   5 resolve   FinzData wins; Yahoo fills older days where the two agree on the days they share (resolve.py)
   6 build     board + one detail document per market, serialised in memory first (board.py)
-  7 write     prices/<version>/<SYM>.json and _audit.json, then prices/board.json LAST, then the status file
+  7 write     prices/<version>/<SYM>.json, prices/audit.json, then prices/board.json LAST, then the status file
               (the finzdata store is written right after the merge: validated bars are kept even if a later step fails)
 
 Exit code 0 = outputs are current (state ok or warn), 1 = failed; a failed run leaves the last good files untouched.
@@ -57,9 +57,10 @@ def _now() -> str:
 
 def _read_json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        d = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
+    return d if isinstance(d, dict) else {}
 
 
 def _dump(doc: dict) -> bytes:
@@ -80,12 +81,15 @@ def live_roots(roots: list[dict]) -> list[str]:
     return [root for root, d in dated if (newest - d).days <= LIVE_DAYS]
 
 
-def order(symbols: list[str], newest: dict[str, str] | None = None) -> list[str]:
-    """Stalest market first (one never fetched = oldest), headline markets first among equals: if a night is cut short by a rate limit,
-    the next one starts where this one stopped instead of refreshing the same markets again."""
-    newest = newest or {}
+def order(symbols: list[str], newest: dict[str, str] | None = None, tried: dict[str, dict] | None = None) -> list[str]:
+    """Which market to ask first. Markets that failed the last time go to the back (a market that keeps failing must not eat every night's
+    budget); then the stalest newest bar (one never fetched = oldest); then the one asked longest ago (so nights with no new session rotate
+    through the markets instead of refreshing the same ones); then headline markets. A night cut short by a rate limit therefore starts
+    where the last one stopped."""
+    newest, tried = newest or {}, tried or {}
     head = {s: i for i, s in enumerate(HEADLINE_SYMBOLS)}
-    return sorted(symbols, key=lambda s: (newest.get(s, ""), head.get(s, len(head)), s))
+    return sorted(symbols, key=lambda s: (bool(tried.get(s, {}).get("failed")), newest.get(s, ""), tried.get(s, {}).get("date", ""),
+                                          head.get(s, len(head)), s))
 
 
 def start_for(newest: str | None) -> str | None:
@@ -139,8 +143,38 @@ def _sentiment() -> dict | None:
     return d if d.get("markets") else None
 
 
+MAX_BLOCK_S = 24 * 3600
+REVISED_SHARE = 0.02        # more than this share of the bars we already hold as final changing in one night is a glitch, not corrections
+MIN_REVISIONS = 20
+
+
+def _stamp(d: datetime) -> str:
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _blocked_until(seconds: int | None, now: datetime) -> str:
-    return (now + timedelta(seconds=seconds or 3600)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _stamp(now + timedelta(seconds=min(max(int(seconds or 3600), 1), MAX_BLOCK_S)))
+
+
+def _still_blocked(value, now: datetime) -> str | None:
+    """The block stamp if it is in the future; None if there is none, it has passed, or it is not a stamp we can read."""
+    if not isinstance(value, str):
+        return None
+    try:
+        until = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return value if until > now else None
+
+
+def _remember_block(status_path: Path, until: str) -> None:
+    """Write the block into the status file the moment it is learned (a killed run must not forget it); touches nothing else."""
+    d = _read_json(status_path)
+    d["finz_blocked_until_utc"] = until
+    status_path.parent.mkdir(parents=True, exist_ok=True)
+    write_bytes(status_path, _dump(d))
 
 
 def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Client, backup=yahoo_backup, only: list[str] | None = None,
@@ -149,22 +183,20 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
     today = today or datetime.now(timezone.utc).date()
     fdir, pdir, sdir = config.finz_dir(), config.prices_dir(), config.status_dir()
     status_path = sdir / "futures_prices.json"
-    lock = None
-    if not dry_run:
-        sdir.mkdir(parents=True, exist_ok=True)
-        lock = open(sdir / "futures_prices.lock", "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            print("another futures price run is going; exiting")
-            lock.close()
-            return 0
+    sdir.mkdir(parents=True, exist_ok=True)               # a dry run takes the lock too: two callers on one key are a burst
+    lock = open(sdir / "futures_prices.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another futures price run is going; exiting")
+        lock.close()
+        return 0
     prev = _read_json(status_path)
     st = {"state": "ok", "warnings": [], "errors": [], "last_success_utc": prev.get("last_success_utc"),
           **{k: prev[k] for k in CARRY if k in prev}}
     try:
         try:
-            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now or datetime.now(timezone.utc))
+            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now, status_path)
         except Exception as e:
             st["state"] = "failed"
             st["errors"].append(f"{e.__class__.__name__}: {e}")
@@ -189,18 +221,27 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
             lock.close()
 
 
-def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock, now: datetime) -> None:
+def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock,
+         now_fixed: datetime | None, status_path: Path) -> None:
+    def now() -> datetime:
+        return now_fixed or datetime.now(timezone.utc)
+
+    def block(e: finzlib.FinzLimit) -> None:
+        until = _blocked_until(e.retry_after, now())
+        st["finz_blocked_until_utc"] = until
+        _remember_block(status_path, until)
+
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
-    blocked = st.get("finz_blocked_until_utc")
-    if blocked and blocked > now.strftime("%Y-%m-%dT%H:%M:%SZ"):
+    blocked = _still_blocked(st.get("finz_blocked_until_utc"), now())
+    if blocked:
         raise finzlib.FinzError(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
     st["finz_blocked_until_utc"] = None
     client = make_client()
     try:
         raw_roots = client.roots()
     except finzlib.FinzLimit as e:
-        st["finz_blocked_until_utc"] = _blocked_until(e.retry_after, now)
+        block(e)
         raise
     roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
     if not roots:
@@ -212,7 +253,8 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     for (sym, _, d) in stored:
         if d > root_newest.get(sym, ""):
             root_newest[sym] = d
-    targets = order([r for r in live if not only or r in only], root_newest)
+    tried = {k: v for k, v in _read_json(fdir / "fetch_state.json").get("markets", {}).items() if isinstance(v, dict)}
+    targets = order([r for r in live if not only or r in only], root_newest, tried)
     unserved = sorted(s for s in held if s not in live)
     if unserved:
         st["warnings"].append("no live FinzData market for: " + ",".join(unserved))
@@ -234,13 +276,15 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             break
         try:
             raw = client.daily(root, start_for(root_newest.get(root)))
+            tried[root] = {"date": today.isoformat(), "failed": False}
         except finzlib.FinzLimit as e:
-            st["finz_blocked_until_utc"] = _blocked_until(e.retry_after, now)
+            block(e)
             not_fetched = targets[i:]
             st["warnings"].append(f"rate limited after {i} markets ({e}); the rest keep their last bars")
             break
         except finzlib.FinzError as e:
             failed.append(root)
+            tried[root] = {"date": today.isoformat(), "failed": True}
             streak += 1
             st["warnings"].append(f"{root}: {e}")
             if streak >= MAX_ERROR_STREAK:
@@ -253,11 +297,15 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         dropped_notes.extend(notes)
         if bars:
             fresh_by_root[root] = bars
-        elif raw:
+        else:
             failed.append(root)
+            tried[root] = {"date": today.isoformat(), "failed": True}
     if dropped_notes:
         st["warnings"].append(f"{len(dropped_notes)} markets had rows left out: " + "; ".join(dropped_notes[:3]) + (" ..." if len(dropped_notes) > 3 else ""))
     fetched = len(fresh_by_root)
+    if not dry_run:                       # bookkeeping only: which market was asked when, and whether it failed (so a failing one goes to the back)
+        fdir.mkdir(parents=True, exist_ok=True)
+        write_bytes(fdir / "fetch_state.json", _dump({"schema": 1, "markets": tried}))
     st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining,
                "rows_fetched": sum(len(b) for b in fresh_by_root.values())})
     if not fetched or (not only and fetched < MIN_FETCH_SHARE * len(targets)):
@@ -265,10 +313,17 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     fresh = [b for bars in fresh_by_root.values() for b in bars]
     fresh_newest = max(b["date"] for b in fresh)
 
-    stored_newest = max((k[2] for k in stored), default=None)
-    if stored_newest and fresh_newest < stored_newest:
-        raise finzlib.FinzError(f"the vendor window ends {fresh_newest}, before our stored data ({stored_newest}); refusing")
+    behind_stored = sorted(r for r, bars in fresh_by_root.items() if r in root_newest and max(b["date"] for b in bars) < root_newest[r])
+    if behind_stored and len(behind_stored) * 2 > fetched:
+        raise finzlib.FinzError(f"the vendor's newest bars of {len(behind_stored)} of {fetched} markets are older than the ones we hold "
+                                f"({','.join(behind_stored[:5])}...); refusing")
+    if behind_stored:
+        st["warnings"].append("newest vendor bar older than ours for: " + ",".join(behind_stored[:10]))
     merged, ms = storelib.merge(stored, fresh)
+    overlap = sum(1 for b in fresh if storelib.key_of(b) in stored)
+    if ms.revised > max(MIN_REVISIONS, REVISED_SHARE * overlap):
+        raise finzlib.FinzError(f"the vendor changed {ms.revised} of {overlap} bars we already hold as final; that looks like a glitch, nothing stored "
+                                f"(e.g. {'; '.join(ms.revisions[:3])})")
     st.update({"new_bars": ms.new, "replaced_bars": ms.replaced, "finalised_bars": ms.finalised, "revised_bars": ms.revised})
     if not stored and prev_markets:
         st["warnings"].append("the FinzData store was empty or missing; starting again with the vendor's last 30 days")
@@ -344,10 +399,10 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if not dry_run:
         vdir = pdir / version
         n_new = sum(write_bytes(vdir / f"{s}.json", b) for s, b in detail_bytes.items())
-        if write_bytes(vdir / "_audit.json", audit_bytes):
-            n_new += 1
         if n_new:
             changed.append(f"prices/{version}/ ({n_new} files)")
+        if write_bytes(pdir / "audit.json", audit_bytes):
+            changed.append("prices/audit.json")
         if write_bytes(pdir / "board.json", board_bytes):          # last: a reader never sees the board before its detail files
             changed.append("prices/board.json")
         _prune(pdir, keep=version)

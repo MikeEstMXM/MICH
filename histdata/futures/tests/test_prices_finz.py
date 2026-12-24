@@ -215,6 +215,24 @@ def test_a_connection_that_breaks_mid_answer_is_retried_like_any_network_error()
     assert c.daily("ES") == [row()] and len(calls) == 2
 
 
+@pytest.mark.parametrize("status", [302, 400, 404, 422, 418])
+def test_an_answer_that_asking_again_cannot_change_is_not_asked_again(status):
+    c, f, _ = client((status, {}, b""))
+    with pytest.raises(finz.FinzError, match=str(status)):
+        c.daily("ES")
+    assert len(f.urls) == 1
+
+
+def test_a_contract_code_must_look_like_a_contract_code():
+    bad = [dict(row(), contract="ESH27 (preliminary)"), dict(row(), contract="ESH27!"), dict(row(), contract="ES"), dict(row(), contract="esh27")]
+    assert finz.parse_rows("ES", bad, None)[0] == []
+
+
+def test_a_bar_dated_after_today_is_not_kept():
+    bars, notes = finz.parse_rows("ES", [row(d="2026-12-25T00:00:00"), row("ESM27", d="2026-12-24T00:00:00")], date(2026, 12, 24))
+    assert [b["contract"] for b in bars] == ["ESM27"] and "future" in notes[0]
+
+
 def test_a_missing_open_interest_stays_none():
     r = row()
     r["open_interest"] = None

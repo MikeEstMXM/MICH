@@ -144,10 +144,11 @@ the same data changes no file (the version is a hash of everything served).
   market `symbol, name, group, subgroup, etf, main, relation, headline, currency, unit, contract, expiry, price, date, change, change_pct, volume, open_interest, expiries`
   (the most active contract; `change` is against the same contract's previous close). Order as in v1 (headline markets first).
 * `prices/<version>/<SYM>.json` (fetched when a market is opened; median 17 KB, largest 190 KB): the identity fields, `as_of`, `most_active`, `expiries[]` (every live expiry with
-  `contract, expiry, price, date, change, change_pct, volume, open_interest, source, final`), `history{contract, dates[], close[], volume[]}` (the most active contract, all bars we hold),
+  `contract, expiry, price, date, change, change_pct, volume, open_interest`), `history{contract, dates[], close[], volume[]}` (the most active contract, all bars we hold),
   `curve{dates[], contracts{CODE: closes[]}}` (the last 260 sessions of every live expiry, null where it had no bar), `positioning` (the CFTC block of `sentiment.json`) and `version`.
   The board's `version` names the folder: a reader takes the board first and the details of that version; the newest three versions are kept.
 * `prices/audit.json` (not served): which sources hold each market, FinzData/Yahoo conflicts, Yahoo contracts left out, markets that ended or have no live contract.
+* `finzdata/fetch_state.json`: per market the date it was last asked and whether that failed (a failing market goes to the back of the queue; the stalest goes first).
 * `finzdata/contract_bars.parquet`: every bar received (our_symbol, contract, expiry_month, date, source, open, high, low, close, volume, open_interest, status), as traded, never adjusted;
   `finzdata/roots.json`: the vendor's market list as last seen (names, exchange, currency, contract counts).
 

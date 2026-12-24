@@ -64,7 +64,7 @@ def env(tmp_path, monkeypatch):
 def go(data=None, **kw):
     fc = kw.pop("client", None) or FakeClient(data or vendor())
     backup = kw.pop("backup", lambda syms: {"exit": 0})
-    return prun.run(today=TODAY, make_client=lambda: fc, backup=backup, **kw), fc
+    return prun.run(today=kw.pop("today", TODAY), make_client=lambda: fc, backup=backup, **kw), fc
 
 
 def status(st):
@@ -90,7 +90,7 @@ def test_a_night_writes_the_store_the_details_the_audit_and_the_board_and_a_stat
     cl = json.loads((fut / "prices" / board["version"] / "CL.json").read_text())
     assert [e["contract"] for e in cl["expiries"]] == ["CLG27", "CLH27"]               # CLF27 stopped on the 21st: not live
     assert len(storelib.load(fut / "finzdata" / "contract_bars.parquet")) == 16
-    assert (fut / "finzdata" / "roots.json").exists() and (fut / "prices" / board["version"] / "_audit.json").exists()
+    assert (fut / "finzdata" / "roots.json").exists() and (fut / "prices" / "audit.json").exists()
     assert fc.asked == ["ES", "NQ", "CL"] and s["bytes"]["board"] > 0 and s["calls"] == 4
 
 
@@ -109,7 +109,7 @@ def test_the_board_is_written_last(env, monkeypatch):
     real = prun.write_bytes
     monkeypatch.setattr(prun, "write_bytes", lambda path, data: order.append(path.name) or real(path, data))
     go()
-    assert order[-2:] == ["board.json", "futures_prices.json"] and order.index("_audit.json") < order.index("board.json")
+    assert order[-2:] == ["board.json", "futures_prices.json"] and order.index("audit.json") < order.index("board.json")
     assert order.index("contract_bars.parquet") < order.index("board.json") and order.index("ES.json") < order.index("board.json")
 
 
@@ -144,7 +144,7 @@ def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
 def test_fewer_than_half_the_markets_is_a_failed_run_and_writes_nothing(env):
     fut, st = env
     code, _ = go(client=FakeClient(vendor(), limit_after=1))
-    assert code == 1 and "refusing to publish" in status(st)["errors"][0] and not (fut / "prices").exists() and not (fut / "finzdata").exists()
+    assert code == 1 and "refusing to publish" in status(st)["errors"][0] and not (fut / "prices").exists() and not (fut / "finzdata" / "contract_bars.parquet").exists()
 
 
 def test_a_market_that_errors_is_skipped_and_the_others_go_on(env):
@@ -160,7 +160,7 @@ def test_a_vendor_window_that_ends_before_our_stored_data_is_refused(env):
     good = tree(fut)
     old = {k: [dict(r, date=r["date"].replace("12-23", "12-19").replace("12-22", "12-18").replace("12-21", "12-17")) for r in v] for k, v in vendor().items()}
     code, _ = go(client=FakeClient(old))
-    assert code == 1 and "before our stored data" in status(st)["errors"][0] and tree(fut) == good
+    assert code == 1 and "older than the ones we hold" in status(st)["errors"][0] and tree(fut) == good
 
 
 def test_preliminary_bars_are_replaced_the_next_night_and_a_correction_is_reported(env):
@@ -244,7 +244,7 @@ def test_yahoo_history_is_merged_where_it_agrees_and_conflicts_are_audited(env):
     board = json.loads((fut / "prices" / "board.json").read_text())
     detail = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
     assert detail["history"]["dates"][:2] == ["2026-12-17", "2026-12-18"] and len(detail["history"]["dates"]) == 5
-    audit = json.loads((fut / "prices" / board["version"] / "_audit.json").read_text())
+    audit = json.loads((fut / "prices" / "audit.json").read_text())
     assert audit["sources"]["ES"] == ["finzdata", "yahoo"] and audit["sources"]["CL"] == ["finzdata"] and audit["conflict_count"] == 0
 
 
@@ -262,7 +262,7 @@ def test_old_version_folders_are_pruned_but_the_newest_stay(env):
 def test_dry_run_writes_nothing(env):
     fut, st = env
     code, _ = go(dry_run=True)
-    assert code == 0 and not (fut / "prices").exists() and not (fut / "finzdata").exists() and not st.exists()
+    assert code == 0 and not (fut / "prices").exists() and not (fut / "finzdata").exists() and [p.name for p in st.iterdir()] == ["futures_prices.lock"]
 
 
 def test_a_second_run_at_the_same_time_exits_quietly(env, capsys):
@@ -411,3 +411,109 @@ def test_a_rate_limit_on_the_market_list_is_remembered_too(env):
     fut, st = env
     code, _ = go(client=Blocked(vendor()), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
     assert code == 1 and status(st)["finz_blocked_until_utc"] == "2026-12-24T22:59:41Z"
+
+
+def test_a_market_that_keeps_failing_goes_to_the_back_and_cannot_stop_every_night(env):
+    fut, st = env
+    syms = [f"A{i}" for i in range(5)] + [f"M{i}" for i in range(10)]
+    data = {s: [vendor_row(s, f"{s}H27", d, 10 + i, 5, 5) for i, d in enumerate(D)] for s in syms}
+    bad = set(syms[:5])
+    code, fc = go(client=FakeClient(data, fail=bad))
+    assert code == 1 and fc.asked == syms[:5]                              # first night: nothing stored, the failers come first and stop the run
+    code, fc = go(client=FakeClient(data, fail=bad))
+    assert code == 0 and fc.asked[:10] == syms[5:] and set(fc.asked[10:]) == bad     # second night: healthy markets first, failers last
+
+
+def test_nights_with_no_new_session_rotate_through_the_markets(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    go(now=datetime(2026, 12, 23, 6, 30, tzinfo=timezone.utc), today=date(2026, 12, 24))
+    asked = []
+    for day in (25, 26, 27):
+        _, fc = go(client=FakeClient(vendor(), limit_after=1), now=datetime(2026, 12, day, 6, 30, tzinfo=timezone.utc), today=date(2026, 12, day))
+        asked += fc.asked
+    assert sorted(asked) == ["CL", "ES", "NQ"]
+
+
+def test_a_block_is_written_to_the_status_file_the_moment_it_is_learned(env, monkeypatch):
+    from datetime import datetime, timezone
+    fut, st = env
+    monkeypatch.setattr(prun.storelib, "merge", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))      # the process dies right after the 429
+    with pytest.raises(KeyboardInterrupt):
+        go(client=FakeClient(vendor(), limit_after=2), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
+    assert json.loads((st / "futures_prices.json").read_text())["finz_blocked_until_utc"] == "2026-12-24T23:00:51Z"
+
+
+@pytest.mark.parametrize("junk", [5, "garbage", ["x"], None, "2026-12-24 23:00"])
+def test_a_status_file_with_nonsense_for_the_block_never_stops_the_night(env, junk):
+    fut, st = env
+    st.mkdir()
+    (st / "futures_prices.json").write_text(json.dumps({"finz_blocked_until_utc": junk}))
+    code, _ = go()
+    assert code == 0 and status(st)["finz_blocked_until_utc"] is None
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "7", "{broken"])
+def test_a_status_file_that_is_not_an_object_is_ignored(env, text):
+    fut, st = env
+    st.mkdir()
+    (st / "futures_prices.json").write_text(text)
+    code, _ = go()
+    assert code == 0
+
+
+def test_a_dry_run_that_earns_a_block_remembers_it(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    code, _ = go(client=FakeClient(vendor(), limit_after=0), dry_run=True, now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
+    assert code == 1 and json.loads((st / "futures_prices.json").read_text()) == {"finz_blocked_until_utc": "2026-12-24T23:00:51Z"}
+
+
+def test_an_absurd_retry_after_is_clamped_to_a_day(env):
+    from datetime import datetime, timezone
+
+    class Huge(FakeClient):
+        def roots(self):
+            raise finz.FinzLimit("rate limited", 10 ** 20)
+    fut, st = env
+    code, _ = go(client=Huge(vendor()), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
+    assert code == 1 and status(st)["finz_blocked_until_utc"] == "2026-12-25T22:01:00Z"
+
+
+def test_a_night_where_the_vendor_changes_many_final_bars_is_refused_and_stores_nothing(env):
+    fut, st = env
+    bars = {"ES": [vendor_row("ES", f"ES{m}27", d, 7000 + i, 50, 100) for m in "HMUZ" for i, d in enumerate(D)]}
+    data = {"ES": bars["ES"], "NQ": [vendor_row("NQ", "NQH27", d, 20000, 5, 5) for d in D]}
+    go(data=data)
+    good = tree(fut)
+    glitch = {k: [dict(r, close=r["close"] * 2, open=r["open"] * 2, high=r["high"] * 2, low=r["low"] * 2) for r in v] for k, v in data.items()}
+    glitch["ES"] = glitch["ES"] * 1
+    big = {"ES": [vendor_row("ES", f"ES{m}{y}", d, 7000 + i, 50, 100) for m in "HMUZ" for y in (27, 28, 29, 30, 31, 32) for i, d in enumerate(D)], "NQ": data["NQ"]}
+    go(data=big)
+    good = tree(fut)
+    code, _ = go(data={k: [dict(r, close=r["close"] * 2) for r in v] for k, v in big.items()})
+    assert code == 1 and "looks like a glitch" in status(st)["errors"][0] and tree(fut) == good
+
+
+def test_one_market_behind_its_own_stored_bars_is_a_warning_not_a_refusal(env):
+    fut, st = env
+    go()
+    data = vendor()
+    data["NQ"] = [r for r in data["NQ"] if not r["date"].startswith("2026-12-23")]          # NQ's newest bar is a day older than what we hold
+    code, _ = go(data=data)
+    assert code == 0 and any("older than ours for: NQ" in w for w in status(st)["warnings"])
+
+
+def test_served_documents_carry_no_source_or_state_fields(env):
+    fut, st = env
+    go()
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    d = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
+    assert all(set(e) == {"contract", "expiry", "price", "date", "change", "change_pct", "volume", "open_interest"} for e in d["expiries"])
+
+
+def test_the_fetch_state_is_dated_not_timed_so_a_rerun_the_same_day_changes_no_file(env):
+    fut, st = env
+    go()
+    state = json.loads((fut / "finzdata" / "fetch_state.json").read_text())
+    assert state["markets"]["ES"] == {"date": "2026-12-24", "failed": False}

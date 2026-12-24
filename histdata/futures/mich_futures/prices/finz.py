@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +31,8 @@ KEY_NAME = "FINZDATA_API_KEY"
 USER_AGENT = "mich-futures/0.1 (personal research)"
 PAUSE_S = 1.6                 # between calls: 37 a minute, under the 60 a minute limit with room for retries
 MAX_WAIT_S = 120              # a Retry-After longer than this stops the run instead of sleeping (the 60-a-minute limit asks for ~25 s)
+RETRY_STATUS = frozenset({408, 425})                  # besides 5xx and network errors
+CONTRACT = re.compile(r"^[A-Z0-9]{1,8}[FGHJKMNQUVXZ]\d{2}$")      # root + month letter + two-digit year: what goes onto the board as a name
 NEGATIVE_OK = frozenset({"CL", "MCL", "B", "BZ"})     # crude oil printed below zero once (2020-04-20); nothing else may
 
 
@@ -128,8 +131,8 @@ class Client:
                 continue
             if status in (401, 403):
                 raise FinzError(f"{path}: the key was refused (HTTP {status})")
-            if status == 404:
-                raise FinzError(f"{path}: not found")
+            if status not in RETRY_STATUS and status < 500:
+                raise FinzError(f"{path}: answered HTTP {status}")          # 3xx, 400, 404, 422...: asking again will not change it (and calls are scarce)
             last = f"HTTP {status}"
             self._sleep(2 ** attempt * 3)
         if last == "429":
@@ -155,8 +158,7 @@ def parse_rows(root: str, raw: list[dict], today: date | None = None) -> tuple[l
         our_symbol, contract, expiry_month ('2027-03'), date, source ('finzdata'), open, high, low, close, volume, open_interest,
         status ('final' | 'preliminary')
 
-    Dropped: no close, a close that is not a number, zero or (except crude oil) negative, a date that is not a date or lies more than a
-    day ahead, a second row for the same contract and date (the later one wins). A missing volume is 0, a missing open interest stays None.
+    Dropped: no close, a close that is not a number, zero or (except crude oil) negative, a date that is not a date or lies after today, a second row for the same contract and date (the later one wins). A missing volume is 0, a missing open interest stays None.
     """
     bars: dict[tuple[str, str], dict] = {}
     notes: list[str] = []
@@ -165,7 +167,7 @@ def parse_rows(root: str, raw: list[dict], today: date | None = None) -> tuple[l
         try:
             contract = str(r["contract"])
             year, month = int(r["year"]), int(r["month"])
-            if not (contract.startswith(root) and 1 <= month <= 12 and 2000 <= year <= 2099):
+            if not (contract.startswith(root) and CONTRACT.match(contract) and 1 <= month <= 12 and 2000 <= year <= 2099):
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             dropped["bad_contract"] += 1
@@ -175,7 +177,7 @@ def parse_rows(root: str, raw: list[dict], today: date | None = None) -> tuple[l
         except (KeyError, ValueError):
             dropped["bad_date"] += 1
             continue
-        if today is not None and (d - today).days > 1:
+        if today is not None and d > today:
             dropped["future"] += 1
             continue
         close = r.get("close")

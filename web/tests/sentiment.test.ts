@@ -384,7 +384,7 @@ describe("the client", () => {
 const REAL = process.env.MICH_FUTURES_REAL ?? join(homedir(), "data/mich/futures/sentiment.json");
 describe.skipIf(!existsSync(REAL))("the real sentiment.json", () => {
   const raw = JSON.parse(existsSync(REAL) ? readFileSync(REAL, "utf8") : "{}") as Sentiment;
-  const lay = layout(raw);
+  const lay = existsSync(REAL) ? layout(raw) : (null as never);   // the body of a skipped suite still runs: without the file there is nothing to lay out
   it("every symbol is a row or under its main's 'Also listed', exactly once", () => {
     const rows = lay.groups.flatMap((g) => [...g.head, ...g.subs.flatMap((s) => s.rows)].map((m) => m.symbol));
     const listed = [...lay.kids.values()].flat().map((m) => m.symbol);

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Leg, Preview, Spec } from "../lib/compose";
 import {
@@ -7,7 +6,14 @@ import {
   whyBlocked, wordDiff,
 } from "../lib/compose-draft";
 
-const load = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/compose-preview-${name}.json`, import.meta.url), "utf8")) as { spec: Spec; preview: Preview };
+import collarEx from "../../api-examples/composer/preview-collar.json";
+import mixEx from "../../api-examples/composer/preview-mix.json";
+import pscEx from "../../api-examples/composer/preview-psc.json";
+import { fits } from "./examples";
+
+// The previews are the shared API examples (api-examples/, repo root; the API's tests keep them equal to what the API answers): the spec that was sent and the preview that came back.
+const PREVIEWS = { collar: collarEx, mix: mixEx, psc: pscEx };
+const load = (name: keyof typeof PREVIEWS) => ({ spec: fits<Spec>(PREVIEWS[name].sent.spec), preview: fits<Preview>(PREVIEWS[name].body) });
 const buy = (type: "put" | "call", pct: number, extra: Partial<Leg> = {}): Leg => ({ side: "buy", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...extra });
 const sell = (type: "put" | "call", pct: number, extra: Partial<Leg> = {}): Leg => ({ side: "sell", type, strike: { pct_of_spot: pct }, qty: { per_100_shares: 1 }, ...extra });
 const spec = (legs: Leg[], over: Partial<Spec> = {}): Spec => ({ version: 2, core: { pct: 100 }, dte: 30, legs, when: {}, ...over });
@@ -122,7 +128,7 @@ describe("conditions: at most one of each kind", () => {
 
 describe("the shape", () => {
   // The client's own curve must be the API's, from what a preview says about each leg: that is what the drag draws before the API answers.
-  it.each(["collar", "psc", "mix"])("draws %s as the API does (fixture from the live preview)", (name) => {
+  it.each(["collar", "psc", "mix"] as const)("draws %s as the API does (the shared example of its preview)", (name) => {
     const { spec: s, preview } = load(name);
     const mine = localCurve(s, preview.legs)!;
     expect(mine).toHaveLength(121);

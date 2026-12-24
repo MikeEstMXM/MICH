@@ -11,6 +11,15 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
+# Test image: `docker build --target test --build-context examples=api-examples -t mich-sim-web-test web && docker run --rm mich-sim-web-test`
+# (run from the repo root: the shared API examples live outside this build context, so they come in as a named context and land in /api-examples,
+# where the tests import them from. Types and tests: `npm run typecheck` covers tests/, which the production build's tsconfig leaves out.)
+FROM deps AS test
+WORKDIR /app
+COPY . .
+COPY --from=examples . /api-examples
+CMD ["sh", "-c", "npm run typecheck && npm test"]
+
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 API_URL=http://mich-sim-api:8000
 WORKDIR /app

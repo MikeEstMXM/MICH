@@ -526,6 +526,17 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
 - **Deploy shape.** API container: `MICH_FUTURES_DIR` + the folder mounted read-only, no vendor key (the key stays on the host with the job). Mount the folder, not the file (the job renames a new file into place). The folder also holds `bars.parquet` and `cftc.parquet` (vendor data, private);
   the API never opens them.
 
+## One check command (`just check`, `just check-full`; branch chore/check-command)
+
+- **Why.** Checking a change meant assembling the api, web, worker and paper commands (and the vendor and PYTHONPATH settings) from CLAUDE.md. Now: `just check` (quick, while building), `just check <area>`, `just check-full` (before handover). The logic is `scripts/check.py` (standard library only); the `justfile` is two lines on top of it.
+- **What quick means was decided from timings** (one suite alone, this 8-core machine): api 150 s, worker 14 min (gates 8 min), paper 150 s, web tests 6 s + tsc 16 s + build 38 s, histdata tools 1-12 s each. Quick leaves out: real-data tests, the worker's gates, tests over 3 s (api) or 5 s (worker; each is a heavy backtest or a worker round trip), and the paper fuzz files (271 seeded sequences, about 100 s). The leave-outs are named lists in `scripts/check.py` (`slow`); no test was edited, deleted or skipped, and `check-full` runs all of them. A new slow test lands in quick until someone adds it to that list.
+- **Parallel, and sharded.** The areas run at the same time, and the big pytest suites are split into groups of files that run as separate processes (no xdist: it would need a new dependency in every lock file). One catch-all shard takes every file not named, so a new test file is never missed. Memory peaked at about 6 GB used of 11 GB in the full run. Sequential would be about 4 min for quick and 20+ for full.
+- **Timing tests run alone.** Two tests in `tests/api/test_real_data.py` time themselves (limits of 3 s and 1 s) and failed while the other jobs kept the CPUs busy (3.4 s and 1.06 s). The whole file therefore runs last, by itself, in `check-full` (about 30 s). Any other test that times itself will need the same (`quiet` in `AREAS`).
+- **A skip is not a pass in full.** `check-full` fails an area if any test was skipped (in practice a skip means a data folder is missing, so the check proved nothing). In quick, skips are listed with their reasons. A missing venv, `vendor/citronix` (or one not at the pinned commit), `node_modules`, citronix's `fixtures/` or real data is reported as MISSING with the fix command, before any test runs.
+- **histdata is in.** All seven tools' tests are quick (1-12 s), offline, and use their own venv, so `just check histdata` is part of both commands.
+- **Not included:** `paper/scripts/e2e.py` (needs market hours and a real paper account; the full output says so), Docker image builds and any network or browser run.
+- **No network, no lock changes.** The Python jobs run `uv run --frozen --offline`: a check never downloads anything or rewrites a `uv.lock`; a stale venv fails with uv's own message and the fix is `uv sync --frozen` in that folder.
+
 ## Dead ends
 
 - First idea for splitting ticker lives was "gap of N sessions". Warrants and units go quiet for months at an unchanged price

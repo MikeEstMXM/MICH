@@ -57,8 +57,8 @@ python -m mich_paper serve                       # the service
 
 ## Build, test, run
 ```
-./build.sh --vendor && uv sync --python 3.12     # citronix at the pinned commit into vendor/
-PYTHONPATH=.:vendor/citronix uv run pytest -q    # 108 tests, fake Alpaca
+./build.sh --vendor && uv sync --frozen --python 3.12   # citronix at the pinned commit into vendor/
+just check paper                                 # from the repo root: the tests against the fake Alpaca (quick); `just check-full paper` adds the fuzz files
 ./build.sh                                       # vendors, then docker build (tag mich-paper-trader:local)
 MICH_PAPER_KEY_FILE=... PYTHONPATH=.:vendor/citronix uv run python scripts/e2e.py   # REAL paper account: Start, run, compare, Stop, flat
 ```

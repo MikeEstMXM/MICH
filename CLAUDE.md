@@ -19,7 +19,7 @@ about 20.5k symbols, about 8.5k of them delisted).
 - `histdata/`: offline tools that built the data (Python, one `uv` project each: universe, bars, crosscheck, report, sp500). Not deployed. Data never goes in git.
 - `histdata/futures/`: the sentiment data job (branch `feat/sentiment`, not merged, not deployed, no timer yet). Daily futures bars (MarketParquet free
   window, key in `~/sysop/secrets/marketparquet.env`) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, served by the private `/options/sentiment` page (see "Sentiment page" below).
-  Run `cd histdata/futures && uv run --frozen python -m mich_futures`; tests `uv run --frozen pytest -q`. Read its `README.md` and `docs/decisions.md` (vendor roll
+  Run `cd histdata/futures && uv run --frozen python -m mich_futures`; tests: `just check histdata`. Read its `README.md` and `docs/decisions.md` (vendor roll
   step, spike bars, identity of the 130 symbols). All vendor symbols flow through; `definitions.py` is the one place for names, ETF labels, main-market links, CFTC codes.
 - `archive/dashboard/`: the old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not
   mix it into the new app.
@@ -202,8 +202,8 @@ Branch `paper/v1`. Runs citronix strategies as **books** in the owner's Alpaca *
   `public/commands/<id>.json`. The trader re-validates every command. Operator-only commands (`run`, `eod`, `minimums`) go through `cli/`, which the API container does not mount.
 - **citronix is vendored at the pinned commit** (`paper/CITRONIX_COMMIT` -> `paper/build.sh` -> `paper/vendor/citronix`, git-ignored). Only strategy classes are used. A weekly citronix sync (card 2A) must update the pin and
   rebuild the image, and only restart the trader when no book is running.
-- **Tests:** `cd paper && ./build.sh --vendor && uv sync --python 3.12 && PYTHONPATH=.:vendor/citronix uv run pytest -q` (fake Alpaca in `tests/fake_alpaca.py`; the fake fills at/inside the quote, writes FILL activities, can inject
-  assignment/expiry/liquidation/reset). API: `cd api && uv run pytest -q tests/api/test_paper_api.py`. **Real run:** `paper/scripts/e2e.py` (market open 10:00-15:00 ET, flat account).
+- **Tests:** `just check paper` (setup if it says the vendor folder is missing: `paper/build.sh --vendor && cd paper && uv sync --frozen --python 3.12`; the fake Alpaca is `tests/fake_alpaca.py`: it fills at/inside the quote, writes FILL activities, can inject
+  assignment/expiry/liquidation/reset). The API side is in `just check api` (`tests/api/test_paper_api.py`). **Real run:** `paper/scripts/e2e.py` (market open 10:00-15:00 ET, flat account).
 - **Rules the tests pin:** keys only from env/mounted file; non-paper URL, `AK` key id and `ALPACA_PAPER_TRADE=false` refused; every order has a persisted deterministic `client_order_id` (never regenerated; 422/40010001 = fetch it, and
   verify symbol/side/qty); books are booked from actual fills, split pro rata, same price; a book's short calls need its own shares; positions at/after expiry are closed explicitly; expiry/assignment/liquidation come from activities only;
   `out_of_sync` blocks Start, `needs_reinit` blocks everything, re-init archives (never deletes) `books.db`.
@@ -244,8 +244,8 @@ The screen is `/options/compose` (design and screenshots in `~/boss/projects/mic
   A dividend CSV needs its `# covers: A..B` line (written by `fetch_dividends.py`); the worker checks it against the file's ex-dates and the data.
   The screen follows the strategy's index (`web/lib/symbols.ts`: bounds, chips, overlay groups; `IndexBlock`): any wording that names the index comes from `sym` or the result, never a literal "SPY" (SPY-only paper pages and built-in ids excepted). The code line starts with the index; Mine reads `underlying` from meta.
   citronix's synthetic `QQQ_2024` is for plumbing tests only (`conftest.make_mini_qqq` moves it into 2023); the runner refuses data past 2023, so it can never be served. Details and the dividend source: `docs/decisions.md` > Composer on QQQ.
-- **Tests:** `cd api && uv run pytest -q tests/composer tests/api/test_composer_api.py` (API against a REAL worker server with a fake runner, no data needed); `cd worker && ./build.sh --vendor && uv sync --python 3.12 && uv run pytest -q`
-  (synthetic chain tests always; gate, runner and service tests need `CITRONIX_FIXTURES` or the default host path to citronix's `fixtures/`). New composer route => update the route list in `tests/api/test_validation.py`.
+- **Tests:** `just check api worker` (the API tests run against a REAL worker server with a fake runner, no data needed; the worker's gate, runner and service tests need `CITRONIX_FIXTURES` or the default host path to citronix's `fixtures/`: the check reports it if missing;
+  vendor setup: `worker/build.sh --vendor && cd worker && uv sync --frozen --python 3.12`). The real-data gate is in `just check-full`. New composer route => update the route list in `tests/api/test_validation.py`.
 - **Traps:** the worker needs citronix's whole `fixtures/` directory (it holds `DGS3MO.csv`), not just `options_data`. The preview prices with Black-Scholes at a stated volatility per symbol (SPY 20%, QQQ 25%; in the response); only the shape is exact.
   `risk_budget_pct` sizing is per year (`capital x pct x dte/365` a cycle). A run test that waits on `reconcile` needs 2 s (its throttle).
 
@@ -260,7 +260,7 @@ Private like the rest of `/options` (Access gate; no link from the public site, 
 - **The draft is the API's spec** (version 2; a stored version 1 draft is migrated on read, `migrateV1`): no translation layer. `localStorage` key `mich-compose-draft` keeps `{spec, savedId, period, custom}`; `?id=MINE_...` always loads the server's version, `?t=collar|cc|psc|blank` a template. The preview (150 ms debounce) is the only source of the sentence, code line, minimum, curve, per-leg strike/premium and facts; the page writes the auto name itself.
 - **Don't break:** `usePreview` compares `for === spec` by object identity (every edit makes a new spec object); `PayoffChart`'s tween inputs must stay the same arrays between renders (a fresh array per render loops forever); the Stepper takes a typed value on blur/Enter and the parent clamps it; `exitRange` keeps a sold leg's profit and a bought leg's loss at 90 or less (the API refuses more).
 - **Proxy:** `web/app/api/[...path]/route.ts` passes GET `options/{meta,result,paper,templates,strategies}` and `options/run/<16 hex>`, POST `options/paper/{start,stop,reinit}` (4 KB) and `options/{preview,run,strategies}` (16 KB), DELETE `options/strategies/MINE_XXXXXXXX`. All POST/DELETE: JSON (POST), same origin, token forwarded; everything else 404. `tests/proxy.test.ts` pins the list.
-- **Tests:** `cd web && npm test && npm run typecheck`. `tests/compose-draft.test.ts` (rules, words, `localCurve` against `tests/fixtures/compose-preview-*.json`, captured from the live preview), `compose-state.test.ts` (opening, dirty, preview state), `compose.test.ts` (client, polling, overlay alignment), `compose-ui.test.ts` (markup of the parts and states), `proxy.test.ts`. Refresh a fixture by POSTing the spec to a running API's `/api/options/preview`.
+- **Tests:** `just check web` (vitest + typecheck). `tests/compose-draft.test.ts` (rules, words, `localCurve` against `tests/fixtures/compose-preview-*.json`, captured from the live preview), `compose-state.test.ts` (opening, dirty, preview state), `compose.test.ts` (client, polling, overlay alignment), `compose-ui.test.ts` (markup of the parts and states), `proxy.test.ts`. Refresh a fixture by POSTing the spec to a running API's `/api/options/preview`.
 - **Check it live:** the fake-Access stack of the mich-sim-dev skill plus the worker (`worker/` venv: `PYTHONPATH=worker:worker/vendor/citronix:api CITRONIX_HISTORICAL_DATA_DIR=<citronix>/options_backtester/fixtures/options_data/SPY MICH_WORKER_CACHE=<scratch> MICH_WORKER_HOST=127.0.0.1 MICH_WORKER_PORT=8180 .venv/bin/python -m mich_worker serve`; API with `MICH_COMPOSER_DIR=<scratch> MICH_WORKER_URL=http://127.0.0.1:8180`).
   A backtest takes 10-40 s. In browser_exec, bring the tab to the front (`Page.bringToFront`) before measuring: a hidden tab never fires ResizeObserver, so charts stay 0 px wide. After `next build` restart `next start` by the PID that holds the port (the old server serves chunks that no longer exist and every page breaks).
 
@@ -284,8 +284,10 @@ disclaimers or caveat text in the page or as API fields (owner decision, like th
 
 ## Conventions and traps
 
-- Tests: `cd api && uv run pytest -q`; `cd web && npm test && npm run typecheck`; `cd worker && uv run pytest -q` (see the composer section). The Docker images are the reference
-  (`node:22-alpine`, `python:3.12-slim`).
+- **Checks: `just check`** (quick, about 1.5 min: api, web, worker, paper and the histdata tools at the same time; leaves out real-data tests, tests over 3-5 s and the paper fuzz files) and **`just check-full`**
+  (about 6 min, before handover: adds the real-data and worker gates, every slow test, `next build`; leaves out `paper/scripts/e2e.py`). One area: `just check api` (also `web`, `worker`, `paper`, `histdata`).
+  A missing venv, vendor folder, `node_modules` or real data is reported with its fix, never counted as a pass. The logic is `scripts/check.py`; which tests are "slow" is its `slow` lists. Why: `docs/decisions.md` > One check command.
+  The Docker images are the reference (`node:22-alpine`, `python:3.12-slim`). Don't run `next build` (also part of `check-full`) while a `next start` from `web/` is running.
 - Public API rules: GET only, no write endpoint, no raw prices in responses, no docs/openapi routes, every input validated with a
   422 that names the field, rate limit keyed on `CF-Connecting-IP`, compute cap enforced inside the engine loop (a deadline,
   so a slow run stops instead of piling up threads). Add a test for any new endpoint in `tests/api/test_validation.py`

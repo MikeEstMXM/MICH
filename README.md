@@ -13,6 +13,7 @@ deploy/              compose.example.yaml for @system-manager
 histdata/            Offline tools that built the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership)
 archive/dashboard/   The old personal portfolio dashboard (Next.js + FastAPI), kept for reference and for the
                      mich-web / mich-api containers that still build from it
+justfile, scripts/   `just check` / `just check-full`: the one way to run every test (scripts/check.py)
 docs/decisions.md    What was chosen and why, dead ends, known limits
 CLAUDE.md            Working notes for Claude Code and humans: data facts, engine rules, how to extend
 ```
@@ -46,9 +47,13 @@ API_URL=http://127.0.0.1:8105 npm run dev        # http://localhost:3005
 ## Tests
 
 ```bash
-cd api && uv run pytest -q          # engine golden/property tests, API validation and caps, real-data checks
-cd web && npm test && npm run typecheck
+just check              # quick, about 1.5 min: api, web (tests + typecheck), worker, paper, histdata tools, all at the same time
+just check api          # one area: api, web, worker, paper or histdata
+just check-full         # before handover, about 5 min: adds the real-data tests, the worker gates, slow tests and the web production build
 ```
+
+`just` alone lists the commands (install: `~/.local/bin/just`). Both commands print one line per area, details only for failures, and exit non-zero if anything failed.
+A missing prerequisite (venv, `paper/vendor`, `web/node_modules`, real data) is reported with the command that fixes it. `paper/scripts/e2e.py` (a real paper account, market hours) is never run by them.
 
 `tests/api/test_real_data.py` runs against the real files (set `MICH_REAL_DATA` to override the path) and is skipped
 if they are missing. Everything else uses a tiny synthetic data folder built by `tests/api/world.py`.
@@ -160,7 +165,7 @@ public site). The data is built offline by `histdata/futures` (daily MarketParqu
 - **Page:** the heading "Market futures" with the date line, the lean marker and the nine markets that drive it; a search by code, ETF or name; then four groups, each with its headline markets and one "N more" that opens
   the rest by subgroup. A market opens in place: its year with the 20- and 50-day averages, fund positioning, and its smaller listings under "Also listed". **Every symbol in the file is reachable**, and one the vendor adds later appears with no code change
   (`web/lib/sentiment.ts` `layout()`; a test pins it against the real file when it is on the machine). Files: `web/components/sentiment/*`, `web/lib/sentiment.ts`, `web/app/sentiment.css`. Design: `~/boss/projects/mich-sentiment/design/spec.md`.
-- Tests: `cd api && uv run pytest -q tests/api/test_sentiment_api.py`; `cd web && npm test` (`tests/sentiment.test.ts`, `proxy.test.ts`).
+- Tests: `just check api web` (`tests/api/test_sentiment_api.py`; web `tests/sentiment.test.ts`, `proxy.test.ts`).
 
 ## Deploy
 

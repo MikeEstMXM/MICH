@@ -74,6 +74,8 @@ MARKETS: dict[str, Market] = {
     "MURA": _m("MSCI China", S, "World indexes", W, "MCHI"),
     "ZTWA": _m("MSCI Emerging Markets Asia", S, "World indexes", W),
     "ZRPA": _m("MSCI Europe", S, "World indexes", W),
+    "BFX": _m("BEL 20 (Belgium)", S, "World indexes", W, "EWK"),                 # named by FinzData's market list (card 20); EWK weekly corr 0.96
+    "FDIV": _m("DivDAX (Germany)", S, "World indexes", W, "EWG"),               # named by FinzData's market list (card 20)
     "FDAX": _m("DAX (Germany)", S, "World indexes", V, "EWG"),
     "FDXM": _m("Mini DAX", S, "World indexes", V, "EWG", "FDAX", "mini"),
     "FDXS": _m("Micro DAX", S, "World indexes", V, "EWG", "FDAX", "micro"),
@@ -95,6 +97,7 @@ MARKETS: dict[str, Market] = {
     "US": _m("30-year Treasury bond", B, "US Treasuries", V, "TLT", cftc=(AM, "020601")),
     "UB": _m("Ultra Treasury bond", B, "US Treasuries", V, "EDV", cftc=(AM, "020604")),
     "G": _m("UK long gilt", B, "World bonds", C),
+    "JB": _m("SGX mini JGB (Japan 10-year)", B, "World bonds", W),               # named by FinzData's market list (card 20); stopped trading 2026-02-06
     "FGBS": _m("Euro-Schatz (2-year German)", B, "World bonds"),
     "FGBM": _m("Euro-Bobl (5-year German)", B, "World bonds"),
     "FGBL": _m("Euro-Bund (10-year German)", B, "World bonds"),
@@ -190,8 +193,7 @@ MARKETS: dict[str, Market] = {
     "VXM": _m("Mini VIX", O, "Volatility", V, main="VX", relation="mini"),
     "FVSA": _m("VSTOXX (Europe volatility)", O, "Volatility"),
 }
-# Left unnamed on purpose (identity not confirmed, shown under their code): BFX (looks like Belgian stocks, but the Euronext
-# code for BEL 20 is BXF), FDIV (illiquid index series), JB (stopped trading 2026-02-06).
+# BFX, FDIV and JB were left unnamed until FinzData's market list named them (BEL 20, DivDAX, SGX mini JGB; `finzdata/roots.json`).
 
 
 def market_for(symbol: str) -> dict:

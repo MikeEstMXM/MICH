@@ -1,0 +1,350 @@
+"""The nightly contract-price job: `uv run --frozen python -m mich_futures.prices` (from histdata/futures). Nothing is scheduled here.
+
+  1 roots     FinzData's market list: which markets trade today (a root whose newest bar is old has ended)
+  2 fetch     one call per live market: every contract, the last 30 days (a failed market is skipped, a rate limit stops the fetching)
+  3 merge     into finzdata/contract_bars.parquet (bars are never deleted; preliminary bars are replaced, final ones corrected)
+  4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py)
+  5 resolve   FinzData wins; Yahoo fills older days where the two agree on the days they share (resolve.py)
+  6 build     board + one detail document per market, serialised in memory first (board.py)
+  7 write     finzdata files, prices/<version>/<SYM>.json, prices/audit.json, then prices/board.json LAST, then the status file
+
+Exit code 0 = outputs are current (state ok or warn), 1 = failed; a failed run leaves the last good files untouched.
+Only one run at a time (`futures_prices.lock`; a second exits 0 and says so). Re-running on the same data changes no file.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import logging
+import logging.handlers
+import re
+import shutil
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pyarrow.parquet as pq
+
+from .. import config
+from ..atomic import write_bytes
+from ..definitions import HEADLINE_SYMBOLS
+from . import board as boardlib
+from . import finz as finzlib
+from . import resolve as resolvelib
+from . import store as storelib
+
+log = logging.getLogger("mich_futures.prices")
+MAX_WARNINGS = 30
+LIVE_DAYS = 10             # a vendor root whose newest bar is more than this behind the newest root has ended
+MIN_FETCH_SHARE = 0.5      # fewer markets than this fetched = a failed run (nothing is written)
+MAX_ERROR_STREAK = 5       # this many markets in a row failing (not a rate limit): the vendor is down, stop
+STALE_DAYS = 5
+GAP_SESSIONS = 10          # missing sessions are looked for in the newest ten only
+BACKUP_MAX_CALLS = 200
+KEEP_VERSIONS = 3
+CARRY = ("last_date", "markets", "roots_fetched")
+_VERSION_DIR = re.compile(r"^[0-9a-f]{16}$")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _dump(doc: dict) -> bytes:
+    return (json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
+
+
+def live_roots(roots: list[dict]) -> list[str]:
+    """Markets that trade: newest bar within LIVE_DAYS of the newest root's."""
+    dated = [(r["root"], r["last_date"]) for r in roots if r.get("root") and r.get("last_date")]
+    if not dated:
+        return []
+    newest = date.fromisoformat(max(d for _, d in dated))
+    out = []
+    for root, d in dated:
+        try:
+            if (newest - date.fromisoformat(d)).days <= LIVE_DAYS:
+                out.append(root)
+        except ValueError:
+            continue
+    return out
+
+
+def order(symbols: list[str]) -> list[str]:
+    head = [s for s in HEADLINE_SYMBOLS if s in symbols]
+    return head + sorted(s for s in symbols if s not in head)
+
+
+def session_gaps(fresh_by_root: dict[str, list[dict]]) -> dict[str, list[str]]:
+    """Per market: sessions most markets traded in the vendor window but this one has no bar for (a holiday of one exchange shows
+    here too; that is information, not an error)."""
+    dates_by = {r: {b["date"] for b in bars} for r, bars in fresh_by_root.items() if bars}
+    if len(dates_by) < 5:
+        return {}
+    count: dict[str, int] = {}
+    for ds in dates_by.values():
+        for d in ds:
+            count[d] = count.get(d, 0) + 1
+    expected = {d for d, n in count.items() if n >= 0.3 * len(dates_by)}
+    expected = set(sorted(expected)[-GAP_SESSIONS:])
+    gaps = {}
+    for r, ds in dates_by.items():
+        first = min(ds)
+        miss = sorted(d for d in expected if d > first and d not in ds)
+        if miss:
+            gaps[r] = miss
+    return gaps
+
+
+def yahoo_backup(symbols: list[str]) -> dict:
+    """Ask Yahoo for these markets (yahoo/run.py: gentle, resumable, capped). Returns {'exit': code}. Never raises."""
+    from ..yahoo import run as yrun
+    try:
+        code = yrun.run(only=symbols, max_calls=BACKUP_MAX_CALLS)
+    except Exception as e:                                   # backup must never break the nightly job
+        return {"exit": 1, "error": f"{e.__class__.__name__}: {e}"[:200]}
+    return {"exit": code}
+
+
+def load_yahoo(yahoo_dir: Path) -> tuple[list[dict], dict[str, str]]:
+    """(contract bars, our symbol -> mapping check status). Empty when Yahoo history was never saved."""
+    try:
+        rows = pq.read_table(yahoo_dir / "contract_bars.parquet").to_pylist()
+    except (OSError, ValueError):
+        rows = []
+    ver = _read_json(yahoo_dir / "markets.json").get("verification", {})
+    return rows, {s: v.get("status", "") for s, v in ver.items() if isinstance(v, dict)}
+
+
+def _sentiment() -> dict | None:
+    d = _read_json(config.out_dir() / "sentiment.json")
+    return d if d.get("markets") else None
+
+
+def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Client, backup=yahoo_backup, only: list[str] | None = None,
+        use_backup: bool = True) -> int:
+    t0 = time.time()
+    today = today or datetime.now(timezone.utc).date()
+    fdir, pdir, sdir = config.finz_dir(), config.prices_dir(), config.status_dir()
+    status_path = sdir / "futures_prices.json"
+    lock = None
+    if not dry_run:
+        sdir.mkdir(parents=True, exist_ok=True)
+        lock = open(sdir / "futures_prices.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another futures price run is going; exiting")
+            lock.close()
+            return 0
+    prev = _read_json(status_path)
+    st = {"state": "ok", "warnings": [], "errors": [], "last_success_utc": prev.get("last_success_utc"),
+          **{k: prev[k] for k in CARRY if k in prev}}
+    try:
+        try:
+            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup)
+        except Exception as e:
+            st["state"] = "failed"
+            st["errors"].append(f"{e.__class__.__name__}: {e}")
+        if st["state"] != "failed":
+            st["state"] = "warn" if st["warnings"] else "ok"
+            st["last_success_utc"] = _now()
+        st["warnings"] = st["warnings"][:MAX_WARNINGS]
+        st["finished_utc"] = _now()
+        st["duration_s"] = round(time.time() - t0, 1)
+        if not dry_run:
+            write_bytes(status_path, _dump(st))
+        line = (f"MICH futures prices {st['state'].upper()}: last_date={st.get('last_date')} markets={st.get('markets')} "
+                f"fetched={st.get('roots_fetched')}/{st.get('roots_targeted')} calls={st.get('calls')} new_bars={st.get('new_bars')} "
+                f"warnings={len(st['warnings'])} errors={len(st['errors'])} in {st['duration_s']}s")
+        log.info(line)
+        print(line)
+        for e in st["errors"]:
+            print("  error:", e)
+        return 1 if st["state"] == "failed" else 0
+    finally:
+        if lock:
+            lock.close()
+
+
+def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool) -> None:
+    sentiment = _sentiment()
+    held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
+    client = make_client()
+    roots = client.roots()
+    if not roots:
+        raise finzlib.FinzError("FinzData lists no markets")
+    live = live_roots(roots)
+    targets = order([r for r in live if not only or r in only])
+    unserved = sorted(s for s in held if s not in live)
+    if unserved:
+        st["warnings"].append("no live FinzData market for: " + ",".join(unserved))
+    new_markets = sorted(set(live) - set(held)) if held else []
+    if new_markets:
+        st["warnings"].append("FinzData markets we did not hold, added: " + ",".join(new_markets))
+
+    # fetch
+    fresh_by_root: dict[str, list[dict]] = {}
+    failed: list[str] = []
+    not_fetched: list[str] = []
+    streak = 0
+    for i, root in enumerate(targets):
+        try:
+            raw = client.daily(root)
+        except finzlib.FinzLimit as e:
+            not_fetched = targets[i:]
+            st["warnings"].append(f"rate limited after {i} markets ({e}); the rest keep their last bars")
+            break
+        except finzlib.FinzError as e:
+            failed.append(root)
+            streak += 1
+            st["warnings"].append(f"{root}: {e}")
+            if streak >= MAX_ERROR_STREAK:
+                not_fetched = targets[i + 1:]
+                st["warnings"].append(f"{MAX_ERROR_STREAK} markets failed in a row; stopped")
+                break
+            continue
+        streak = 0
+        bars, notes = finzlib.parse_rows(root, raw, today)
+        st["warnings"].extend(notes)
+        if bars:
+            fresh_by_root[root] = bars
+        elif raw:
+            failed.append(root)
+    fetched = len(fresh_by_root)
+    st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining})
+    if not fetched or (not only and fetched < MIN_FETCH_SHARE * len(targets)):
+        raise finzlib.FinzError(f"only {fetched} of {len(targets)} markets fetched; refusing to publish")
+    fresh = [b for bars in fresh_by_root.values() for b in bars]
+    fresh_newest = max(b["date"] for b in fresh)
+
+    stored = storelib.load(fdir / "contract_bars.parquet")
+    stored_newest = max((k[2] for k in stored), default=None)
+    if stored_newest and fresh_newest < stored_newest:
+        raise finzlib.FinzError(f"the vendor window ends {fresh_newest}, before our stored data ({stored_newest}); refusing")
+    merged, ms = storelib.merge(stored, fresh)
+    st.update({"new_bars": ms.new, "replaced_bars": ms.replaced, "finalised_bars": ms.finalised, "revised_bars": ms.revised})
+    if ms.revised:
+        st["warnings"].append(f"{ms.revised} final bars corrected by the vendor, e.g. " + "; ".join(ms.revisions[:3]))
+    if ms.ignored:
+        st["warnings"].append(f"{ms.ignored} preliminary answers ignored for bars we hold as final")
+    per_day: dict[str, int] = {}
+    for bars in fresh_by_root.values():
+        for d in {b["date"] for b in bars}:
+            per_day[d] = per_day.get(d, 0) + 1
+    days = sorted(per_day)
+    if len(days) > 1 and per_day[days[-1]] < 0.7 * per_day[days[-2]]:
+        st["warnings"].append(f"newest session {days[-1]} has {per_day[days[-1]]} markets, {days[-2]} had {per_day[days[-2]]}")
+    gaps = session_gaps(fresh_by_root)
+    st["session_gaps"] = {k: v for k, v in sorted(gaps.items())[:20]}
+
+    # backup
+    backup_info = None
+    behind = sorted(set(failed) | set(not_fetched) | {r for r, bars in fresh_by_root.items()
+                                                      if len(days) > 1 and max(b["date"] for b in bars) < days[-2]})
+    if behind and use_backup and not dry_run:
+        from ..yahoo import markets as ymarkets
+        wanted = [s for s in behind if s in ymarkets.YAHOO]
+        if wanted:
+            backup_info = backup(wanted)
+            st["yahoo_backup"] = {"markets": wanted, **backup_info}
+            if backup_info.get("exit"):
+                st["warnings"].append(f"Yahoo backup for {','.join(wanted)} did not finish ({backup_info.get('error', 'see futures_yahoo.json')})")
+    st["behind"] = behind
+
+    # resolve + build
+    yrows, ystatus = load_yahoo(config.out_dir() / "yahoo")
+    res = resolvelib.resolve(merged, yrows, ystatus if yrows else None)
+    out = boardlib.build(res, sentiment)
+    if not out.board["markets"]:
+        raise finzlib.FinzError("no market has a live contract; refusing to publish")
+    board_bytes = boardlib.dumps(out.board)
+    detail_bytes = {s: boardlib.dumps(d) for s, d in out.details.items()}
+    store_bytes = storelib.to_bytes(merged)
+    roots_bytes = _dump({"schema": 1, "roots": sorted(roots, key=lambda r: r["root"])})
+    version = out.board["version"]
+    single = sorted(s for s in out.details if len(res.sources.get(s, ())) < 2)
+    audit = {"schema": 1, "version": version, "conflict_count": res.conflict_count, "conflicts": res.conflicts,
+             "yahoo_rejected": res.yahoo_rejected, "yahoo_markets_skipped": res.yahoo_markets_skipped,
+             "sources": {s: sorted(v) for s, v in sorted(res.sources.items()) if s in out.details},
+             "no_live_contract": out.skipped, "ended": out.ended, "unserved": unserved}
+    audit_bytes = _dump(audit)
+    lag = (today - date.fromisoformat(out.board["as_of"])).days
+    if lag > STALE_DAYS:
+        st["warnings"].append(f"newest price is {out.board['as_of']}, {lag} days behind today")
+    if res.conflict_count:
+        st["warnings"].append(f"{res.conflict_count} closes differ between FinzData and Yahoo by more than {resolvelib.AGREE_REL:.1%} (FinzData used)")
+    if res.yahoo_rejected:
+        st["warnings"].append(f"Yahoo history left out for {len(res.yahoo_rejected)} contracts that do not agree with FinzData or cannot be compared")
+    if out.skipped:
+        st["warnings"].append("no live contract: " + ",".join(out.skipped))
+    if out.ended:
+        st["warnings"].append("ended (not on the board): " + ",".join(out.ended))
+    changed: list[str] = []
+    if not dry_run:
+        fdir.mkdir(parents=True, exist_ok=True)
+        if write_bytes(fdir / "contract_bars.parquet", store_bytes):
+            changed.append("finzdata/contract_bars.parquet")
+        if write_bytes(fdir / "roots.json", roots_bytes):
+            changed.append("finzdata/roots.json")
+        vdir = pdir / version
+        n_new = sum(write_bytes(vdir / f"{s}.json", b) for s, b in detail_bytes.items())
+        if n_new:
+            changed.append(f"prices/{version}/ ({n_new} files)")
+        if write_bytes(pdir / "audit.json", audit_bytes):
+            changed.append("prices/audit.json")
+        if write_bytes(pdir / "board.json", board_bytes):          # last: a reader never sees the board before its detail files
+            changed.append("prices/board.json")
+        _prune(pdir, keep=version)
+    sizes = sorted(len(b) for b in detail_bytes.values())
+    st.update({"last_date": out.board["as_of"], "markets": len(out.board["markets"]), "version": version, "files_changed": changed,
+               "conflicts": res.conflict_count, "single_source": len(single), "dry_run": dry_run,
+               "bytes": {"board": len(board_bytes), "detail_total": sum(sizes), "detail_largest": sizes[-1], "detail_median": sizes[len(sizes) // 2],
+                         "store": len(store_bytes)}})
+
+
+def _prune(pdir: Path, keep: str) -> None:
+    """Keep the version just written and the newest KEEP_VERSIONS - 1 others (a reader may still hold the previous board)."""
+    dirs = sorted((p for p in pdir.iterdir() if p.is_dir() and _VERSION_DIR.match(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+    keepers = {keep} | {p.name for p in dirs[:KEEP_VERSIONS]}
+    for p in dirs:
+        if p.name not in keepers:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def _iso_date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {text}") from None
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mich_futures.prices", description=__doc__.split("\n")[0])
+    ap.add_argument("--dry-run", action="store_true", help="fetch and build, write nothing (no files, log or lock)")
+    ap.add_argument("--today", type=_iso_date, help="pretend it is this date (YYYY-MM-DD)")
+    ap.add_argument("--markets", help="comma-separated codes: fetch only these (the board is still built from everything stored)")
+    ap.add_argument("--no-backup", action="store_true", help="never run the Yahoo backup")
+    a = ap.parse_args(argv)
+    if not a.dry_run:
+        logdir = config.out_dir() / "logs"
+        logdir.mkdir(parents=True, exist_ok=True)
+        h = logging.handlers.RotatingFileHandler(logdir / "futures_prices.log", maxBytes=1_000_000, backupCount=3)
+        h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        log.addHandler(h)
+        log.setLevel(logging.INFO)
+    only = [s.strip() for s in a.markets.split(",")] if a.markets else None
+    return run(a.today, a.dry_run, only=only, use_backup=not a.no_backup)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,310 @@
+"""The nightly price job end to end with a fake FinzData and scratch folders."""
+import json
+from datetime import date
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from _pricing import vendor_row, yrow
+
+from mich_futures.prices import finz
+from mich_futures.prices import run as prun
+from mich_futures.prices import store as storelib
+
+TODAY = date(2026, 12, 24)
+D = ["2026-12-21", "2026-12-22", "2026-12-23"]
+
+
+def vendor():
+    """Three markets, a few contracts each, three sessions. ES most active in March; CL has a contract that ended."""
+    es = [vendor_row("ES", c, d, base + i, vol, 100) for c, base, vol in (("ESH27", 7400, 900), ("ESM27", 7450, 40)) for i, d in enumerate(D)]
+    cl = [vendor_row("CL", c, d, base + i / 10, vol, 50) for c, base, vol in (("CLG27", 81, 700), ("CLH27", 80.5, 300)) for i, d in enumerate(D)]
+    cl.append(vendor_row("CL", "CLF27", "2026-12-21", 82.0, 5, 5))                    # expired: no bar on the 22nd or 23rd
+    nq = [vendor_row("NQ", "NQH27", d, 25000 + i, 100, 10) for i, d in enumerate(D)]
+    return {"ES": es, "CL": cl, "NQ": nq}
+
+
+def roots_for(data):
+    return [{"root": r, "name": r, "last_date": max(x["date"][:10] for x in rows) if rows else "2026-02-06"} for r, rows in data.items()]
+
+
+class FakeClient:
+    def __init__(self, data, fail=(), limit_after=None, roots=None):
+        self.data, self.fail, self.limit_after, self._roots = data, set(fail), limit_after, roots
+        self.calls, self.remaining, self.asked = 0, 900, []
+
+    def roots(self):
+        self.calls += 1
+        return self._roots if self._roots is not None else roots_for(self.data)
+
+    def daily(self, root):
+        if self.limit_after is not None and len(self.asked) >= self.limit_after:
+            raise finz.FinzLimit("rate limited, retry after 3591s")
+        self.asked.append(root)
+        self.calls += 1
+        if root in self.fail:
+            raise finz.FinzError(f"/v1/futures/daily: failed (HTTP 500)")
+        return self.data[root]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    fut, st = tmp_path / "fut", tmp_path / "status"
+    fut.mkdir()
+    monkeypatch.setenv("MICH_FUTURES_DIR", str(fut))
+    monkeypatch.setenv("MICH_STATUS_DIR", str(st))
+    monkeypatch.setenv("FINZDATA_ENV", str(tmp_path / "nokey.env"))
+    pos = {"side": "long", "net_pct": 10.0, "percentile": 60, "report_date": "2026-12-21"}
+    (fut / "sentiment.json").write_text(json.dumps({"markets": [{"symbol": "ES", "positioning": pos}, {"symbol": "CL", "positioning": None},
+                                                                {"symbol": "NQ", "positioning": None}, {"symbol": "JB", "positioning": None}]}))
+    return fut, st
+
+
+def go(data=None, **kw):
+    fc = kw.pop("client", None) or FakeClient(data or vendor())
+    backup = kw.pop("backup", lambda syms: {"exit": 0})
+    return prun.run(today=TODAY, make_client=lambda: fc, backup=backup, **kw), fc
+
+
+def status(st):
+    return json.loads((st / "futures_prices.json").read_text())
+
+
+def tree(fut):
+    return {str(p.relative_to(fut)): p.read_bytes() for p in sorted((fut / "prices").rglob("*")) + sorted((fut / "finzdata").rglob("*")) if p.is_file()}
+
+
+def test_a_night_writes_the_store_the_details_the_audit_and_the_board_and_a_status_file(env):
+    fut, st = env
+    code, fc = go()
+    assert code == 0
+    s = status(st)
+    assert s["state"] in ("ok", "warn") and s["last_date"] == "2026-12-23" and s["markets"] == 3 and s["roots_fetched"] == 3 and s["new_bars"] == 16
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    assert [m["symbol"] for m in board["markets"]][:2] == ["ES", "NQ"] and board["version"] == s["version"]
+    es = next(m for m in board["markets"] if m["symbol"] == "ES")
+    assert (es["contract"], es["price"], es["change"]) == ("ESH27", 7402, 1)
+    detail = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
+    assert detail["positioning"]["side"] == "long" and [e["contract"] for e in detail["expiries"]] == ["ESH27", "ESM27"]
+    cl = json.loads((fut / "prices" / board["version"] / "CL.json").read_text())
+    assert [e["contract"] for e in cl["expiries"]] == ["CLG27", "CLH27"]               # CLF27 stopped on the 21st: not live
+    assert len(storelib.load(fut / "finzdata" / "contract_bars.parquet")) == 16
+    assert (fut / "finzdata" / "roots.json").exists() and (fut / "prices" / "audit.json").exists()
+    assert fc.asked == ["ES", "NQ", "CL"] and s["bytes"]["board"] > 0 and s["calls"] == 4
+
+
+def test_a_second_run_on_the_same_data_changes_no_file(env):
+    fut, st = env
+    go()
+    first = tree(fut)
+    code, _ = go()
+    assert code == 0 and tree(fut) == first
+    assert status(st)["files_changed"] == [] and status(st)["new_bars"] == 0
+
+
+def test_the_board_is_written_last(env, monkeypatch):
+    fut, _ = env
+    order = []
+    real = prun.write_bytes
+    monkeypatch.setattr(prun, "write_bytes", lambda path, data: order.append(path.name) or real(path, data))
+    go()
+    assert order[-2:] == ["board.json", "futures_prices.json"] and order.index("audit.json") < order.index("board.json")
+    assert order.index("contract_bars.parquet") < order.index("board.json") and order.index("ES.json") < order.index("board.json")
+
+
+def test_a_failed_run_keeps_the_last_good_output_and_exits_one(env):
+    fut, st = env
+    go()
+    good = tree(fut)
+
+    class Down(FakeClient):
+        def roots(self):
+            raise finz.FinzError("/v1/futures/roots: failed (HTTP 500)")
+    code, _ = go(client=Down(vendor()))
+    s = status(st)
+    assert code == 1 and s["state"] == "failed" and "HTTP 500" in s["errors"][0] and tree(fut) == good
+    assert s["last_date"] == "2026-12-23" and s["last_success_utc"]            # carried over from the good run
+
+
+def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
+    fut, st = env
+    go()
+    data = vendor()
+    data["ES"] = [dict(r, date=r["date"].replace("12-23", "12-24")) if r["date"].startswith("2026-12-23") else r for r in data["ES"]]
+    code, _ = go(client=FakeClient(data, limit_after=2))        # ES, NQ fetched (plan order); CL not
+    s = status(st)
+    assert code == 0 and s["state"] == "warn" and s["roots_fetched"] == 2 and s["behind"] == ["CL"]
+    assert any("rate limited after 2 markets" in w for w in s["warnings"])
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    assert {m["symbol"]: m["date"] for m in board["markets"]}["CL"] == "2026-12-23"      # CL keeps its last bars
+
+
+def test_fewer_than_half_the_markets_is_a_failed_run_and_writes_nothing(env):
+    fut, st = env
+    code, _ = go(client=FakeClient(vendor(), limit_after=1))
+    assert code == 1 and "refusing to publish" in status(st)["errors"][0] and not (fut / "prices").exists() and not (fut / "finzdata").exists()
+
+
+def test_a_market_that_errors_is_skipped_and_the_others_go_on(env):
+    fut, st = env
+    code, fc = go(client=FakeClient(vendor(), fail={"CL"}))
+    s = status(st)
+    assert code == 0 and fc.asked == ["ES", "NQ", "CL"] and s["roots_fetched"] == 2 and any(w.startswith("CL:") for w in s["warnings"])
+
+
+def test_a_vendor_window_that_ends_before_our_stored_data_is_refused(env):
+    fut, st = env
+    go()
+    good = tree(fut)
+    old = {k: [dict(r, date=r["date"].replace("12-23", "12-19").replace("12-22", "12-18").replace("12-21", "12-17")) for r in v] for k, v in vendor().items()}
+    code, _ = go(client=FakeClient(old))
+    assert code == 1 and "before our stored data" in status(st)["errors"][0] and tree(fut) == good
+
+
+def test_preliminary_bars_are_replaced_the_next_night_and_a_correction_is_reported(env):
+    fut, st = env
+    data = vendor()
+    for r in data["ES"]:
+        if r["date"].startswith("2026-12-23"):
+            r["status"] = "preliminary"
+    go(data=data)
+    first = json.loads((fut / "prices" / "board.json").read_text())["version"]
+    nxt = vendor()
+    for r in nxt["ES"]:
+        if r["contract"] == "ESH27" and r["date"].startswith("2026-12-23"):
+            r["close"] = r["open"] = r["high"] = r["low"] = 7403.25
+    go(data=nxt)
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    assert board["version"] != first and next(m for m in board["markets"] if m["symbol"] == "ES")["price"] == 7403.25
+    assert status(st)["finalised_bars"] == 2
+    # a vendor correction of a FINAL bar is reported
+    fix = vendor()
+    for r in fix["ES"]:
+        if r["contract"] == "ESH27" and r["date"].startswith("2026-12-23"):
+            r["close"] = r["open"] = r["high"] = r["low"] = 7403.25
+    for r in fix["ES"]:
+        if r["contract"] == "ESH27" and r["date"].startswith("2026-12-21"):
+            r["close"] = 7399.0
+    go(data=fix)
+    s = status(st)
+    assert s["revised_bars"] == 1 and any("corrected by the vendor" in w for w in s["warnings"])
+
+
+def test_a_market_the_vendor_does_not_serve_or_that_has_ended_is_named_not_published(env):
+    fut, st = env
+    data = vendor()
+    data["JB"] = []
+    code, fc = go(data=data)
+    s = status(st)
+    assert code == 0 and "JB" not in fc.asked and any("no live FinzData market for: JB" in w for w in s["warnings"])
+    assert "JB" not in {m["symbol"] for m in json.loads((fut / "prices" / "board.json").read_text())["markets"]}
+
+
+def test_a_new_vendor_market_we_did_not_hold_is_added(env):
+    fut, st = env
+    data = vendor()
+    data["XYZ"] = [vendor_row("XYZ", "XYZH27", d, 10 + i, 5, 5) for i, d in enumerate(D)]
+    go(data=data)
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    assert {"symbol": "XYZ", "name": "XYZ"} == {k: next(m for m in board["markets"] if m["symbol"] == "XYZ")[k] for k in ("symbol", "name")}
+    assert any("added: XYZ" in w for w in status(st)["warnings"])
+
+
+def test_the_yahoo_backup_runs_only_for_markets_we_are_behind_on_and_its_failure_is_never_fatal(env):
+    fut, st = env
+    asked = []
+
+    def backup(syms):
+        asked.append(syms)
+        return {"exit": 1, "error": "RateLimited: 429"}
+    data = vendor()
+    code, _ = go(client=FakeClient(data, fail={"CL"}), backup=backup)
+    s = status(st)
+    assert code == 0 and asked == [["CL"]] and s["yahoo_backup"]["exit"] == 1 and any("Yahoo backup" in w for w in s["warnings"])
+    asked.clear()
+    go(backup=backup)
+    assert asked == []                                                           # nothing behind: Yahoo is not asked
+    asked.clear()
+    go(client=FakeClient(vendor(), fail={"CL"}), backup=backup, use_backup=False)
+    assert asked == []
+
+
+def test_yahoo_history_is_merged_where_it_agrees_and_conflicts_are_audited(env):
+    fut, st = env
+    ydir = fut / "yahoo"
+    ydir.mkdir()
+    rows = [yrow(sym="ES", contract="ESH27", month="2027-03", d=d, close=c) for d, c in
+            (("2026-12-17", 7390.0), ("2026-12-18", 7391.0), ("2026-12-21", 7400.0), ("2026-12-22", 7401.0), ("2026-12-23", 7402.0))]
+    from mich_futures.yahoo.store import SCHEMA
+    pq.write_table(pa.table({f.name: [r.get(f.name) for r in rows] for f in SCHEMA}, schema=SCHEMA), ydir / "contract_bars.parquet")
+    (ydir / "markets.json").write_text(json.dumps({"verification": {"ES": {"status": "confirmed"}}}))
+    go()
+    board = json.loads((fut / "prices" / "board.json").read_text())
+    detail = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
+    assert detail["history"]["dates"][:2] == ["2026-12-17", "2026-12-18"] and len(detail["history"]["dates"]) == 5
+    audit = json.loads((fut / "prices" / "audit.json").read_text())
+    assert audit["sources"]["ES"] == ["finzdata", "yahoo"] and audit["sources"]["CL"] == ["finzdata"] and audit["conflict_count"] == 0
+
+
+def test_old_version_folders_are_pruned_but_the_newest_stay(env):
+    fut, _ = env
+    for n in range(6):
+        data = vendor()
+        data["ES"][0]["close"] = data["ES"][0]["open"] = data["ES"][0]["high"] = data["ES"][0]["low"] = 7400.0 + n
+        go(data=data)
+    dirs = [p for p in (fut / "prices").iterdir() if p.is_dir()]
+    assert len(dirs) == prun.KEEP_VERSIONS + 0 or len(dirs) == prun.KEEP_VERSIONS
+    assert json.loads((fut / "prices" / "board.json").read_text())["version"] in {p.name for p in dirs}
+
+
+def test_dry_run_writes_nothing(env):
+    fut, st = env
+    code, _ = go(dry_run=True)
+    assert code == 0 and not (fut / "prices").exists() and not (fut / "finzdata").exists() and not st.exists()
+
+
+def test_a_second_run_at_the_same_time_exits_quietly(env, capsys):
+    import fcntl
+    fut, st = env
+    st.mkdir()
+    lock = open(st / "futures_prices.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    code, fc = go()
+    assert code == 0 and fc.asked == [] and "another futures price run" in capsys.readouterr().out
+    lock.close()
+
+
+def test_the_key_never_reaches_the_status_the_log_or_the_output(env, tmp_path, monkeypatch, capsys):
+    fut, st = env
+    (tmp_path / "key.env").write_text("FINZDATA_API_KEY=KEY-SECRET-123\n")
+    monkeypatch.setenv("FINZDATA_ENV", str(tmp_path / "key.env"))
+    seen = []
+
+    class Opener:
+        def __call__(self, url):
+            seen.append(url)
+            return 500, {}, b"KEY-SECRET-123"
+    go(client=finz.Client(opener=Opener(), sleep=lambda s: None, clock=lambda: 0.0))
+    blob = (st / "futures_prices.json").read_text() + capsys.readouterr().out + "".join(seen)
+    assert "KEY-SECRET-123" not in blob and json.loads((st / "futures_prices.json").read_text())["state"] == "failed"
+
+
+def test_session_gaps_name_a_market_that_missed_a_session_most_traded():
+    def bars(days):
+        return [{"date": d} for d in days]
+    base = ["2026-12-21", "2026-12-22", "2026-12-23"]
+    by = {f"M{i}": bars(base) for i in range(5)}
+    by["GAP"] = bars(["2026-12-21", "2026-12-23"])
+    assert prun.session_gaps(by) == {"GAP": ["2026-12-22"]}
+    long = [f"2026-12-{d:02d}" for d in range(1, 15)]                       # 14 sessions; a gap in the oldest is not looked for
+    by2 = {f"M{i}": bars(long) for i in range(5)}
+    by2["OLD"] = bars(long[:1] + long[2:])
+    by2["NEW"] = bars(long[:-3] + long[-2:])
+    assert prun.session_gaps(by2) == {"NEW": ["2026-12-12"]}
+    assert prun.session_gaps({"A": bars(base)}) == {}
+
+
+def test_live_roots_drops_markets_whose_newest_bar_is_long_past():
+    roots = [{"root": "ES", "last_date": "2026-12-23"}, {"root": "JB", "last_date": "2026-02-06"}, {"root": "NK", "last_date": "2022-12-07"},
+             {"root": "X", "last_date": None}, {"root": "FDAX", "last_date": "2026-12-22"}]
+    assert prun.live_roots(roots) == ["ES", "FDAX"]

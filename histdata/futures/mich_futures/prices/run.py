@@ -41,6 +41,7 @@ LIVE_DAYS = 10             # a vendor root whose newest bar is more than this be
 MIN_FETCH_SHARE = 0.5      # fewer markets than this fetched = a failed run (nothing is written)
 MAX_ERROR_STREAK = 5       # this many markets in a row failing (not a rate limit): the vendor is down, stop
 STALE_DAYS = 5
+FETCH_BUDGET_S = 600       # the fetching stops after this long (the scheduled unit has its own timeout); what is missing keeps its last bars
 GAP_SESSIONS = 10          # missing sessions are looked for in the newest ten only
 BACKUP_MAX_CALLS = 200
 KEEP_VERSIONS = 3
@@ -131,7 +132,7 @@ def _sentiment() -> dict | None:
 
 
 def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Client, backup=yahoo_backup, only: list[str] | None = None,
-        use_backup: bool = True) -> int:
+        use_backup: bool = True, budget_s: float = FETCH_BUDGET_S, clock=time.monotonic) -> int:
     t0 = time.time()
     today = today or datetime.now(timezone.utc).date()
     fdir, pdir, sdir = config.finz_dir(), config.prices_dir(), config.status_dir()
@@ -151,7 +152,7 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
           **{k: prev[k] for k in CARRY if k in prev}}
     try:
         try:
-            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup)
+            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock)
         except Exception as e:
             st["state"] = "failed"
             st["errors"].append(f"{e.__class__.__name__}: {e}")
@@ -176,7 +177,7 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
             lock.close()
 
 
-def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool) -> None:
+def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock) -> None:
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
     client = make_client()
@@ -197,7 +198,12 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     failed: list[str] = []
     not_fetched: list[str] = []
     streak = 0
+    t_fetch = clock()
     for i, root in enumerate(targets):
+        if clock() - t_fetch > budget_s:
+            not_fetched = targets[i:]
+            st["warnings"].append(f"time budget of {budget_s}s used up after {i} markets; the rest keep their last bars")
+            break
         try:
             raw = client.daily(root)
         except finzlib.FinzLimit as e:

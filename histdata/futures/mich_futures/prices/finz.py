@@ -29,7 +29,7 @@ BASE = "https://api.finzdata.com"
 KEY_NAME = "FINZDATA_API_KEY"
 USER_AGENT = "mich-futures/0.1 (personal research)"
 PAUSE_S = 1.6                 # between calls: 37 a minute, under the 60 a minute limit with room for retries
-MAX_WAIT_S = 900              # a Retry-After longer than this stops the run instead of sleeping
+MAX_WAIT_S = 120              # a Retry-After longer than this stops the run instead of sleeping (the 60-a-minute limit asks for ~25 s)
 NEGATIVE_OK = frozenset({"CL", "MCL", "B", "BZ"})     # crude oil printed below zero once (2020-04-20); nothing else may
 
 

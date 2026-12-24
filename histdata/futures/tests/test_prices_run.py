@@ -253,7 +253,7 @@ def test_old_version_folders_are_pruned_but_the_newest_stay(env):
         data["ES"][0]["close"] = data["ES"][0]["open"] = data["ES"][0]["high"] = data["ES"][0]["low"] = 7400.0 + n
         go(data=data)
     dirs = [p for p in (fut / "prices").iterdir() if p.is_dir()]
-    assert len(dirs) == prun.KEEP_VERSIONS + 0 or len(dirs) == prun.KEEP_VERSIONS
+    assert len(dirs) == prun.KEEP_VERSIONS
     assert json.loads((fut / "prices" / "board.json").read_text())["version"] in {p.name for p in dirs}
 
 
@@ -308,3 +308,14 @@ def test_live_roots_drops_markets_whose_newest_bar_is_long_past():
     roots = [{"root": "ES", "last_date": "2026-12-23"}, {"root": "JB", "last_date": "2026-02-06"}, {"root": "NK", "last_date": "2022-12-07"},
              {"root": "X", "last_date": None}, {"root": "FDAX", "last_date": "2026-12-22"}]
     assert prun.live_roots(roots) == ["ES", "FDAX"]
+
+
+def test_the_time_budget_stops_the_fetching_and_the_rest_keeps_its_last_bars(env):
+    fut, st = env
+    go()
+    code, fc = go(budget_s=-1)                 # no time at all: nothing is fetched, which is fewer than half
+    assert code == 1 and "refusing to publish" in status(st)["errors"][0]
+    ticks = iter(range(0, 10000, 200))         # the start, then 200 s more at every check: the third market is past a 500 s budget
+    code, fc = go(budget_s=500, clock=lambda: next(ticks))
+    s = status(st)
+    assert code == 0 and fc.asked == ["ES", "NQ"] and any("time budget" in w for w in s["warnings"]) and s["roots_fetched"] == 2

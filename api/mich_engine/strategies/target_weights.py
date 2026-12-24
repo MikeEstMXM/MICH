@@ -1,6 +1,6 @@
 """Buy and hold, and periodic rebalance: both aim for fixed target weights, they differ only in when they trade again.
 
-Rules (see CLAUDE.md, "Engine rules"):
+Rules (see api/mich_engine/CLAUDE.md, "Engine rules"):
 * Initial allocation at the start of the run, using the weights the user gave.
 * A holding that stops trading (delisting) is sold by the engine; the target weights of the remaining names are
   rescaled to sum to 1. Buy and hold never trades again, so that cash stays idle; rebalance puts it to work at its

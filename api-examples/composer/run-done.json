@@ -1,0 +1,89 @@
+{
+  "request": "GET /api/options/run/0000000000000001",
+  "status": 200,
+  "body": {
+    "ahead": null,
+    "cached": false,
+    "error": null,
+    "eta_s": null,
+    "from": "2020-01-02",
+    "id": "0000000000000001",
+    "queued_s": 0.0,
+    "result": {
+      "amount": 10000,
+      "benchmark": {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"},
+      "period": {"id": "custom", "label": "2020-02-03 – 2020-12-31"},
+      "range": {"from": "2020-02-03", "sessions": 12, "to": "2020-12-31"},
+      "schema": 1,
+      "series": {
+        "benchmark": [
+          10004.0, 10040.73, 10106.84, 10195.93, 10299.1, 10405.74, 10504.52, 10584.68, 10637.32, 10656.58,
+          10640.54, 10591.46
+        ],
+        "benchmark_drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00151, -0.00611],
+        "dates": [
+          "2020-02-03", "2020-03-02", "2020-04-01", "2020-05-01", "2020-06-01", "2020-07-01", "2020-08-03",
+          "2020-09-01", "2020-10-01", "2020-11-02", "2020-12-01", "2020-12-31"
+        ],
+        "drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00151, -0.00611],
+        "portfolio": [
+          10004.0, 10040.73, 10106.84, 10195.93, 10299.1, 10405.74, 10504.52, 10584.68, 10637.32, 10656.58,
+          10640.54, 10591.46
+        ]
+      },
+      "stats": {
+        "benchmark": {
+          "cagr": null,
+          "cagr_under_year": false,
+          "end_value": 10591.46,
+          "max_drawdown": {
+            "depth": -0.006112,
+            "peak_date": "2020-11-02",
+            "recovery_date": null,
+            "sessions_to_recovery": null,
+            "sessions_to_trough": 2,
+            "trough_date": "2020-12-31"
+          },
+          "sharpe": 15.51828,
+          "total_return": 0.059146,
+          "volatility": 0.078127,
+          "years": 0.909
+        },
+        "portfolio": {
+          "cagr": null,
+          "cagr_under_year": false,
+          "end_value": 10591.46,
+          "max_drawdown": {
+            "depth": -0.006112,
+            "peak_date": "2020-11-02",
+            "recovery_date": null,
+            "sessions_to_recovery": null,
+            "sessions_to_trough": 2,
+            "trough_date": "2020-12-31"
+          },
+          "sharpe": 15.51828,
+          "total_return": 0.059146,
+          "volatility": 0.078127,
+          "years": 0.909
+        }
+      },
+      "strategy": {
+        "description": "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above.",
+        "key": "CUSTOM",
+        "label": "Collar 95/110",
+        "params": [
+          {"key": "core", "label": "SPY held", "value": "100%"},
+          {"key": "dte", "label": "Days to expiry", "value": "30 days"},
+          {"key": "leg1", "label": "Leg 1: buy put", "value": "5% below spot, one contract per 100 shares"},
+          {"key": "leg2", "label": "Leg 2: sell call", "value": "10% above spot, one contract per 100 shares"},
+          {"key": "slippage", "label": "Slippage", "value": "0 of the half spread"}
+        ]
+      }
+    },
+    "run_s": 1.5,
+    "started_at": "2026-12-15T15:00:31Z",
+    "status": "done",
+    "summary": {"cagr": null, "end_value": 10591.46, "max_dd": -0.006112},
+    "to": "2020-12-31"
+  }
+}

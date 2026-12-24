@@ -21,11 +21,11 @@ decisions and deviations: `docs/decisions.md` > Composer UI. The API and spec be
 - `usePreview` compares `for === spec` by **object identity**: every edit makes a new spec object.
 - `PayoffChart`'s tween inputs must stay the same arrays between renders (a fresh array per render loops forever).
 - The Stepper takes a typed value on blur/Enter and the parent clamps it; `exitRange` keeps a sold leg's profit and a bought leg's loss at 90 or less (the API refuses more).
-- `localCurve` is pinned to the API's curve by fixtures captured from the live preview (within 0.05% of capital).
+- `localCurve` is pinned to the API's curve by the shared preview examples `api-examples/composer/preview-*.json` (within 0.05% of capital).
 
 ## Tests and live checks
 
-- `web/tests/compose-draft.test.ts` (rules, words, `localCurve` against `tests/fixtures/compose-preview-*.json`), `compose-state.test.ts` (opening, dirty, preview state), `compose.test.ts` (client, polling, overlay alignment), `compose-ui.test.ts` (markup of the parts and states), `proxy.test.ts`.
-  Refresh a fixture by POSTing the spec to a running API's `/api/options/preview`. `ComposePage`, `usePreview`, `useRunner` and `useOverlay` (React effects) have no unit tests: their decisions live in the tested lib files.
+- `web/tests/compose-draft.test.ts` (rules, words, `localCurve` against the shared preview examples), `compose-state.test.ts` (opening, dirty, preview state), `api-examples.test.ts` (every composer answer against the types and the client), `compose.test.ts` (client, polling, overlay alignment), `compose-ui.test.ts` (markup of the parts and states), `proxy.test.ts`.
+  The previews are refreshed by `just examples` (the API's tests build them from a made-up SPY and QQQ price). `ComposePage`, `usePreview`, `useRunner` and `useOverlay` (React effects) have no unit tests: their decisions live in the tested lib files.
 - Live: the fake-Access stack (`web/CLAUDE.md`, "Checking pages live") plus the worker: `worker/` venv, `PYTHONPATH=worker:worker/vendor/citronix:api CITRONIX_HISTORICAL_DATA_DIR=<citronix>/options_backtester/fixtures/options_data/SPY MICH_WORKER_CACHE=<scratch> MICH_WORKER_HOST=127.0.0.1 MICH_WORKER_PORT=8180 .venv/bin/python -m mich_worker serve`;
   the API with `MICH_COMPOSER_DIR=<scratch> MICH_WORKER_URL=http://127.0.0.1:8180`. A backtest takes 10-40 s; a Save queues 5 pre-runs.

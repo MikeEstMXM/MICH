@@ -1,0 +1,33 @@
+{
+  "request": "POST /api/options/strategies",
+  "sent": {
+    "name": "Mine",
+    "spec": {
+      "core": {"pct": 100},
+      "dte": 30,
+      "execution": {"no_quote": "use_last", "slippage": 0},
+      "legs": [
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "buy",
+          "strike": {"pct_of_spot": 95, "snap": "down"},
+          "type": "put"
+        },
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 1},
+          "side": "sell",
+          "strike": {"pct_of_spot": 110, "snap": "up"},
+          "type": "call"
+        }
+      ],
+      "name": "Collar 95/110",
+      "underlying": "SPY",
+      "version": 2,
+      "when": {}
+    }
+  },
+  "status": 503,
+  "body": {"error": {"code": "composer_unavailable", "message": "Saved strategies are not configured."}}
+}

@@ -26,8 +26,9 @@ sentiment page.
 | `paper/` | `mich-paper-trader`: runs citronix strategies as books in an Alpaca paper account. | `paper/CLAUDE.md` |
 | `web/` | Next.js + Tailwind: the public site, `/options`, paper, composer and sentiment pages; the proxy to the API. | `web/CLAUDE.md`, `web/components/compose/CLAUDE.md`, `web/components/sentiment/CLAUDE.md` |
 | `histdata/` | Offline tools that build and refresh the data: universe, bars, crosscheck, report, sp500, daily, futures. Run on the host, not containers. | `histdata/CLAUDE.md`, `histdata/sp500/CLAUDE.md`, `histdata/daily/CLAUDE.md`, `histdata/futures/CLAUDE.md` |
+| `api-examples/` | One JSON example per private API answer, checked by the API's tests, the web's tests and the trader's. | `api-examples/README.md`; "Adding a private feature" below |
 | `deploy/` | `compose.example.yaml`: the whole deployment shape. | "Deploying" below |
-| `scripts/`, `justfile` | `just check` / `just check-full`. | "Checks" below |
+| `scripts/`, `justfile` | `just check` / `just check-full` / `just examples`. | "Checks" below |
 | `docs/` | `decisions.md` (why), `composer-spec.md`, QQQ data notes, design. | |
 | `archive/dashboard/` | The old personal dashboard. The `mich-web` / `mich-api` containers still build from it. Do not mix it into the new app. | its own `CLAUDE.md` |
 
@@ -79,13 +80,23 @@ Data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`), **read-only**: `bars/adju
   2023-03-09, delisted 2023-05-12); the API returns both.
 - Counts in these notes are approximate and move with the daily update. Current numbers: `~/data/mich/status/daily_update.json`, `~/data/mich/sp500/BUILD.json`.
 
+## Adding a private feature (an API answer and a page)
+
+The agreement between the two sides is a committed example, `api-examples/<area>/<name>.json` (format and who checks it: `api-examples/README.md`). **Agree and commit the example first, then build the API and the page in parallel.**
+
+1. Copy the closest example and edit it into the answer you want (`request`, `sent` for a POST, `status`, `body`), and its error and waiting states (a 422, "pending", "unavailable", "not ready yet"). Synthetic data only. List the new names in `api-examples/pending.txt` (so `just check` stays green until the API builds them) and commit. `just examples` never deletes a file listed there.
+2. **API:** make the real answer equal it. Add the builder and the name to `api/tests/examples_kit.py` (`PLAIN_EXAMPLES`, or `WORKER_EXAMPLES` when it needs the worker) and take the name off `pending.txt`; `just check api` fails with a diff until the API answers exactly the example. Then the route's own rules: `api/mich_api/CLAUDE.md`, "Private routes".
+3. **Page:** in a test, `fits<Type>(example.body)` (it does not compile if the type in `web/lib` and the example disagree) and `replay(example, () => client())` (checks the client asks the way the example says and reads the answer). The page can be built before the API exists. `npm test` alone does not type-check; `just check web` (`npm run typecheck`) does. Proxy row and `web/CLAUDE.md` rules as for any private route.
+4. A mismatch is a decision, not a regeneration: either the API or the example is wrong. When the API is right, `just examples` rewrites the files and prints the diff, and the page follows it. Never edit an expected value to make a test pass.
+
 ## Checks
 
 - **`just check`** (quick, about 1.5 min: api, web, worker, paper and the histdata tools at the same time; leaves out real-data tests, tests over 3-5 s and the paper fuzz files) and **`just check-full`**
   (about 6 min, before handover: adds the real-data and worker gates, every slow test, `next build`; leaves out `paper/scripts/e2e.py`). One area: `just check api` (also `web`, `worker`, `paper`, `histdata`).
   `just` is in `~/.local/bin`. A missing venv, vendor folder, `node_modules` or real data is reported with its fix, never counted as a pass. The logic is `scripts/check.py`; which tests are "slow" is its `slow` lists. Why: `docs/decisions.md` > One check command.
 - A fresh worktree has no venvs, `node_modules` or vendored citronix (all git-ignored): `paper/build.sh --vendor && (cd paper && uv sync --frozen --python 3.12)`, `(cd api && uv sync --frozen)`, `worker/build.sh --vendor && (cd worker && uv sync --frozen --python 3.12)`, `uv sync --frozen` in each `histdata/*`, `(cd web && npm ci)`.
-- The Docker images are the reference (`node:22-alpine`, `python:3.12-slim`).
+- **`just examples`** rewrites `api-examples/` from what the API answers now and shows the diff (above; `api-examples/README.md`). The API, web and paper tests check those files, so `just check` runs them.
+- The Docker images are the reference (`node:22-alpine`, `python:3.12-slim`). Their test stages take `api-examples/` as a named build context: `docker build --target test --build-context examples=api-examples -t x api` (also `web`, `paper`).
 - Don't run `next build` (also part of `check-full`) while a `next start` from `web/` is running.
 - Stop only processes you started, by PID or port (`ss -ltnp | grep :8105`). Never `pkill -f <pattern>`: it matches your own shell, and live app containers run as the same user.
 

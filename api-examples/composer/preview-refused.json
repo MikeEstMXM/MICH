@@ -1,0 +1,25 @@
+{
+  "request": "POST /api/options/preview",
+  "sent": {
+    "spec": {
+      "core": {"pct": 100},
+      "dte": 30,
+      "execution": {"no_quote": "use_last", "slippage": 0},
+      "legs": [{"qty": {"per_100_shares": 1.5}, "side": "sell", "strike": {"pct_of_spot": 105}, "type": "call"}],
+      "name": "Collar 95/110",
+      "underlying": "SPY",
+      "version": 2,
+      "when": {}
+    }
+  },
+  "status": 422,
+  "body": {
+    "error": {
+      "code": "invalid_spec",
+      "errors": [{"field": "legs[0].qty.per_100_shares", "leg": 0, "message": "Needs 100 shares per short call"}],
+      "facts": [{"blocking": true, "leg": 0, "text": "Needs 100 shares per short call"}],
+      "field": "legs[0].qty.per_100_shares",
+      "message": "Needs 100 shares per short call"
+    }
+  }
+}

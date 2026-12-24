@@ -1,0 +1,201 @@
+{
+  "request": "GET /api/options/paper",
+  "status": 200,
+  "body": {
+    "account": {"initialised": true, "last_reconcile": {"at": "2026-12-15T15:00:00Z", "ok": true}, "number": null},
+    "books": [
+      {
+        "allocated": 75000.0,
+        "cash": 2529.8,
+        "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "code": "SPY_30D_95_110_COLLAR",
+        "defaults": {"target_dte": 30},
+        "fills": [
+          {
+            "cash": -570.0,
+            "price": 5.7,
+            "qty": 1,
+            "source": "run",
+            "symbol": "SPY270115P00650000",
+            "ts": "2026-12-14T15:32:30Z"
+          },
+          {
+            "cash": 550.0,
+            "price": 5.5,
+            "qty": -1,
+            "source": "run",
+            "symbol": "SPY270115C00780000",
+            "ts": "2026-12-14T15:32:00Z"
+          },
+          {
+            "cash": -72450.2,
+            "price": 703.4,
+            "qty": 103,
+            "source": "run",
+            "symbol": "SPY",
+            "ts": "2026-12-14T15:31:00Z"
+          }
+        ],
+        "id": 1,
+        "label": "Collar 95/110",
+        "marks_missing": [],
+        "nav": [
+          {"date": "2026-12-14", "kind": "start", "nav": 75000.0, "spy": 700.0},
+          {"date": "2026-12-14", "kind": "eod", "nav": 75010.0, "spy": 703.0},
+          {"date": "2026-12-15", "kind": "eod", "nav": 76111.3, "spy": 707.0}
+        ],
+        "next_run": "2026-12-16T15:05:00+00:00",
+        "note": null,
+        "positions": [
+          {
+            "avg_price": 703.4,
+            "expiry": null,
+            "kind": "stock",
+            "mark": 707.1,
+            "qty": 103,
+            "right": null,
+            "strike": null,
+            "symbol": "SPY",
+            "value": 72831.3
+          },
+          {
+            "avg_price": 5.5,
+            "expiry": "2027-01-15",
+            "kind": "option",
+            "mark": 5.1,
+            "qty": -1,
+            "right": "call",
+            "strike": 780.0,
+            "symbol": "SPY270115C00780000",
+            "value": -510.0
+          },
+          {
+            "avg_price": 5.7,
+            "expiry": "2027-01-15",
+            "kind": "option",
+            "mark": 5.9,
+            "qty": 1,
+            "right": "put",
+            "strike": 650.0,
+            "symbol": "SPY270115P00650000",
+            "value": 590.0
+          }
+        ],
+        "settings": {"target_dte": 30},
+        "start_spot": 700.0,
+        "started": "2026-12-14T15:20:00Z",
+        "status": "running",
+        "stopped": null,
+        "stopping_at": null,
+        "value": 76111.3
+      },
+      {
+        "allocated": 150000.0,
+        "cash": 151200.5,
+        "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "code": "CONDITIONAL_BXMC",
+        "defaults": {"target_dte": 35},
+        "fills": [],
+        "id": 2,
+        "label": "Conditional covered call",
+        "marks_missing": [],
+        "nav": [
+          {"date": "2026-12-10", "kind": "start", "nav": 150000.0, "spy": 690.0},
+          {"date": "2026-12-11", "kind": "eod", "nav": 150800.0, "spy": 695.0}
+        ],
+        "next_run": null,
+        "note": "stopped by the owner",
+        "positions": [],
+        "settings": {"target_dte": 35},
+        "start_spot": 690.0,
+        "started": "2026-12-10T15:20:00Z",
+        "status": "stopped",
+        "stopped": "2026-12-12T15:10:00Z",
+        "stopping_at": null,
+        "value": 151200.5
+      }
+    ],
+    "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "events": [
+      {
+        "kind": "book_stopped",
+        "level": "info",
+        "message": "book 2: Conditional covered call stopped",
+        "ts": "2026-12-12T15:10:00Z"
+      }
+    ],
+    "generated_at": "2026-12-15T15:00:25Z",
+    "minimums": {
+      "as_of": "2026-12-15T14:55:00Z",
+      "spot": 700.0,
+      "strategies": {
+        "CONDITIONAL_BXMC": {"amount": 147834.0, "label": "Conditional covered call"},
+        "SPY_30D_95_110_COLLAR": {"amount": 73920.4, "label": "Collar 95/110"},
+        "TREND_PUT_SPREAD": {
+          "amount": null,
+          "label": "Trend put spread",
+          "reason": "it opens its hedge only when the trend turns down"
+        }
+      }
+    },
+    "recent_fills": [
+      {
+        "book_id": 1,
+        "cash": -570.0,
+        "price": 5.7,
+        "qty": 1,
+        "source": "run",
+        "symbol": "SPY270115P00650000",
+        "ts": "2026-12-14T15:32:30Z"
+      },
+      {
+        "book_id": 1,
+        "cash": 550.0,
+        "price": 5.5,
+        "qty": -1,
+        "source": "run",
+        "symbol": "SPY270115C00780000",
+        "ts": "2026-12-14T15:32:00Z"
+      },
+      {
+        "book_id": 1,
+        "cash": -72450.2,
+        "price": 703.4,
+        "qty": 103,
+        "source": "run",
+        "symbol": "SPY",
+        "ts": "2026-12-14T15:31:00Z"
+      }
+    ],
+    "runs": [
+      {
+        "day": "2026-12-14",
+        "finished_at": "2026-12-14T15:06:10Z",
+        "id": 1,
+        "kind": "decide",
+        "started_at": "2026-12-14T15:05:00Z",
+        "status": "ok",
+        "trigger": "schedule"
+      }
+    ],
+    "schedule": {"decide_at_et": null, "next_run": "2026-12-16T15:05:00+00:00"},
+    "schema": 1,
+    "status": {
+      "archives_books": 1,
+      "needs_reinit": true,
+      "new_account": {"cash": 100000.0, "number": null},
+      "out_of_sync": false,
+      "reason": "the paper account was reset",
+      "since": "2026-12-15T14:00:00Z",
+      "state": "needs_reinit"
+    },
+    "strategies": {
+      "CONDITIONAL_BXMC": {"defaults": {"target_dte": 35}, "label": "Conditional covered call"},
+      "SPY_30D_95_110_COLLAR": {"defaults": {"target_dte": 30}, "label": "Collar 95/110"},
+      "TREND_PUT_SPREAD": {"defaults": {"sma_window": 100}, "label": "Trend put spread"}
+    },
+    "trader": {"age_s": 5, "alive": true},
+    "trader_started": "2026-12-14T11:00:00Z",
+    "unallocated": 100000.6
+  }
+}

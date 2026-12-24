@@ -48,10 +48,10 @@ describe("Start from", () => {
 
 describe("the head", () => {
   it("shows the name, 'draft' and the code line, the sentence and the minimum", () => {
-    const m = html(h(ComposeHead, { title: "Collar 95/110", code: "+P95 \u2212C110 \u00b7 30d", draft: true, sentence: "Hold SPY. Every 30 days, buy a put 5% below.", amount: 74200, spot: 705.29, sym: "SPY", start: false }));
+    const m = html(h(ComposeHead, { title: "Collar 95/110", code: "+P95 \u2212C110 \u00b7 30d", draft: true, sentence: "Hold SPY. Every 30 days, buy a put 5% below.", amount: 74200, spot: 700, sym: "SPY", start: false }));
     expect(txt(m)).toContain("Collar 95/110 draft \u00b7 +P95 \u2212C110 \u00b7 30d");
     expect(m).toContain("Hold SPY. Every 30 days, buy a put 5% below.");
-    expect(txt(m)).toContain("Min $74,200 \u00b7 at SPY $705.29");
+    expect(txt(m)).toContain("Min $74,200 \u00b7 at SPY $700.00");
   });
   it("a saved strategy has just its code line, and Start has no code line and keeps the sentence off the phone", () => {
     expect(html(h(ComposeHead, { title: "Wide", code: "+P90", draft: false, sentence: "s", amount: 1, spot: 1, sym: "SPY", start: false }))).not.toContain("draft");
@@ -200,7 +200,7 @@ describe("Run and Save", () => {
 });
 
 describe("the shape", () => {
-  const render = (curve: number[] | null) => html(h(PayoffChart, { curve, dte: 30, spot: 705.29, sym: "SPY", kinks: [], openLeg: null, label: "shape" }));
+  const render = (curve: number[] | null) => html(h(PayoffChart, { curve, dte: 30, spot: 700, sym: "SPY", kinks: [], openLeg: null, label: "shape" }));
   it("reads At expiry \u00b7 days and the strategy's worst and best", () => {
     const m = render(MOVES.map((v) => Math.max(-0.054, Math.min(0.096, v))));
     expect(txt(m)).toContain("At expiry \u00b7 30 days"); expect(txt(m)).toContain("Strategy \u22125.4% to +9.6% SPY");

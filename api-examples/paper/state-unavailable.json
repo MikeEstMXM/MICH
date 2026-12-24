@@ -1,0 +1,5 @@
+{
+  "request": "GET /api/options/paper",
+  "status": 503,
+  "body": {"error": {"code": "paper_unavailable", "message": "The paper trader is not available right now."}}
+}

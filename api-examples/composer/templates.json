@@ -1,0 +1,141 @@
+{
+  "request": "GET /api/options/templates",
+  "status": 200,
+  "body": {
+    "limits": {
+      "core_pct": [0, 100],
+      "date_max": "2023-12-29",
+      "date_min": "2010-01-04",
+      "delta": [0.02, 0.95],
+      "dte": [7, 180],
+      "iv_pct": [5.0, 150.0],
+      "max_legs": 4,
+      "max_saved": 50,
+      "min_range_days": 30,
+      "name_max": 40,
+      "pct_of_spot": [50.0, 200.0],
+      "per_100_shares": [0.05, 5.0],
+      "risk_budget_pct": [0.1, 5.0],
+      "slippage": [0.0, 1.0],
+      "sma_days": [5, 400],
+      "stop_loss_pct": [1.0, 500.0],
+      "take_profit_pct": [1.0, 1000.0],
+      "underlyings": ["SPY", "QQQ"]
+    },
+    "templates": [
+      {
+        "builtin": "SPY_30D_95_110_COLLAR",
+        "description": "SPY with a bought put 5% below and a sold call 10% above, rolled monthly.",
+        "id": "collar",
+        "label": "Collar 95/110",
+        "spec": {
+          "core": {"pct": 100},
+          "dte": 30,
+          "execution": {"no_quote": "use_last", "slippage": 0},
+          "legs": [
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 1},
+              "side": "buy",
+              "strike": {"pct_of_spot": 95, "snap": "down"},
+              "type": "put"
+            },
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 1},
+              "side": "sell",
+              "strike": {"pct_of_spot": 110, "snap": "up"},
+              "type": "call"
+            }
+          ],
+          "name": "Collar 95/110",
+          "underlying": "SPY",
+          "version": 2,
+          "when": {}
+        },
+        "verified": true
+      },
+      {
+        "builtin": "PARTIAL_COVERED_CALL",
+        "description": "SPY with a call 10% above sold on 40% of the shares, rolled monthly.",
+        "id": "cc",
+        "label": "Partial covered call",
+        "spec": {
+          "core": {"pct": 100},
+          "dte": 30,
+          "execution": {"no_quote": "skip", "slippage": 0.05},
+          "legs": [
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 0.4},
+              "side": "sell",
+              "strike": {"pct_of_spot": 110, "snap": "nearest"},
+              "type": "call"
+            }
+          ],
+          "name": "Partial covered call",
+          "underlying": "SPY",
+          "version": 2,
+          "when": {}
+        },
+        "verified": true
+      },
+      {
+        "builtin": "SPY_PUT_SPREAD_COLLAR",
+        "description": "SPY with a put spread (95/80) bought and a call 8% above sold, rolled monthly.",
+        "id": "psc",
+        "label": "Put-spread collar",
+        "spec": {
+          "core": {"pct": 100},
+          "dte": 30,
+          "execution": {"no_quote": "use_last_or_zero", "slippage": 0.05},
+          "legs": [
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 1},
+              "side": "buy",
+              "strike": {"pct_of_spot": 95, "snap": "nearest"},
+              "type": "put"
+            },
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 1},
+              "side": "sell",
+              "strike": {"pct_of_spot": 80, "snap": "nearest"},
+              "type": "put"
+            },
+            {
+              "exit": {"type": "expiry"},
+              "qty": {"per_100_shares": 1},
+              "side": "sell",
+              "strike": {"pct_of_spot": 108, "snap": "nearest"},
+              "type": "call"
+            }
+          ],
+          "name": "Put-spread collar",
+          "underlying": "SPY",
+          "version": 2,
+          "when": {}
+        },
+        "verified": true
+      },
+      {
+        "builtin": null,
+        "description": "SPY only. Add legs and conditions.",
+        "id": "blank",
+        "label": "Blank",
+        "spec": {
+          "core": {"pct": 100},
+          "dte": 30,
+          "execution": {"no_quote": "skip", "slippage": 0.05},
+          "legs": [],
+          "name": "",
+          "underlying": "SPY",
+          "version": 2,
+          "when": {}
+        },
+        "verified": false
+      }
+    ]
+  }
+}

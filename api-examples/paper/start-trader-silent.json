@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/options/paper/start",
+  "sent": {"amount": 80000, "strategy": "SPY_30D_95_110_COLLAR"},
+  "status": 503,
+  "body": {
+    "error": {
+      "code": "paper_unavailable",
+      "message": "The paper trader has not reported for a while, so nothing was sent."
+    }
+  }
+}

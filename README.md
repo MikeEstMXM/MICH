@@ -55,12 +55,12 @@ just check api          # one area: api, web, worker, paper or histdata
 just check-full         # before handover, about 5 min: adds the real-data tests, the worker gates, slow tests and the web production build
 ```
 
-`just` alone lists the commands (install: `~/.local/bin/just`). Both commands print one line per area, details only for failures, and exit non-zero if anything failed.
+`just examples` rewrites the shared API examples (`api-examples/`, one JSON file per private API answer, checked by the API's, the web's and the trader's tests) from what the API answers now and shows the diff. `just` alone lists the commands (install: `~/.local/bin/just`). Both commands print one line per area, details only for failures, and exit non-zero if anything failed.
 A missing prerequisite (venv, `paper/vendor`, `web/node_modules`, real data) is reported with the command that fixes it. `paper/scripts/e2e.py` (a real paper account, market hours) is never run by them.
 
 `tests/api/test_real_data.py` runs against the real files (set `MICH_REAL_DATA` to override the path) and is skipped
 if they are missing. Everything else uses a tiny synthetic data folder built by `tests/api/world.py`.
-To test exactly what ships: `docker build --target test -t mich-sim-api-test api && docker run --rm -v ~/data/mich/nasdaq:/data/mich/nasdaq:ro -e MICH_REAL_DATA=/data/mich/nasdaq mich-sim-api-test`.
+To test exactly what ships (from the repo root; the test stages take the shared API examples, `api-examples/`, as a named build context): `docker build --target test --build-context examples=api-examples -t mich-sim-api-test api && docker run --rm -v ~/data/mich/nasdaq:/data/mich/nasdaq:ro -e MICH_REAL_DATA=/data/mich/nasdaq mich-sim-api-test`.
 
 ## API
 

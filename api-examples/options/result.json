@@ -1,0 +1,72 @@
+{
+  "request": "GET /api/options/result?strategy=SPY_30D_95_110_COLLAR&period=2020",
+  "status": 200,
+  "body": {
+    "amount": 10000,
+    "benchmark": {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"},
+    "period": {"id": "2020", "label": "2020"},
+    "range": {"from": "2020-01-01", "sessions": 13, "to": "2020-12-31"},
+    "schema": 1,
+    "series": {
+      "benchmark": [
+        10040.0, 10113.01, 10216.0, 10342.83, 10484.72, 10631.03, 10770.22, 10891.18, 10984.55, 11043.99,
+        11067.12, 11055.91, 11016.46
+      ],
+      "benchmark_drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00101, -0.00458],
+      "dates": [
+        "2020-01-01", "2020-02-03", "2020-03-02", "2020-04-01", "2020-05-01", "2020-06-01", "2020-07-01",
+        "2020-08-03", "2020-09-01", "2020-10-01", "2020-11-02", "2020-12-01", "2020-12-31"
+      ],
+      "drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00301, -0.00856],
+      "portfolio": [
+        10020.0, 10072.82, 10155.26, 10261.02, 10381.27, 10505.37, 10621.91, 10719.96, 10790.42, 10827.23,
+        10828.25, 10795.62, 10735.51
+      ]
+    },
+    "stats": {
+      "benchmark": {
+        "cagr": 0.101719,
+        "cagr_under_year": true,
+        "end_value": 11016.46,
+        "max_drawdown": {
+          "depth": -0.004577,
+          "peak_date": "2020-11-02",
+          "recovery_date": null,
+          "sessions_to_recovery": null,
+          "sessions_to_trough": 2,
+          "trough_date": "2020-12-31"
+        },
+        "sharpe": 20.621501,
+        "total_return": 0.101646,
+        "volatility": 0.091525,
+        "years": 0.9993
+      },
+      "portfolio": {
+        "cagr": 0.073604,
+        "cagr_under_year": true,
+        "end_value": 10735.51,
+        "max_drawdown": {
+          "depth": -0.008564,
+          "peak_date": "2020-11-02",
+          "recovery_date": null,
+          "sessions_to_recovery": null,
+          "sessions_to_trough": 2,
+          "trough_date": "2020-12-31"
+        },
+        "sharpe": 15.114815,
+        "total_return": 0.073551,
+        "volatility": 0.091525,
+        "years": 0.9993
+      }
+    },
+    "strategy": {
+      "description": "Hold SPY, buy a 5% out-of-the-money put and sell a 10% out-of-the-money call every 30 days.",
+      "key": "SPY_30D_95_110_COLLAR",
+      "label": "Collar 95/110",
+      "params": [
+        {"key": "target_dte", "label": "Days to expiry", "value": "30 days"},
+        {"group": "Legs", "key": "put_pct", "label": "Put strike", "value": "95% of SPY"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "request": "POST /api/options/paper/start",
+  "sent": {"amount": 80000, "strategy": "SPY_30D_95_110_COLLAR"},
+  "status": 200,
+  "body": {
+    "amount": 80000.0,
+    "book": 2,
+    "message": "started; the first orders go out at the next run window",
+    "minimum": 73920.4,
+    "note": "",
+    "settings": {"target_dte": 30},
+    "status": "accepted",
+    "strategy": "SPY_30D_95_110_COLLAR"
+  }
+}

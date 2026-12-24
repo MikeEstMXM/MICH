@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/options/paper/reinit",
+  "sent": {"confirm": "reinit"},
+  "status": 409,
+  "body": {
+    "error": {
+      "code": "not_needed",
+      "message": "Re-initialising is only available after an account reset or when the books are out of sync."
+    }
+  }
+}

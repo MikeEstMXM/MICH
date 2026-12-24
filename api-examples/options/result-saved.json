@@ -1,0 +1,75 @@
+{
+  "request": "GET /api/options/result?strategy=MINE_0000000A&period=2020",
+  "status": 200,
+  "body": {
+    "amount": 10000,
+    "benchmark": {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"},
+    "period": {"id": "2020", "label": "2020"},
+    "range": {"from": "2020-01-01", "sessions": 13, "to": "2020-12-31"},
+    "schema": 1,
+    "series": {
+      "benchmark": [
+        10004.0, 10040.73, 10106.84, 10195.93, 10299.1, 10405.74, 10504.52, 10584.68, 10637.32, 10656.58,
+        10640.54, 10591.46, 10515.54
+      ],
+      "benchmark_drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00151, -0.00611, -0.01324],
+      "dates": [
+        "2020-01-01", "2020-02-03", "2020-03-02", "2020-04-01", "2020-05-01", "2020-06-01", "2020-07-01",
+        "2020-08-03", "2020-09-01", "2020-10-01", "2020-11-02", "2020-12-01", "2020-12-31"
+      ],
+      "drawdown": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.00151, -0.00611, -0.01324],
+      "portfolio": [
+        10004.0, 10040.73, 10106.84, 10195.93, 10299.1, 10405.74, 10504.52, 10584.68, 10637.32, 10656.58,
+        10640.54, 10591.46, 10515.54
+      ]
+    },
+    "stats": {
+      "benchmark": {
+        "cagr": 0.05159,
+        "cagr_under_year": true,
+        "end_value": 10515.54,
+        "max_drawdown": {
+          "depth": -0.013236,
+          "peak_date": "2020-10-01",
+          "recovery_date": null,
+          "sessions_to_recovery": null,
+          "sessions_to_trough": 3,
+          "trough_date": "2020-12-31"
+        },
+        "sharpe": 10.709466,
+        "total_return": 0.051554,
+        "volatility": 0.091525,
+        "years": 0.9993
+      },
+      "portfolio": {
+        "cagr": 0.05159,
+        "cagr_under_year": true,
+        "end_value": 10515.54,
+        "max_drawdown": {
+          "depth": -0.013236,
+          "peak_date": "2020-10-01",
+          "recovery_date": null,
+          "sessions_to_recovery": null,
+          "sessions_to_trough": 3,
+          "trough_date": "2020-12-31"
+        },
+        "sharpe": 10.709466,
+        "total_return": 0.051554,
+        "volatility": 0.091525,
+        "years": 0.9993
+      }
+    },
+    "strategy": {
+      "description": "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above.",
+      "key": "MINE_0000000A",
+      "label": "My collar",
+      "params": [
+        {"key": "core", "label": "SPY held", "value": "100%"},
+        {"key": "dte", "label": "Days to expiry", "value": "30 days"},
+        {"key": "leg1", "label": "Leg 1: buy put", "value": "5% below spot, one contract per 100 shares"},
+        {"key": "leg2", "label": "Leg 2: sell call", "value": "10% above spot, one contract per 100 shares"},
+        {"key": "slippage", "label": "Slippage", "value": "0 of the half spread"}
+      ]
+    }
+  }
+}

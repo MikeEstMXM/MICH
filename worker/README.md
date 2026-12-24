@@ -37,7 +37,7 @@ Private: no published port, no internet, no secrets. The API is its only caller 
 ```
 worker/build.sh                      # vendor citronix at the pin + docker build (mich-options-worker:local, context = repo root)
 worker/build.sh --vendor && cd worker && uv sync --python 3.12
-uv run pytest -q                     # synthetic-chain tests always; gate + runner + service tests when CITRONIX_FIXTURES (or the default host path) has the data
+just check worker                    # from the repo root: quick tests; `just check-full worker` adds the real-data gates (all tests need CITRONIX_FIXTURES or the default host path to citronix's fixtures/)
 uv run python scripts/gate_table.py  # the correctness table (about 4 minutes)
 uv run python scripts/gate_b_table.py # QQQ collar via the composer vs citronix's collar logic (needs ~/data/mich/options/QQQ)
 uv run python scripts/gate_b_checks.py # independent checks on real QQQ (benchmark vs bars, a traced cycle): output is docs/qqq-gate-b-checks.md

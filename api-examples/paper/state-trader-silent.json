@@ -6,11 +6,19 @@
     "books": [
       {
         "allocated": 75000.0,
-        "cash": 3200.0,
+        "cash": 2529.8,
         "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
         "code": "SPY_30D_95_110_COLLAR",
         "defaults": {"target_dte": 30},
         "fills": [
+          {
+            "cash": -570.0,
+            "price": 5.7,
+            "qty": 1,
+            "source": "run",
+            "symbol": "SPY270115P00650000",
+            "ts": "2026-12-14T15:32:30Z"
+          },
           {
             "cash": 550.0,
             "price": 5.5,
@@ -34,7 +42,7 @@
         "nav": [
           {"date": "2026-12-14", "kind": "start", "nav": 75000.0, "spy": 700.0},
           {"date": "2026-12-14", "kind": "eod", "nav": 75010.0, "spy": 703.0},
-          {"date": "2026-12-15", "kind": "eod", "nav": 75420.0, "spy": 707.0}
+          {"date": "2026-12-15", "kind": "eod", "nav": 76111.3, "spy": 707.0}
         ],
         "next_run": "2026-12-16T15:05:00+00:00",
         "note": null,
@@ -79,11 +87,43 @@
         "status": "running",
         "stopped": null,
         "stopping_at": null,
-        "value": 75420.0
+        "value": 76111.3
+      },
+      {
+        "allocated": 150000.0,
+        "cash": 151200.5,
+        "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "code": "CONDITIONAL_BXMC",
+        "defaults": {"target_dte": 35},
+        "fills": [],
+        "id": 2,
+        "label": "Conditional covered call",
+        "marks_missing": [],
+        "nav": [
+          {"date": "2026-12-10", "kind": "start", "nav": 150000.0, "spy": 690.0},
+          {"date": "2026-12-11", "kind": "eod", "nav": 150800.0, "spy": 695.0}
+        ],
+        "next_run": null,
+        "note": "stopped by the owner",
+        "positions": [],
+        "settings": {"target_dte": 35},
+        "start_spot": 690.0,
+        "started": "2026-12-10T15:20:00Z",
+        "status": "stopped",
+        "stopped": "2026-12-12T15:10:00Z",
+        "stopping_at": null,
+        "value": 151200.5
       }
     ],
     "citronix_commit": "cccccccccccccccccccccccccccccccccccccccc",
-    "events": [],
+    "events": [
+      {
+        "kind": "book_stopped",
+        "level": "info",
+        "message": "book 2: Conditional covered call stopped",
+        "ts": "2026-12-12T15:10:00Z"
+      }
+    ],
     "generated_at": "2026-12-15T12:00:25Z",
     "minimums": {
       "as_of": "2026-12-15T14:55:00Z",
@@ -101,12 +141,30 @@
     "recent_fills": [
       {
         "book_id": 1,
+        "cash": -570.0,
+        "price": 5.7,
+        "qty": 1,
+        "source": "run",
+        "symbol": "SPY270115P00650000",
+        "ts": "2026-12-14T15:32:30Z"
+      },
+      {
+        "book_id": 1,
         "cash": 550.0,
         "price": 5.5,
         "qty": -1,
         "source": "run",
         "symbol": "SPY270115C00780000",
         "ts": "2026-12-14T15:32:00Z"
+      },
+      {
+        "book_id": 1,
+        "cash": -72450.2,
+        "price": 703.4,
+        "qty": 103,
+        "source": "run",
+        "symbol": "SPY",
+        "ts": "2026-12-14T15:31:00Z"
       }
     ],
     "runs": [

@@ -1,0 +1,2 @@
+# Examples agreed and committed before the API builds them (one name per line, no .json): the page can be built against them now.
+# The API's test then fails nothing; when you add the builder to api/tests/examples_kit.py, take the name off this list.

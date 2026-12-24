@@ -14,5 +14,5 @@ check-full *areas:
     @python3 scripts/check.py full {{areas}}
 
 # rewrite the shared API examples (api-examples/) from what the API answers now, and show the diff
-examples:
-    @python3 scripts/examples.py
+examples *args:
+    @python3 scripts/examples.py {{args}}

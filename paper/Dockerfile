@@ -12,6 +12,9 @@ COPY mich_paper ./mich_paper
 
 # Tests: docker build --target test --build-context examples=api-examples -t mich-paper-test paper && docker run --rm mich-paper-test
 # (from the repo root: the shared API examples live outside this build context, so they come in as a named context and land in /api-examples; only this stage uses it)
+# The named context below replaces this empty stage; without it (a plain build, or the legacy builder) the stage is just empty.
+FROM scratch AS examples
+
 FROM base AS test
 RUN uv sync --frozen --no-install-project
 COPY tests ./tests

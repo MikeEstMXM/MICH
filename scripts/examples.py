@@ -14,7 +14,7 @@ SHOW = 160   # lines of diff to print; the rest is one `git diff api-examples` a
 
 
 def main() -> int:
-    run = subprocess.run(["uv", "run", "--frozen", "--offline", "python", "-W", "ignore", "-m", "tests.examples_regen"], cwd=ROOT / "api")
+    run = subprocess.run(["uv", "run", "--frozen", "--offline", "python", "-W", "ignore", "-m", "tests.examples_regen", *sys.argv[1:]], cwd=ROOT / "api")
     if run.returncode:
         return run.returncode
     status = subprocess.run(["git", "status", "--short", "--", "api-examples"], cwd=ROOT, capture_output=True, text=True).stdout

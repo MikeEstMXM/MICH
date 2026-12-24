@@ -21,9 +21,12 @@ def built(tmp_path_factory):
 
 
 def test_the_examples_folder_is_there_and_every_file_is_built_by_the_kit():
-    """The Docker test image copies the folder to /examples; a file nobody builds, or a name with no file, fails here."""
+    """The Docker test image copies the folder to /api-examples; a file nobody builds (and `pending.txt` does not list), or a name with no file, fails here."""
     assert kit.EXAMPLES.is_dir(), f"{kit.EXAMPLES} is missing: the test build must be able to see the repo's api-examples/ folder"
-    assert kit.on_disk() == set(kit.NAMES), f"files and kit disagree: only on disk {sorted(kit.on_disk() - set(kit.NAMES))}, only in the kit {sorted(set(kit.NAMES) - kit.on_disk())}"
+    wanted, pending = set(kit.NAMES), kit.pending()
+    assert not pending & wanted, f"built by the kit now, so take them off api-examples/pending.txt: {sorted(pending & wanted)}"
+    assert kit.on_disk() == wanted | pending, (f"files and kit disagree: only on disk {sorted(kit.on_disk() - wanted - pending)} (build it in tests/examples_kit.py, or list it in "
+                                               f"api-examples/pending.txt until you do), only in the kit or pending.txt {sorted((wanted | pending) - kit.on_disk())}")
 
 
 @pytest.mark.parametrize("name", kit.NAMES)

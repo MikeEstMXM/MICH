@@ -1,4 +1,7 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DELETE, GET, POST } from "../app/api/[...path]/route";
 import { getOptionsMeta, getOptionsResult, benchName, builtinsOf, hasResult, mineOf, OptionsError, resolveSelection } from "../lib/options";
 import type { OptionsMeta, OptionsResult } from "../lib/options";
 import { ComposeError, deleteStrategy, getRun, getSaved, getTemplates, pollRun, previewSpec, runToResult, saveStrategy, startRun } from "../lib/compose";
@@ -66,15 +69,30 @@ describe("the examples as files", () => {
       expect("sent" in ex, name).toBe(ex.request.startsWith("POST"));
     }
   });
-  it("only ask for routes the proxy lets through", () => {
-    // the allow-list in app/api/[...path]/route.ts, pinned by proxy.test.ts: the private GETs, the POSTs and the one DELETE
-    const get = /^\/api\/options\/(meta|result\?strategy=[A-Z0-9_]+&period=[\w-]+|paper|templates|strategies|run\/[0-9a-f]{16})$/;
-    const post = /^\/api\/options\/(preview|run|strategies|paper\/(start|stop|reinit))$/;
-    const del = /^\/api\/options\/strategies\/MINE_[0-9A-F]{8}$/;
+  it("only ask for routes the proxy lets through (the real route handlers, with the API stubbed)", async () => {
     for (const [name, ex] of Object.entries(all)) {
-      const [method, path] = ex.request.split(" ");
-      expect({ GET: get, POST: post, DELETE: del }[method]?.test(path), `${name}: ${ex.request}`).toBe(true);
+      const m = vi.fn(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+      vi.stubGlobal("fetch", m);
+      const [method, target] = ex.request.split(" ");
+      const url = new URL(target, "http://mich.example"), path = url.pathname.replace(/^\/api\//, "").split("/");
+      const ctx = { params: Promise.resolve({ path }) };
+      const headers = { "cf-access-jwt-assertion": "t", "content-type": "application/json" };
+      const res = method === "GET" ? await GET(new NextRequest(url, { headers }), ctx)
+        : method === "POST" ? await POST(new NextRequest(url, { method, headers, body: JSON.stringify(ex.sent) }), ctx)
+          : await DELETE(new NextRequest(url, { method, headers }), ctx);
+      expect(res.status, `${name}: ${ex.request}`).toBe(200);
+      expect(m, name).toHaveBeenCalledTimes(1);
+      const [to, init] = m.mock.calls[0] as unknown as [string, { method?: string; body?: string }];
+      expect(String(to), name).toContain(`/api/options/${path.slice(1).join("/")}`);
+      expect(init.method ?? "GET", name).toBe(method);
+      if (method === "POST") expect(JSON.parse(init.body as string), name).toEqual(ex.sent);
     }
+  });
+  it("is used by a test: no example file sits in the folder unread (an example agreed first, before its page, is listed in pending.txt)", () => {
+    const pending = new Set(readFileSync(new URL("../../api-examples/pending.txt", import.meta.url), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")));
+    const sources = readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".test.ts")).map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
+    const unused = Object.keys(all).filter((n) => !sources.includes(`api-examples/${n}.json`) && !pending.has(n));
+    expect(unused).toEqual([]);
   });
 });
 
@@ -147,7 +165,7 @@ describe("composer: templates, previews, runs, saved strategies", () => {
   });
   it("a run: queued, then done with its result, or failed with a short reason; a lost one is a 404", async () => {
     const queued = fits<Job>(runQueuedEx.body), done = fits<Job>(runDoneEx.body), failed = fits<Job>(runFailedEx.body);
-    expect([queued.status, done.status, failed.status]).toEqual(["queued", "done", "failed"]);
+    expect([queued.status, done.status, failed.status]).toEqual(["queued", "done", "failed"]);   // `fits` reads status as a string: the words are pinned here
     expect(queued.result).toBeUndefined();
     expect(fits<OptionsResult>(runDoneEx.body.result).period.id).toBe("custom");
     expect(failed.error).toEqual(expect.any(String));
@@ -200,9 +218,25 @@ describe("paper: the state and the answers to Start, Stop and Re-init", () => {
     expect(startView(state, "CONDITIONAL_BXMC")).toEqual({ kind: "paused", why: "room", min: 147834, free: 100000 });
     expect(startView(state, "TREND_PUT_SPREAD")).toEqual({ kind: "paused", why: "unavailable" });
     expect(positionRows(b, "2026-12-15").map((r) => r.name)).toEqual(["SPY", "Put 650", "Call 780", "Cash"]);
-    expect(tradeRows(b).map((t) => t.what)).toEqual(["Sold 1 Call 780", "Bought 103 SPY"]);
-    expect(figures(b)).toMatchObject({ value: 75420, lastDate: "2026-12-15" });
-    expect(figures(b).ret).toBeCloseTo(0.0056, 4);
+    expect(tradeRows(b).map((t) => t.what)).toEqual(["Bought 1 Put 650", "Sold 1 Call 780", "Bought 103 SPY"]);
+    expect(figures(b)).toMatchObject({ value: 76111.3, lastDate: "2026-12-15" });
+    expect(figures(b).ret).toBeCloseTo(0.0148, 4);
+    expect(state.books.map((x) => x.status)).toEqual(["running", "stopped"]);   // a stopped book stays in the list, and is not live
+  });
+  it("only uses the words the page switches on (a union is a plain string to `fits`)", () => {
+    for (const ex of [stateEx, stateSilentEx, stateSyncEx, stateReinitEx]) {
+      const s = fits<PaperState>(ex.body);
+      expect(["ok", "out_of_sync", "needs_reinit"]).toContain(s.status.state);
+      s.books.forEach((b) => expect(["new", "running", "stopping", "stopped"]).toContain(b.status));
+      s.books.flatMap((b) => b.positions).forEach((p) => { expect(["stock", "option"]).toContain(p.kind); expect([null, "call", "put"]).toContain(p.right); });
+    }
+    for (const ex of [strategiesRunningEx, strategiesMixedEx, strategySavedEx]) {
+      const list = "strategies" in ex.body ? ex.body.strategies : [ex.body];
+      list.forEach((s) => Object.values(s.runs).forEach((r) => expect(["pending", "queued", "running", "done", "failed"]).toContain(r.status)));
+    }
+    for (const ex of [previewCollarEx, previewMixEx, previewPscEx, previewQqqEx]) {
+      fits<Preview>(ex.body).legs.forEach((l) => { expect(["buy", "sell"]).toContain(l.side); expect(["put", "call"]).toContain(l.type); });
+    }
   });
   it("its other states pause Start: a silent trader, out of sync, an account to re-initialise", async () => {
     expect(startView(fits<PaperState>(stateSilentEx.body), "CONDITIONAL_BXMC")).toEqual({ kind: "paused", why: "trader" });

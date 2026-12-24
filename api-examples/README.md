@@ -32,7 +32,7 @@ Keys are sorted and short lists stay on one line; floats are rounded to 6 places
   The composer's run and saved-strategy examples need `worker/` in the tree, so they are skipped in the API's Docker test image (the rest run there).
 - **Web:** `web/tests/api-examples.test.ts` (in `just check web`): `fits<Type>(example.body)` does not compile when a type and an example disagree (a missing key, another kind of value),
   `replay(example, () => client())` answers the page's `fetch` with the example and checks the client asked at the address, with the method and the JSON the example says. `tests/compose-draft.test.ts` and `compose-state.test.ts` build their previews from the examples.
-  `tsc` looks at TypeScript string unions as plain strings in a JSON file: which words a union allows is checked by the tests that read them.
+  `tsc` reads TypeScript string unions as plain strings in a JSON file: the words a union allows (statuses, `kind`, `side`) are pinned by the tests that read them. A type may lack keys the API sends and may require keys the API sometimes leaves out (optional ones): only keys a type **requires** are checked. `npm test` alone does not type-check; `just check web` does (`npm run typecheck`). Every example must be read by some web test (a test pins it), and every example's request is sent through the real proxy handlers.
 - **Paper trader:** `paper/tests/test_state_example.py` builds a real snapshot and compares its shape with `paper/state.json`, so the trader writes what the example shows.
 
 ## Change one
@@ -40,6 +40,7 @@ Keys are sorted and short lists stay on one line; floats are rounded to 6 places
 - **Adding a private feature:** root `CLAUDE.md`, "Adding a private feature". Short version: write and commit the example first, then build API and page in parallel against it.
 - **The API changed on purpose:** `just examples` (repo root) rewrites the files from what the API answers now and prints the diff. Read it: the page has to follow every line of it.
 - The API's test shows a diff and the command when an example is out of date. Never edit a result to make a test pass.
+- **Agreed before built:** a new example the API does not build yet goes in `api-examples/pending.txt` (one name per line); the API's test accepts it there, and fails if the name is both there and in the kit. `just examples` lists a file nobody builds and deletes it only with `just examples --prune`.
 
 ## Docker test builds
 

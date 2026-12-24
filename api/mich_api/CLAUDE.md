@@ -2,7 +2,7 @@
 
 FastAPI + DuckDB over the Parquet files, in front of `../mich_engine/` (which it must be the only caller of; the engine never imports from here).
 Catalogue of securities, validation, caps, JSON shaping, and every route: the public simulator, and the 14 private `/api/options/*` routes.
-Tests: `just check api` (`tests/api/test_examples.py` pins every private answer to its example in `../api-examples/`). Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
+Tests: `just check api` (`tests/api/test_examples.py` pins every private answer (sentiment excepted) to its example in `../api-examples/`). Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
 
 ## Public API rules
 

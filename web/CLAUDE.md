@@ -17,7 +17,7 @@ The API's answers are tested against the shared examples in `../api-examples/` (
 
 ## The proxy: `app/api/[...path]/route.ts`
 
-The browser only talks to this host; the proxy forwards to `API_URL`. It is an allow-list; anything else is a 404. `tests/proxy.test.ts` pins the list, and a new private route needs the same row there and in the API (`api/mich_api/CLAUDE.md`), and its example in `api-examples/` (`tests/api-examples.test.ts` checks every example's address against this list).
+The browser only talks to this host; the proxy forwards to `API_URL`. It is an allow-list; anything else is a 404. `tests/proxy.test.ts` pins the list, and a new private route needs the same row there and in the API (`api/mich_api/CLAUDE.md`), and its example in `api-examples/` (`tests/api-examples.test.ts` sends every example's request through the real route handlers).
 
 - **GET:** the public `meta`, `range`, `symbols`, `securities`, `backtest`; the private `options/{meta,result,paper,templates,strategies,sentiment}` and `options/run/<16 hex>`. It forwards `CF-Connecting-IP` always, and `Cf-Access-Jwt-Assertion` for the private ones only. It neither checks nor strips the token: the API checks it.
 - **POST** (private, JSON only, same origin, token forwarded): `options/paper/{start,stop,reinit}` (4 KB) and `options/{preview,run,strategies}` (16 KB). **DELETE:** `options/strategies/MINE_XXXXXXXX`. Nothing public can be POSTed or deleted.

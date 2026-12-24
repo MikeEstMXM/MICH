@@ -14,6 +14,9 @@ RUN npm run build
 # Test image: `docker build --target test --build-context examples=api-examples -t mich-sim-web-test web && docker run --rm mich-sim-web-test`
 # (run from the repo root: the shared API examples live outside this build context, so they come in as a named context and land in /api-examples,
 # where the tests import them from. Types and tests: `npm run typecheck` covers tests/, which the production build's tsconfig leaves out.)
+# The named context below replaces this empty stage; without it (a plain build, or the legacy builder) the stage is just empty.
+FROM scratch AS examples
+
 FROM deps AS test
 WORKDIR /app
 COPY . .

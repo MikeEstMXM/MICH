@@ -225,7 +225,7 @@ def web_stages(mode):
     stage1 = [Job("web", "tests", ["npm", "test", "--silent"], base, "vitest"),
               Job("web", "typecheck", ["npm", "run", "typecheck", "--silent"], base, "plain")]
     stages = [stage1]
-    if mode == "full":  # after the type check: both write web/tsconfig.tsbuildinfo
+    if mode == "full":  # after the type check: both write a tsbuildinfo file (`web/tsconfig.tsbuildinfo`, `tsconfig.tests.tsbuildinfo`)
         stages.append([Job("web", "build", ["npm", "run", "build", "--silent"], base, "plain")])
     return stages
 

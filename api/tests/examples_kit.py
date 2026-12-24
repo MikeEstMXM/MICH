@@ -132,6 +132,12 @@ def on_disk() -> set[str]:
     return {p.relative_to(EXAMPLES).with_suffix("").as_posix() for p in EXAMPLES.rglob("*.json")}
 
 
+def pending() -> set[str]:
+    """Examples agreed and committed before the API builds them (`api-examples/pending.txt`, one name per line): the page can be built against them now."""
+    f = EXAMPLES / "pending.txt"
+    return {ln.strip() for ln in f.read_text().splitlines() if ln.strip() and not ln.startswith("#")} if f.is_file() else set()
+
+
 @contextmanager
 def clock_and_ids():
     """The paper bridge on a fixed clock with counting command ids (00..01, 00..02, ...) and a short wait for the trader's answer."""
@@ -247,21 +253,34 @@ def paper_state(**over) -> dict:
         "strategies": {"SPY_30D_95_110_COLLAR": {"label": "Collar 95/110", "defaults": {"target_dte": 30}},
                        "CONDITIONAL_BXMC": {"label": "Conditional covered call", "defaults": {"target_dte": 35}},
                        "TREND_PUT_SPREAD": {"label": "Trend put spread", "defaults": {"sma_window": 100}}},
-        "books": [{
-            "id": 1, "code": "SPY_30D_95_110_COLLAR", "label": "Collar 95/110", "status": "running", "started": "2026-12-14T15:20:00Z", "stopped": None,
-            "allocated": 75000.0, "cash": 3200.0, "value": 75420.0, "marks_missing": [], "settings": {"target_dte": 30}, "defaults": {"target_dte": 30},
-            "citronix_commit": COMMIT, "start_spot": 700.0, "next_run": "2026-12-16T15:05:00+00:00", "stopping_at": None,
-            "positions": [
-                {"symbol": "SPY", "kind": "stock", "right": None, "strike": None, "expiry": None, "qty": 103, "avg_price": 703.4, "mark": 707.1, "value": 72831.3},
-                {"symbol": "SPY270115C00780000", "kind": "option", "right": "call", "strike": 780.0, "expiry": "2027-01-15", "qty": -1, "avg_price": 5.5, "mark": 5.1, "value": -510.0},
-                {"symbol": "SPY270115P00650000", "kind": "option", "right": "put", "strike": 650.0, "expiry": "2027-01-15", "qty": 1, "avg_price": 5.7, "mark": 5.9, "value": 590.0}],
-            "nav": [{"date": "2026-12-14", "nav": 75000.0, "spy": 700.0, "kind": "start"}, {"date": "2026-12-14", "nav": 75010.0, "spy": 703.0, "kind": "eod"},
-                    {"date": "2026-12-15", "nav": 75420.0, "spy": 707.0, "kind": "eod"}],
-            "fills": [{"ts": "2026-12-14T15:32:00Z", "symbol": "SPY270115C00780000", "qty": -1, "price": 5.5, "cash": 550.0, "source": "run"},
-                      {"ts": "2026-12-14T15:31:00Z", "symbol": "SPY", "qty": 103, "price": 703.4, "cash": -72450.2, "source": "run"}],
-            "note": None}],
-        "recent_fills": [{"ts": "2026-12-14T15:32:00Z", "book_id": 1, "symbol": "SPY270115C00780000", "qty": -1, "price": 5.5, "cash": 550.0, "source": "run"}],
-        "events": [], "runs": [{"id": 1, "day": "2026-12-14", "kind": "decide", "trigger": "schedule", "started_at": "2026-12-14T15:05:00Z", "finished_at": "2026-12-14T15:06:10Z", "status": "ok"}],
+        "books": [
+            {
+                "id": 1, "code": "SPY_30D_95_110_COLLAR", "label": "Collar 95/110", "status": "running", "started": "2026-12-14T15:20:00Z", "stopped": None,
+                "allocated": 75000.0, "cash": 2529.8, "value": 76111.3, "marks_missing": [], "settings": {"target_dte": 30}, "defaults": {"target_dte": 30},
+                "citronix_commit": COMMIT, "start_spot": 700.0, "next_run": "2026-12-16T15:05:00+00:00", "stopping_at": None,
+                "positions": [
+                    {"symbol": "SPY", "kind": "stock", "right": None, "strike": None, "expiry": None, "qty": 103, "avg_price": 703.4, "mark": 707.1, "value": 72831.3},
+                    {"symbol": "SPY270115C00780000", "kind": "option", "right": "call", "strike": 780.0, "expiry": "2027-01-15", "qty": -1, "avg_price": 5.5, "mark": 5.1, "value": -510.0},
+                    {"symbol": "SPY270115P00650000", "kind": "option", "right": "put", "strike": 650.0, "expiry": "2027-01-15", "qty": 1, "avg_price": 5.7, "mark": 5.9, "value": 590.0}],
+                "nav": [{"date": "2026-12-14", "nav": 75000.0, "spy": 700.0, "kind": "start"}, {"date": "2026-12-14", "nav": 75010.0, "spy": 703.0, "kind": "eod"},
+                        {"date": "2026-12-15", "nav": 76111.3, "spy": 707.0, "kind": "eod"}],
+                "fills": [{"ts": "2026-12-14T15:32:30Z", "symbol": "SPY270115P00650000", "qty": 1, "price": 5.7, "cash": -570.0, "source": "run"},
+                          {"ts": "2026-12-14T15:32:00Z", "symbol": "SPY270115C00780000", "qty": -1, "price": 5.5, "cash": 550.0, "source": "run"},
+                          {"ts": "2026-12-14T15:31:00Z", "symbol": "SPY", "qty": 103, "price": 703.4, "cash": -72450.2, "source": "run"}],
+                "note": None,
+            },
+            {   # a book that was stopped: no positions, its final value, the day it stopped
+                "id": 2, "code": "CONDITIONAL_BXMC", "label": "Conditional covered call", "status": "stopped", "started": "2026-12-10T15:20:00Z", "stopped": "2026-12-12T15:10:00Z",
+                "allocated": 150000.0, "cash": 151200.5, "value": 151200.5, "marks_missing": [], "settings": {"target_dte": 35}, "defaults": {"target_dte": 35},
+                "citronix_commit": COMMIT, "start_spot": 690.0, "next_run": None, "stopping_at": None, "positions": [],
+                "nav": [{"date": "2026-12-10", "nav": 150000.0, "spy": 690.0, "kind": "start"}, {"date": "2026-12-11", "nav": 150800.0, "spy": 695.0, "kind": "eod"}],
+                "fills": [], "note": "stopped by the owner",
+            }],
+        "recent_fills": [{"ts": "2026-12-14T15:32:30Z", "book_id": 1, "symbol": "SPY270115P00650000", "qty": 1, "price": 5.7, "cash": -570.0, "source": "run"},
+                         {"ts": "2026-12-14T15:32:00Z", "book_id": 1, "symbol": "SPY270115C00780000", "qty": -1, "price": 5.5, "cash": 550.0, "source": "run"},
+                         {"ts": "2026-12-14T15:31:00Z", "book_id": 1, "symbol": "SPY", "qty": 103, "price": 703.4, "cash": -72450.2, "source": "run"}],
+        "events": [{"ts": "2026-12-12T15:10:00Z", "level": "info", "kind": "book_stopped", "message": "book 2: Conditional covered call stopped"}],
+        "runs": [{"id": 1, "day": "2026-12-14", "kind": "decide", "trigger": "schedule", "started_at": "2026-12-14T15:05:00Z", "finished_at": "2026-12-14T15:06:10Z", "status": "ok"}],
         "schedule": {"decide_at_et": None, "next_run": "2026-12-16T15:05:00+00:00"},
     }
     st.update(over)
@@ -400,6 +419,7 @@ def composer_worker_examples(tmp: Path) -> dict:
     try:
         # a run of a spec, then one that fails
         started = r.call("POST", "/api/options/run", {"spec": COLLAR_PREVIEW, "from": "2020-01-02", "to": "2020-12-31"})
+        started["body"].update(status="queued", started_at=None, run_s=None)   # whether the worker had taken the job when the answer was made is a race
         out["composer/run-queued"] = started
         job = started["body"]["id"]
         fake_ids[job] = "0000000000000001"

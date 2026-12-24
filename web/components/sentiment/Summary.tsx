@@ -13,7 +13,7 @@ export function Summary({ doc, onGo, onFind }: { doc: Sentiment; onGo: (symbol: 
     <>
       <section className="sent-sum" aria-label="Summary">
         <p className="meta">{joinMeta([`Prices ${day(doc.as_of, true)}`, doc.positioning_as_of ? `Funds ${day(doc.positioning_as_of)}` : null])}</p>
-        <h1>{HEADING[s.state]}</h1>
+        <h1>{HEADING}</h1>
         {ok && (
           <div className="lean" role="img" aria-label={leanLabel(s.lean!)}>
             <span className={s.state === "safety" ? "on" : ""}>safety</span>

@@ -236,7 +236,8 @@ describe("the summary", () => {
   it("says the page's own words and draws the lean marker", () => {
     const m = txt(html(h(Summary, { doc: doc(), onGo: noop, onFind: noop })));
     expect(m).toContain("Prices 23 Dec 2026 \u00b7 Funds 21 Dec");
-    expect(m).toContain("Leaning to safety");
+    expect(m).toContain("Market futures");
+    expect(m).not.toMatch(/Leaning|Mixed|No reading/);
     expect(m).toContain("Name, code or ETF");
     const raw = html(h(Summary, { doc: doc(), onGo: noop, onFind: noop }));
     expect(raw).toContain('style="left:34.375%"');
@@ -244,14 +245,16 @@ describe("the summary", () => {
     expect(raw).toContain('<span class="on">safety</span>');
     expect(raw).toContain('href="#ES"');
   });
-  it("'No reading' has no lean row; 'Mixed' keeps both end words quiet; the date line drops funds when there are none", () => {
+  it("the heading is the same for every reading; no reading has no lean row; a mixed one keeps both end words quiet; the date line drops funds when there are none", () => {
     const u = html(h(Summary, { doc: doc([], { summary: { state: "unavailable", lean: null, inputs: { ES: null } }, positioning_as_of: null }), onGo: noop, onFind: noop }));
-    expect(txt(u)).toContain("No reading");
+    expect(txt(u)).toContain("Market futures");
+    expect(txt(u)).not.toMatch(/Leaning|Mixed|No reading/);
     expect(u).not.toContain('class="lean"');
     expect(txt(u)).toContain("Prices 23 Dec 2026");
     expect(txt(u)).not.toContain("Funds");
     const mixed = html(h(Summary, { doc: doc([], { summary: { state: "mixed", lean: -0.25, inputs: {} } }), onGo: noop, onFind: noop }));
-    expect(mixed).toContain("Mixed");
+    expect(txt(mixed)).toContain("Market futures");
+    expect(mixed).not.toMatch(/Leaning|Mixed|No reading/);
     expect(mixed).not.toContain('class="on"');
   });
 });

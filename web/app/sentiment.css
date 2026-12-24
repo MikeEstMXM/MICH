@@ -19,7 +19,7 @@
 .sent-sum .meta { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
 .sent-sum h1 { font-family: var(--font-display); font-size: 40px; line-height: 46px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); text-wrap: balance; margin-top: var(--space-1); }
 
-/* The lean as a position between safety and risk. Domain −2…+2; the quiet middle band is "Mixed" (−0.5…+0.5). */
+/* The lean as a position between safety and risk. Domain −2…+2; the quiet middle band is −0.5…+0.5. */
 .lean { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); margin-top: var(--space-4); font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
 .lean .track { position: relative; height: 20px; }
 .lean .track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: color-mix(in srgb, var(--ink) 28%, transparent); }

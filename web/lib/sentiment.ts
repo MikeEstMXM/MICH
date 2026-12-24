@@ -44,7 +44,8 @@ export async function getSentiment(signal?: AbortSignal): Promise<Sentiment> {
 }
 
 // ---------- words and formats ----------
-export const HEADING: Record<LeanState, string> = { risk: "Leaning to risk", safety: "Leaning to safety", mixed: "Mixed", unavailable: "No reading" };
+/** The page title is fixed: it never states a verdict. The marker under it shows the lean (absent when there is no reading). */
+export const HEADING = "Market futures";
 /** The nine markets that make the reading, as the short names the page uses (plan: Risk = stocks + copper, Safety = Treasuries + gold + dollar). */
 export const SHORT: Record<string, string> = { ES: "S&P 500", NQ: "Nasdaq-100", YM: "Dow", RTY: "Russell 2000", HG: "Copper", ZN: "10-year", US: "30-year", GC: "Gold", DX: "Dollar" };
 export const WHY: { label: string; symbols: string[] }[] = [

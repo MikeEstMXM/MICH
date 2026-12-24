@@ -351,8 +351,8 @@ def tally(res, jobs, mode, acc):
         if not job_ok(j, info):
             res["status"] = "fail"
             res["detail"].append((j, failure_detail(j)))
-        if j.kind == "plain" and job_ok(j, info):
-            acc["extras"].append(f"{j.label} ok")
+        if j.kind == "plain":
+            acc["extras"].append(f"{j.label} ok" if job_ok(j, info) else f"{j.label} FAILED")
 
 
 def finish(res, mode, acc):
@@ -469,7 +469,7 @@ def main(argv):
             if a in FULL_NOT_RUN:
                 print(FULL_NOT_RUN[a])
     print(f"total {fmt_secs(total)}  ->  " + ("ALL PASSED" if not bad else "FAILED: " + ", ".join(bad)))
-    if bad:
+    if bad and any(logdir.iterdir()):
         print(f"logs kept: {logdir}")
     else:
         shutil.rmtree(logdir, ignore_errors=True)

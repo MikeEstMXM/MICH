@@ -93,3 +93,32 @@ within days of its expiry, so what Yahoo lists today was saved once, completely,
 * **Not done on purpose.** Years before last year are not probed (5 hits in 216 calls on six markets for 2023-2025, all of them 2025). The `=F` series is not roll-adjusted, so it is only for
   checking and for old history; a roll is a jump in it, never a move. Nothing is scheduled: one-time fill plus on-demand refresh. Yahoo is unofficial; no write path depends on it.
 * **Open.** Whether a nightly refresh should use Yahoo at all once FinzData is tested (card 20). The `ESG` mapping (another Yahoo root, or leave it out). Yahoo's contract bars have no settlement/last distinction we can see.
+
+
+## FinzData and the nightly price job (card 20, 2026-12-24; `mich_futures/prices/`)
+
+Plan v2: the board shows real contracts (ES Mar 2027 at 7,441.50). MarketParquet gives one roll-adjusted series per market, Yahoo has history of what is listed today, FinzData's free plan has
+**every contract of a market, the last 30 days, one call per market**. The job keeps the free window's bars (they are gone from the vendor 30 days later), merges Yahoo history behind them and writes a small board.
+
+* **Terms.** FinzData's terms (finzdata.com/terms, section 4 and 5, read 2026-12-24): the Free plan is "use by one individual, for that individual's own research, including research for their own trading"; we may
+  make our own analysis, charts and signals and share those if the data "cannot reasonably be extracted or reconstructed from what you share"; we may not redistribute, publish or make the data available through another
+  product, feed or service. Personal use is allowed. **The price board must stay behind the owner's login** (`/options`); it shows per-contract prices and daily bars, which are the data itself. Never a public page,
+  never a public API.
+* **What it serves (measured).** 142 markets listed (the site says 139; 13 stopped between 2014 and 2026-02, 3 have no name or asset class). **All 130 markets we hold are on it**, under our own codes (the three we could not name:
+  BFX = Bel 20, FDIV = DivDAX, JB = SGX Mini JGB, now named in `definitions.py`). Live: 129 (JB stopped 2026-02-06). The 12 it lists that we do not hold are all dead: CPO, FBTM, FID, FNMY, FOAM, JG, L, NK, RU, ST, TWN, ZK (last bars
+  2014-2024), so there is no market to add. The same codes as MarketParquet, down to settlement-only index series with zero volume (BFX, FDIV, PSI, FTDX, GSCI), so MarketParquet and FinzData probably share an upstream:
+  their agreement says little about accuracy. Yahoo is the independent check.
+* **Shape.** `GET /v1/futures/daily?root=ES` returns every contract (ES: 13, CL: 36, NG: 37; far contracts with volume 0 are settlement prices), last 30 days, `status` final or **preliminary for the newest two sessions** (the newest
+  also has open interest 0). Preliminary bars are replaced the next nights; a final bar can still be corrected. Dates arrive as `2026-12-23T00:00:00`.
+* **Limits.** 1,000 calls a day in the header, 60 a minute (answer 429 `rate limit`, retry in ~25 s), and an **hourly block**: after about 215 calls in 25 minutes (including the 429s) every call answered 429 `Limit reached` with
+  `Retry-After` 749 s, and the next block 3,591 s, while `x-ratelimit-remaining` still said 778. A night needs 131 calls, 1.6 s apart, so it stays under both; the client waits out a short `Retry-After` and stops on a long one. Dead end: fetching all
+  142 roots at 0.3 s intervals (my own test) produced exactly this block.
+* **Agreement.** FinzData against Yahoo, same contract and day: 9,377 of 9,538 shared closes identical, 93 within 0.02 %, 49 within 0.1 %, 19 further apart: **every difference above 0.1 % is a Yahoo bar flagged `partial`** (a frozen
+  morning snapshot of a shortened session), so FinzData's settlement is the right one there. FinzData against MarketParquet (the vendor's raw close vs the contract it sits on): see the card report.
+* **Rules in the code** (`resolve.py`, `board.py`, `store.py`): FinzData wins; Yahoo fills older days only where it agrees on the days both have (one disagreeing day per ten shared is tolerated), never its `partial`/`spike` bars, never a market whose mapping is
+  a `mismatch` (ESG); a contract is a (market, expiry month) because the vendors' codes differ (E6H27 / 6EH27). The change is against the same contract's previous close and only when that is the market's previous session; the most
+  active contract is the live one with the highest volume on its last bar (a thin back month on a part-sent day cannot take the front's place); a contract is dropped when it stops, with one session of grace only where it cannot have expired.
+* **Size for a phone.** Opening payload `board.json` ~42 KB (8 KB gzipped) for 122-130 markets; a market's detail file is fetched when opened (median 17 KB, largest ~190 KB for natural gas with 71 expiries and 12 years of its most active contract).
+* **Not done on purpose.** The Yahoo `=F` front series (not roll-adjusted) is not in the board; the history chart is the most active contract's own bars. No MarketParquet fallback in the board (it has no per-contract price); markets with a
+  single price source are listed in `_audit.json`. No timer, no web, no API route. The store is written right after the merge, before the build, because the free window is only 30 days.
+* **Open.** When the newest bar appears after the close (card report); whether the Yahoo backup should also refresh every night (it only runs for markets FinzData fails). Open interest on the board is blank for the newest session by design.

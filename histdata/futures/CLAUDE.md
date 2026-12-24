@@ -1,4 +1,4 @@
-# histdata/futures: the sentiment data job
+# histdata/futures: the sentiment data job and the contract-price jobs
 
 Daily futures bars (MarketParquet free window; key in `~/sysop/secrets/marketparquet.env`, read inside the process only, never printed) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, served by the private `/options/sentiment` page
 (`api/mich_api/CLAUDE.md` "Sentiment", `web/components/sentiment/CLAUDE.md`). Commands, steps, outputs and the `sentiment.json` shape: `README.md`; the vendor roll step, spike bars and the identity of the 130 symbols: `docs/decisions.md`.
@@ -13,3 +13,19 @@ Status: `~/data/mich/status/futures_update.json`. Tests: `just check histdata`.
 - CFTC: match on the contract market code; current-name codes only have reports since 2022; datasets `gpe5-46if` (TFF) and `72hh-3qpy` (disaggregated); Socrata may answer an error object with HTTP 200; report dates are not always weekly.
 - Write order matters: serialise `sentiment.json` in memory before writing anything; `sentiment.json` is written last; read the status file after taking the lock; refuse partial newest days, not only few symbols overall.
 - No warnings, flags or caveat text may reach the page: the API trims the job's `flags` and other fields on purpose, and the page shows its own words.
+
+## Yahoo history (`mich_futures/yahoo/`, branch feat/futures-prices; `README.md` "Yahoo history", `docs/decisions.md`)
+
+Front-month series and every listed contract Yahoo still has, saved once to `~/data/mich/futures/yahoo/` (`python -m mich_futures.yahoo`, resumable, ~95 min first run). Unofficial endpoint: sequential, 1.2 s apart, honest `mich-futures/0.1` User-Agent (urllib's default gets 429), stop after 3 rate limits. The mapping to our markets is proven by price (`markets.json`), never by name; ESG is a mismatch.
+Partial (09:30 snapshot) bars are kept with a flag and never used for prices. A reviewer subagent must never call Yahoo.
+
+## The contract-price job (`mich_futures/prices/`; nightly command: `python -m mich_futures.nightly` = the v1 job above, then this one)
+
+FinzData (free key in `~/sysop/secrets/finzdata.env`, read in-process, only in the `X-API-Key` header) -> `~/data/mich/futures/finzdata/` (store) and `prices/` (`board.json` + `<version>/<SYM>.json` for the API). Commands, outputs and definitions: `README.md` "Nightly contract prices"; why: `docs/decisions.md` "FinzData and the nightly price job".
+
+- **Terms: personal use only.** The prices are the vendor's data; they stay behind the login. Never a public page or API.
+- **Call budget.** 131 calls a night, 1.6 s apart. A burst (even of 429s) earns an hour's block while `x-ratelimit-remaining` is still high: never loop on 429, never probe by hand during a block, test with `--markets ES,CL --no-backup`. A reviewer subagent must never call the vendor.
+- Free window = 30 days: **the store is written before the build**, so a failing build cannot lose a night's bars. The newest two sessions are `preliminary` (the newest also has open interest 0) and are replaced; a `final` bar is only corrected by a different `final`.
+- Join sources on (market, expiry month), never on the vendor's code. Change is against the same contract's previous close only. Most active = highest volume on a contract's own last bar. `expiry` is the contract month (energy contracts stop the month before).
+- `board.json` is written last; `<version>/` folders are content hashes (the board names the one to read); `_audit.json` inside a version folder is not for the API. No flags or warning words in the served documents; the positioning block is cut to the fields the API serves.
+- Yahoo is only a backup here (`yahoo/run.py` for markets FinzData failed on) and may never make the job fail.

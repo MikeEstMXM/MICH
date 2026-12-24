@@ -121,13 +121,18 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .sgroup:first-child { margin-top: 0; }
   .sgroup-head h2 { font-size: 28px; line-height: 34px; scroll-margin-top: 140px; }
   .mkt { scroll-margin-top: 140px; }   /* the sticky bar has no scroll-padding on desktop (sim.css) */
+  .mopen .chart.sent { height: 220px; }   /* the stacked chart spans the whole results column here: 168 px read flat */
 }
+/* Below the one-line row the open market stacks: the panel's own bottom rule closes it, so the last fact drops its rule
+   (as the last Also listed row does) instead of drawing a second line 24 px above it. */
+@media (max-width: 1359px) { .mopen .side-facts > .facts:last-child > .fact:last-child { border-bottom: 0; } }
 /* The phone's two-line row serves every width up to 1359: before that the results column is too narrow for one line per market
-   (the one-line row needs about 820 px; at 960-1359 it scrolled sideways and wrapped names to four lines). The open market's chart
+   (the one-line row needs about 820 px; at 960-1359 it scrolled sideways and wrapped names to four lines). Its fixed columns are
+   kept tight (64 trend, 48 ETF, 64 per move, 96 funds, 112 strip, 12 gaps) so names get about 215 px at 1360 and none wrap at 1440. The open market's chart
    and facts sit side by side only where the row is one line too; below that they stack. */
 @media (min-width: 1360px) {
   /* One line per market: trend | name code | ETF | Day | Week | Month | Funds | 3 years */
-  .mcols, .mkt { grid-template-columns: 80px minmax(0, 1fr) 56px repeat(3, var(--sent-num-w)) 112px 120px; column-gap: var(--space-4); }
+  .mcols, .mkt { grid-template-columns: 64px minmax(0, 1fr) 48px repeat(3, 64px) 96px 112px; column-gap: var(--space-3); }
   .mcols .d-only { display: block; }
   .mcols .th-t { visibility: visible; }
   .mkt { grid-template-areas: "t nm etf d1 d5 d21 fu fu"; align-items: center; min-height: 52px; padding: var(--space-2) 0; }
@@ -135,7 +140,7 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .mkt .nm .c { display: inline; margin-left: var(--space-2); font-family: var(--font-mono); font-size: 14px; color: var(--ink-muted); }
   .mkt .sub { display: none; }
   .mkt .etf { grid-area: etf; display: block; font-family: var(--font-mono); font-size: 15px; color: var(--ink-muted); }
-  .mkt .fu { display: grid; grid-template-columns: 112px 120px; column-gap: var(--space-4); font-size: 15px; opacity: 1; }
+  .mkt .fu { display: grid; grid-template-columns: 96px 112px; column-gap: var(--space-3); font-size: 15px; opacity: 1; }
   .mkt .fu .fw { display: none; }
   .mkt .fu .nt { text-align: right; }
   .mkt .fu .rk { display: inline-flex; align-items: center; gap: var(--space-3); justify-content: flex-end; }
@@ -143,8 +148,7 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .rank { width: 64px; }
   .rank::after { box-shadow: 63px 0 0 color-mix(in srgb, var(--ink) 30%, transparent); }
 
-  .mopen { display: grid; grid-template-columns: minmax(0, 1fr) 360px; column-gap: var(--space-12); padding: var(--space-4) 0 var(--space-8) 96px; }
-  .mopen .chart.sent { height: 220px; }
+  .mopen { display: grid; grid-template-columns: minmax(0, 1fr) 360px; column-gap: var(--space-12); padding: var(--space-4) 0 var(--space-8) 76px; }   /* 76 = trend column + gap: indented to the name */
   .mopen .facts { display: block; margin-top: var(--space-2); }
   .mopen .facts .fact:first-child { border-top: 1px solid var(--border); }
   .mopen .facts .fact:nth-child(2) { border-top: 0; }

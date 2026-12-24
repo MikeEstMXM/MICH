@@ -1,4 +1,7 @@
-"""The public, read-only HTTP surface. GET only; no endpoint writes anything or returns bulk bar data."""
+"""The HTTP surface. The public routes are GET only and read-only: no endpoint writes anything or returns bulk bar data.
+
+The private /api/options/* routes (Cloudflare Access JWT checked here on every request) are the only ones that accept POST or DELETE:
+the paper-trading commands and the composer. The list and the rules are in api/mich_api/CLAUDE.md."""
 from __future__ import annotations
 
 import json

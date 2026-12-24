@@ -11,7 +11,7 @@ from typing import Mapping, Sequence
 
 @dataclass(frozen=True, slots=True)
 class Bar:
-    """One session of *adjusted* prices (splits and dividends folded in, see CLAUDE.md)."""
+    """One session of *adjusted* prices (splits and dividends folded in, see the root CLAUDE.md, "Data facts")."""
 
     open: float
     high: float

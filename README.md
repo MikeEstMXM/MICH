@@ -7,15 +7,18 @@ trading strategies (momentum, moving-average cross, mean reversion ...) can be a
 Public, no login, read-only. Live at mich.g1zoolu.com once @system-manager has deployed it.
 
 ```
-api/                 Python 3.12: mich_engine (the simulator) and mich_api (FastAPI + DuckDB over the Parquet files)
+api/                 Python 3.12: mich_engine (the simulator), mich_api (FastAPI + DuckDB over the Parquet files), mich_composer (composer spec, shared with worker/), scripts/ (options pre-run)
+worker/              mich-options-worker: runs composed options strategies through citronix (private)
+paper/               mich-paper-trader: runs citronix strategies in an Alpaca paper account (private)
 web/                 Next.js + Tailwind UI to the MikeEstMXM design system (vendored in web/ds, version in web/ds/VERSION)
 deploy/              compose.example.yaml for @system-manager
-histdata/            Offline tools that built the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership)
+histdata/            Offline tools that build and refresh the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership, daily update, futures sentiment data)
 archive/dashboard/   The old personal portfolio dashboard (Next.js + FastAPI), kept for reference and for the
                      mich-web / mich-api containers that still build from it
 justfile, scripts/   `just check` / `just check-full`: the one way to run every test (scripts/check.py)
 docs/decisions.md    What was chosen and why, dead ends, known limits
-CLAUDE.md            Working notes for Claude Code and humans: data facts, engine rules, how to extend
+CLAUDE.md            Working notes for Claude Code and humans: the root file has the rules that hold everywhere and the data facts;
+                     each folder (api/mich_engine, api/mich_api, api/mich_composer, api/scripts, worker, paper, web, histdata/*) has its own
 ```
 
 ## How it works
@@ -194,5 +197,5 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_WORKER_CACHE` / `MICH_WORKER_JOB_TIMEOUT_S` / `MICH_WORKER_MAX_QUEUE` | worker | `/cache` / `240` / `30` | Results cache directory (writable), per-job timeout, waiting jobs allowed |
 | `API_URL` | web | `http://mich-sim-api:8000` | Where the web container proxies `/api/*` |
 
-There are no secrets (the Access AUD tag and team domain are identifiers, not credentials). Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the
+The API and web containers hold no secrets (the Access AUD tag and team domain are identifiers, not credentials); the paper trader reads an Alpaca paper key file (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`), and the host jobs read their own env files. Data is refreshed daily by `histdata/daily` (`uv run python -m mich_daily`, see its README; the status file is `~/data/mich/status/daily_update.json`); restart the API afterwards, it picks up new files at the
 next restart because the catalogue cache is keyed on the data files.

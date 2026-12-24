@@ -72,4 +72,4 @@ MICH_PAPER_KEY_FILE=... PYTHONPATH=.:vendor/citronix uv run python scripts/e2e.p
 `scripts/e2e.py` needs the market open between 10:00 and 15:00 ET, a flat account, and costs about $50 of paper money in spreads.
 
 Deploy shape: see `deploy/compose.example.yaml` (service `mich-paper-trader`). Roll back: Stop every book (closes the positions), stop
-the container; `books.db` stays. Decisions and traps: `docs/decisions.md` (Paper trading) and the root `CLAUDE.md`.
+the container; `books.db` stays. Decisions: `docs/decisions.md` (Paper trading). Rules and traps: `paper/CLAUDE.md`.

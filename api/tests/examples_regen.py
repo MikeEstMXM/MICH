@@ -7,6 +7,7 @@ Without the worker (a tree with no `worker/`) the composer's run and saved-strat
 from __future__ import annotations
 
 import json
+import logging
 import sys
 
 from . import examples_kit as kit
@@ -14,6 +15,7 @@ from . import examples_kit as kit
 
 def main(argv: list[str]) -> int:
     check = "--check" in argv
+    logging.disable(logging.WARNING)   # the worker logs the failures the examples make on purpose
     built = kit.build_all()
     changed, wrote = [], 0
     for name, ex in built.items():

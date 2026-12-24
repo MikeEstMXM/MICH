@@ -46,7 +46,8 @@ FETCH_BUDGET_S = 600       # the fetching stops after this long (the scheduled u
 GAP_SESSIONS = 10          # missing sessions are looked for in the newest ten only
 BACKUP_MAX_CALLS = 200
 KEEP_VERSIONS = 3
-CARRY = ("last_date", "markets", "roots_fetched")
+CARRY = ("last_date", "markets", "roots_fetched", "finz_blocked_until_utc")
+REFETCH_DAYS = 7           # a night asks only for the last week of a market we already hold (the newest two sessions change; a full window is 30 days)
 _VERSION_DIR = re.compile(r"^[0-9a-f]{16}$")
 
 
@@ -79,9 +80,17 @@ def live_roots(roots: list[dict]) -> list[str]:
     return [root for root, d in dated if (newest - d).days <= LIVE_DAYS]
 
 
-def order(symbols: list[str]) -> list[str]:
-    head = [s for s in HEADLINE_SYMBOLS if s in symbols]
-    return head + sorted(s for s in symbols if s not in head)
+def order(symbols: list[str], newest: dict[str, str] | None = None) -> list[str]:
+    """Stalest market first (one never fetched = oldest), headline markets first among equals: if a night is cut short by a rate limit,
+    the next one starts where this one stopped instead of refreshing the same markets again."""
+    newest = newest or {}
+    head = {s: i for i, s in enumerate(HEADLINE_SYMBOLS)}
+    return sorted(symbols, key=lambda s: (newest.get(s, ""), head.get(s, len(head)), s))
+
+
+def start_for(newest: str | None) -> str | None:
+    """From which day to ask for a market we already hold (None = its whole 30-day window)."""
+    return (date.fromisoformat(newest) - timedelta(days=REFETCH_DAYS)).isoformat() if newest else None
 
 
 def session_gaps(fresh_by_root: dict[str, list[dict]]) -> dict[str, list[str]]:
@@ -130,8 +139,12 @@ def _sentiment() -> dict | None:
     return d if d.get("markets") else None
 
 
+def _blocked_until(seconds: int | None, now: datetime) -> str:
+    return (now + timedelta(seconds=seconds or 3600)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Client, backup=yahoo_backup, only: list[str] | None = None,
-        use_backup: bool = True, budget_s: float = FETCH_BUDGET_S, clock=time.monotonic) -> int:
+        use_backup: bool = True, budget_s: float = FETCH_BUDGET_S, clock=time.monotonic, now: datetime | None = None) -> int:
     t0 = time.time()
     today = today or datetime.now(timezone.utc).date()
     fdir, pdir, sdir = config.finz_dir(), config.prices_dir(), config.status_dir()
@@ -151,7 +164,7 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
           **{k: prev[k] for k in CARRY if k in prev}}
     try:
         try:
-            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock)
+            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now or datetime.now(timezone.utc))
         except Exception as e:
             st["state"] = "failed"
             st["errors"].append(f"{e.__class__.__name__}: {e}")
@@ -176,15 +189,30 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
             lock.close()
 
 
-def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock) -> None:
+def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock, now: datetime) -> None:
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
+    blocked = st.get("finz_blocked_until_utc")
+    if blocked and blocked > now.strftime("%Y-%m-%dT%H:%M:%SZ"):
+        raise finzlib.FinzError(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
+    st["finz_blocked_until_utc"] = None
     client = make_client()
-    roots = [r for r in client.roots() if isinstance(r, dict) and r.get("root")]
+    try:
+        raw_roots = client.roots()
+    except finzlib.FinzLimit as e:
+        st["finz_blocked_until_utc"] = _blocked_until(e.retry_after, now)
+        raise
+    roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
     if not roots:
         raise finzlib.FinzError("FinzData lists no markets")
     live = live_roots(roots)
-    targets = order([r for r in live if not only or r in only])
+    stored = storelib.load(fdir / "contract_bars.parquet")
+    prev_markets = st.get("markets")
+    root_newest: dict[str, str] = {}
+    for (sym, _, d) in stored:
+        if d > root_newest.get(sym, ""):
+            root_newest[sym] = d
+    targets = order([r for r in live if not only or r in only], root_newest)
     unserved = sorted(s for s in held if s not in live)
     if unserved:
         st["warnings"].append("no live FinzData market for: " + ",".join(unserved))
@@ -205,8 +233,9 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             st["warnings"].append(f"time budget of {budget_s}s used up after {i} markets; the rest keep their last bars")
             break
         try:
-            raw = client.daily(root)
+            raw = client.daily(root, start_for(root_newest.get(root)))
         except finzlib.FinzLimit as e:
+            st["finz_blocked_until_utc"] = _blocked_until(e.retry_after, now)
             not_fetched = targets[i:]
             st["warnings"].append(f"rate limited after {i} markets ({e}); the rest keep their last bars")
             break
@@ -235,8 +264,6 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     fresh = [b for bars in fresh_by_root.values() for b in bars]
     fresh_newest = max(b["date"] for b in fresh)
 
-    stored = storelib.load(fdir / "contract_bars.parquet")
-    prev_markets = st.get("markets")
     stored_newest = max((k[2] for k in stored), default=None)
     if stored_newest and fresh_newest < stored_newest:
         raise finzlib.FinzError(f"the vendor window ends {fresh_newest}, before our stored data ({stored_newest}); refusing")

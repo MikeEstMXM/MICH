@@ -38,7 +38,11 @@ class FinzError(RuntimeError):
 
 
 class FinzLimit(FinzError):
-    """The key is rate limited and the wait is longer than we are willing to sleep (or retries ran out)."""
+    """The key is rate limited and the wait is longer than we are willing to sleep (or retries ran out). `retry_after` = seconds, if known."""
+
+    def __init__(self, message: str, retry_after: int | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def read_key(path: Path | None = None) -> str:
@@ -118,7 +122,7 @@ class Client:
             if status == 429:
                 wait = int(h.get("retry-after", "0") or 0) if h.get("retry-after", "0").isdigit() else 0
                 if wait > self.max_wait:
-                    raise FinzLimit(f"{path}: rate limited, retry after {wait}s (more than the {int(self.max_wait)}s we wait)")
+                    raise FinzLimit(f"{path}: rate limited, retry after {wait}s (more than the {int(self.max_wait)}s we wait)", wait)
                 last = "429"
                 self._sleep(max(wait, 2 ** attempt * 5) + 1)
                 continue
@@ -135,8 +139,9 @@ class Client:
     def roots(self) -> list[dict]:
         return self.get_json("/v1/futures/roots")["data"]
 
-    def daily(self, root: str) -> list[dict]:
-        return self.get_json("/v1/futures/daily", {"root": root})["data"]
+    def daily(self, root: str, start: str | None = None) -> list[dict]:
+        """Every contract of the market; with `start` (YYYY-MM-DD) only the bars from that date on (a much smaller answer)."""
+        return self.get_json("/v1/futures/daily", {"root": root, **({"start": start} if start else {})})["data"]
 
 
 # ---- rows ----

@@ -219,3 +219,13 @@ def test_a_missing_open_interest_stays_none():
     r = row()
     r["open_interest"] = None
     assert finz.parse_rows("ES", [r], None)[0][0]["open_interest"] is None
+
+
+def test_daily_with_a_start_date_asks_for_less_and_a_limit_error_says_how_long():
+    c, f, _ = client(ok([row()]))
+    c.daily("ES", "2026-12-16")
+    assert f.urls == ["https://api.finzdata.com/v1/futures/daily?root=ES&start=2026-12-16"]
+    c, _, _ = client((429, {"Retry-After": "3591"}, b""))
+    with pytest.raises(finz.FinzLimit) as e:
+        c.daily("ES")
+    assert e.value.retry_after == 3591

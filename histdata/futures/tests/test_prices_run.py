@@ -31,20 +31,21 @@ def roots_for(data):
 class FakeClient:
     def __init__(self, data, fail=(), limit_after=None, roots=None):
         self.data, self.fail, self.limit_after, self._roots = data, set(fail), limit_after, roots
-        self.calls, self.remaining, self.asked = 0, 900, []
+        self.calls, self.remaining, self.asked, self.starts = 0, 900, [], {}
 
     def roots(self):
         self.calls += 1
         return self._roots if self._roots is not None else roots_for(self.data)
 
-    def daily(self, root):
+    def daily(self, root, start=None):
         if self.limit_after is not None and len(self.asked) >= self.limit_after:
-            raise finz.FinzLimit("rate limited, retry after 3591s")
+            raise finz.FinzLimit("rate limited, retry after 3591s", 3591)
         self.asked.append(root)
+        self.starts[root] = start
         self.calls += 1
         if root in self.fail:
             raise finz.FinzError(f"/v1/futures/daily: failed (HTTP 500)")
-        return self.data[root]
+        return [r for r in self.data[root] if not start or r["date"][:10] >= start]
 
 
 @pytest.fixture
@@ -127,6 +128,7 @@ def test_a_failed_run_keeps_the_last_good_output_and_exits_one(env):
 
 
 def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
+    from datetime import datetime, timezone
     fut, st = env
     go()
     data = vendor()
@@ -364,3 +366,48 @@ def test_the_positioning_block_served_has_no_job_fields(env):
     board = json.loads((fut / "prices" / "board.json").read_text())
     d = json.loads((fut / "prices" / board["version"] / "ES.json").read_text())
     assert set(d["positioning"]) <= {"side", "net_pct", "percentile", "change_pts", "report_date", "participant"}
+
+
+def test_a_market_we_already_hold_is_asked_for_only_its_last_week_and_a_new_one_for_everything(env):
+    fut, st = env
+    _, first = go()
+    assert set(first.starts.values()) == {None}
+    data = vendor()
+    data["XYZ"] = [vendor_row("XYZ", "XYZH27", d, 10 + i, 5, 5) for i, d in enumerate(D)]
+    _, second = go(data=data)
+    assert second.starts["ES"] == "2026-12-16" and second.starts["XYZ"] is None
+    assert prun.start_for(None) is None and prun.start_for("2026-12-23") == "2026-12-16"
+
+
+def test_the_stalest_market_is_fetched_first_so_a_cut_short_night_does_not_starve_the_last_ones(env):
+    fut, st = env
+    from datetime import datetime, timezone
+    go(client=FakeClient(vendor(), limit_after=2), now=datetime(2026, 12, 23, 6, 30, tzinfo=timezone.utc))               # ES and NQ arrive, CL does not
+    _, fc = go(client=FakeClient(vendor(), limit_after=1), now=datetime(2026, 12, 24, 6, 30, tzinfo=timezone.utc))      # next night: CL has nothing stored, so it goes first
+    assert fc.asked == ["CL"]
+    assert prun.order(["ES", "ZC", "CL", "NQ"], {"ES": "2026-12-23", "ZC": "2026-12-20", "NQ": "2026-12-23"}) == ["CL", "ZC", "ES", "NQ"]
+
+
+def test_a_rate_limit_block_is_remembered_and_the_next_run_does_not_call_during_it(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    t0 = datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc)
+    code, _ = go(client=FakeClient(vendor(), limit_after=1), now=t0)
+    s = status(st)
+    assert code == 1 and s["finz_blocked_until_utc"] == "2026-12-24T23:00:51Z"
+    fc = FakeClient(vendor())
+    code, _ = go(client=fc, now=datetime(2026, 12, 24, 22, 30, tzinfo=timezone.utc))
+    assert code == 1 and fc.calls == 0 and "blocked this key until 2026-12-24T23:00:51Z" in status(st)["errors"][0]
+    code, fc2 = go(client=FakeClient(vendor()), now=datetime(2026, 12, 24, 23, 2, tzinfo=timezone.utc))
+    assert code == 0 and status(st)["finz_blocked_until_utc"] is None
+
+
+def test_a_rate_limit_on_the_market_list_is_remembered_too(env):
+    from datetime import datetime, timezone
+
+    class Blocked(FakeClient):
+        def roots(self):
+            raise finz.FinzLimit("rate limited, retry after 3521s", 3521)
+    fut, st = env
+    code, _ = go(client=Blocked(vendor()), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
+    assert code == 1 and status(st)["finz_blocked_until_utc"] == "2026-12-24T22:59:41Z"

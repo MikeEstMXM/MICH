@@ -214,3 +214,30 @@ describe("API proxy: the composer", () => {
     expect((await del(["options", "strategies", "MINE_0A1B2C3D"])).status).toBe(502);
   });
 });
+
+describe("API proxy: sentiment", () => {
+  it("GET options/sentiment forwards the Access token like the other private reads and passes the answer back", async () => {
+    const m = stubApi();
+    const r = await call(["options", "sentiment"], "http://x/api/options/sentiment", { "cf-access-jwt-assertion": "tok", "cf-connecting-ip": "1.2.3.4" });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("private, no-store");
+    expect(sent(m).url).toBe("http://mich-sim-api:8000/api/options/sentiment?");
+    expect(sent(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+    expect(sent(m).headers["cf-connecting-ip"]).toBe("1.2.3.4");
+  });
+  it("passes the API's 401 and its 503 through", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"unauthorized"}}', { status: 401, headers: { "content-type": "application/json" } })));
+    expect((await call(["options", "sentiment"], "http://x/api/options/sentiment")).status).toBe(401);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"sentiment_unavailable"}}', { status: 503, headers: { "content-type": "application/json", "retry-after": "30" } })));
+    const r = await call(["options", "sentiment"], "http://x/api/options/sentiment");
+    expect(r.status).toBe(503);
+    expect(r.headers.get("retry-after")).toBe("30");
+  });
+  it("opens nothing beneath it, and never POSTs or DELETEs it", async () => {
+    const m = stubApi();
+    for (const p of [["options", "sentiment", "x"], ["options", "sentiment", ".."], ["sentiment"]]) expect((await call(p, "http://x/api/" + p.join("/"))).status).toBe(404);
+    expect((await post(["options", "sentiment"], "{}")).status).toBe(404);
+    expect((await del(["options", "sentiment"])).status).toBe(404);
+    expect(m).not.toHaveBeenCalled();
+  });
+});

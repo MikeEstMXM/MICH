@@ -197,9 +197,10 @@ class Trader:
         return counts
 
     def _unresolved_orders(self) -> list[sqlite3.Row]:
-        """Orders of ours that may exist at Alpaca although we do not hold their Alpaca id: sent without an answer ('planned'),
-        or given up after Alpaca said 'not found' for two minutes ('unsent', still looked for during two days)."""
-        recent = (self.now() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        """Orders of ours that may exist at Alpaca although we do not hold their Alpaca id: sent without an answer ('planned'), or
+        given up after Alpaca said 'not found' for two minutes ('unsent'). Ours are day orders, so an 'unsent' one that is more
+        than a day old can no longer fill (sync_orders still asks for it for two days, to settle its row)."""
+        recent = (self.now() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return self.store.q("SELECT * FROM orders WHERE alpaca_id IS NULL AND (status='planned' OR (status='unsent' AND created_at > ?)) ORDER BY id", recent)
 
     def _in_flux(self, symbol: str) -> bool:
@@ -250,6 +251,15 @@ class Trader:
                    "It is booked as soon as its order is identified; until then the books are out of sync with Alpaca." + (" For @ledger." if late else ""),
                    activity=a)
         return "hold", None
+
+    def _heal(self) -> bool:
+        """After orders were settled (cancelled, booked) outside sync(): ask again about held fills and re-check the books, so a
+        flag raised only because of them is cleared. True if the books match Alpaca."""
+        s = self.store
+        if s.one("SELECT 1 FROM activities WHERE handled='held' LIMIT 1") is None:
+            return not s.flag("out_of_sync")
+        self._retry_held()
+        return bool(self.reconcile()["ok"])
 
     def _retry_held(self) -> None:
         """Ask again about the fills kept back (from their stored payloads; no new request for activities)."""
@@ -455,7 +465,7 @@ class Trader:
     def _settle_open_orders(self) -> bool:
         """Cancel every order of ours that is still working and book what filled. False if something is still open."""
         for o in self._open_orders():
-            if o["alpaca_id"]:
+            if o["alpaca_id"] and o["status"] not in TERMINAL:   # (a filled order whose booking is pending is booked below, not cancelled)
                 try:
                     self.client.cancel_order(o["alpaca_id"])
                 except AlpacaError as e:
@@ -641,6 +651,8 @@ class Trader:
             return "market_closed"
         if not self._settle_open_orders():
             return "open_orders"
+        if stops_only and self._heal():   # the flag was only a fill held for an order that settling has just cleared
+            stops_only = False
         books = [b for b in s.live_books() if only is None or b["id"] in only]
         if stops_only:
             books = [b for b in books if b["status"] == "stopping" and self.stop_blocked_reason(b["id"]) is None]
@@ -797,7 +809,7 @@ class Trader:
     def finalise_stops(self) -> None:
         """A stopping book with nothing left to close hands its cash back to the unallocated pool."""
         s = self.store
-        open_books = {int(k) for o in self._open_orders() for k in json.loads(o["requests"])}
+        open_books = {int(k) for o in [*self._open_orders(), *self._unresolved_orders()] for k in json.loads(o["requests"])}
         for b in s.q("SELECT * FROM books WHERE status='stopping'"):
             if s.positions(b["id"]) or b["id"] in open_books:
                 continue
@@ -904,6 +916,7 @@ class Trader:
             raise Refused("no running book with that id")
         if not self._settle_open_orders() and any(str(row["id"]) in json.loads(o["requests"]) for o in self._open_orders()):
             raise Refused("this book has an order that is still working at Alpaca; try again in a minute")
+        self._heal()
         if (s.flag("out_of_sync") or s.flag("needs_reinit")) and s.positions(row["id"]):
             why = "the paper account was reset; re-init first" if s.flag("needs_reinit") else self.stop_blocked_reason(row["id"])
             if why:

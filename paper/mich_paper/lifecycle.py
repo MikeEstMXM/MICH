@@ -3,6 +3,10 @@
 * FILL of one of our orders: already booked from the order itself; checked against it, never booked twice.
 * FILL of an order we did not send (Alpaca's expiry-day liquidation, a manual trade): allocated to the books that hold the
   position it reduces, pro rata; whatever no book holds is an event and will show up as out_of_sync at the reconciliation.
+* FILL whose order id we do not know while one of our own orders has no Alpaca id yet (its submit answer was lost and the
+  lookup by client_order_id has not worked): the trader's `identify` callback asks Alpaca whose order it is. Ours -> the order
+  is linked and booked from the order (once, by engine.sync_orders). Unknown -> the fill is HELD (`handled='held'`): not booked
+  anywhere, kept with its payload, tried again at every sync however old it gets, and counted by the reconciliation.
 * OPASN / OPEXC (assignment / exercise): the option leaves the books that hold it and the shares and cash that go with it
   (strike x 100 per contract) are booked to the same books. OPEXP: the option leaves every book that holds it at price 0.
   OPTRD is the share leg of an assignment or exercise: recorded, not booked a second time.
@@ -61,24 +65,35 @@ def holders_of(store: Store, symbol: str, sign: int) -> dict[int, int]:
     return out
 
 
-def process(store: Store, activities: list[dict], *, init_ts: str, event: Callable[..., None]) -> dict:
-    """Handle every activity not seen before, oldest first. Returns counts by outcome."""
+def held_activities(store: Store) -> list[dict]:
+    """Fills kept back until their order is identified (payload as Alpaca sent it)."""
+    return [json.loads(r["payload"]) for r in store.q("SELECT payload FROM activities WHERE handled='held' ORDER BY ts, id")]
+
+
+def process(store: Store, activities: list[dict], *, init_ts: str, event: Callable[..., None],
+            identify: Callable[[dict], tuple[str, int | None]] | None = None) -> dict:
+    """Handle every activity not seen before, oldest first. Returns counts by outcome.
+
+    `identify(fill)` decides about a FILL whose order id is not one of ours: ("own", order row id), ("foreign", None) or
+    ("hold", None). Without it every such fill is foreign (the old rule)."""
     counts: dict[str, int] = {}
     own_orders = {r["alpaca_id"]: r["id"] for r in store.q("SELECT id, alpaca_id FROM orders WHERE alpaca_id IS NOT NULL")}
-    for a in sorted((x for x in activities if x.get("id")), key=lambda x: (_sort_dt(_ts(x)), str(x["id"]))):
+    todo = {a["id"]: a for a in held_activities(store)}   # a held fill is retried from its stored payload, however old
+    todo.update({a["id"]: a for a in activities if a.get("id")})
+    for a in sorted(todo.values(), key=lambda x: (_sort_dt(_ts(x)), str(x["id"]))):
         seen = store.one("SELECT handled FROM activities WHERE id=?", a["id"])
-        if seen and seen["handled"] != "error":
+        if seen and seen["handled"] not in ("error", "held"):
             continue   # (a row that could not be booked is tried again at every sync until it falls out of the overlap window)
         typ = a.get("activity_type", "?")
         ts = _ts(a)
         store.x("SAVEPOINT act")
         try:
-            how = _handle(store, a, typ, ts, init_ts, own_orders, event)
+            how = _handle(store, a, typ, ts, init_ts, own_orders, event, identify)
             store.x("RELEASE act")
         except Exception as e:  # noqa: BLE001 - an unreadable row is recorded and raised, never allowed to block the rest
             store.x("ROLLBACK TO act")
             store.x("RELEASE act")
-            how = "error"
+            how = "held" if seen and seen["handled"] == "held" else "error"   # a held fill must not drop out of its retry
             event("critical", "activity_unreadable", f"could not book account activity {typ} {a.get('id')}: {type(e).__name__}: {e}. "
                   "The books will not match Alpaca until this is looked at.", activity=a)
         if seen:
@@ -90,11 +105,11 @@ def process(store: Store, activities: list[dict], *, init_ts: str, event: Callab
     return counts
 
 
-def _handle(store: Store, a: dict, typ: str, ts: str, init_ts: str, own_orders: dict, event) -> str:
+def _handle(store: Store, a: dict, typ: str, ts: str, init_ts: str, own_orders: dict, event, identify=None) -> str:
     if _dt(ts) < _dt(init_ts):
         return "pre_init"
     if typ == "FILL":
-        return _fill(store, a, ts, own_orders, event)
+        return _fill(store, a, ts, own_orders, event, identify)
     if typ in ("OPASN", "OPEXC"):
         return _assign_or_exercise(store, a, typ, ts, event)
     if typ == "OPEXP":
@@ -116,9 +131,16 @@ def _handle(store: Store, a: dict, typ: str, ts: str, init_ts: str, own_orders: 
     return "unhandled"
 
 
-def _fill(store: Store, a: dict, ts: str, own_orders: dict, event) -> str:
+def _fill(store: Store, a: dict, ts: str, own_orders: dict, event, identify=None) -> str:
     if a.get("order_id") in own_orders:
         return "own_fill"
+    if identify is not None:
+        verdict, order_row = identify(a)
+        if verdict == "own":
+            own_orders[a["order_id"]] = order_row   # the order now has its Alpaca id; engine.sync_orders books the fill from the order
+            return "own_fill"
+        if verdict == "hold":
+            return "held"
     sym = a["symbol"]
     q = int(float(a["qty"]))
     price = float(a["price"])

@@ -22,6 +22,7 @@ from .db import Store, mult, now_iso
 from .market import Market, MarketDataError, Quote, fetch_market, mark_quotes, quote_of, spot_from_snapshot
 from .planner import (OrderPiece, UNDERLYING, account_coverage_ok, coverage_problems, incremental_split, make_cid, net,
                       option_limit, pieces_for, short_call_contracts, split_fill, stock_limit)
+from .valuation import value_positions
 from .strategies import (CATALOG, BookView, Plan, citronix_commit, label_of, minimum_allocation, normalise_settings,
                          plan_book)
 
@@ -179,10 +180,58 @@ class Trader:
         acts = self.client.get_activities(after=after)
         init_ts = s.get("init_at") or "1970-01-01T00:00:00Z"
         with s.tx():
-            counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event)
+            counts = lifecycle.process(s, acts, init_ts=init_ts, event=self.event, identify=self._identify_fill)
             if acts:
                 s.set("activity_cursor", max((lifecycle._ts(a) for a in acts), key=lifecycle._sort_dt))
         return counts
+
+    def _unresolved_orders(self) -> list[sqlite3.Row]:
+        """Orders of ours that may exist at Alpaca although we do not hold their Alpaca id: sent without an answer ('planned'),
+        or given up after Alpaca said 'not found' for two minutes ('unsent', still looked for during two days)."""
+        recent = (self.now() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return self.store.q("SELECT * FROM orders WHERE alpaca_id IS NULL AND (status='planned' OR (status='unsent' AND created_at > ?)) ORDER BY id", recent)
+
+    def _identify_fill(self, a: dict) -> tuple[str, int | None]:
+        """A FILL activity whose order id is not one of ours. While one of our own orders has no Alpaca id (its submit answer was
+        lost, its lookup by client_order_id failed) the fill may be that order's, so it is never called foreign on a guess:
+        ask Alpaca for the order the fill belongs to and compare its client_order_id with ours.
+        ("own", id): linked, booked from the order by sync_orders. ("foreign", None): no order of ours can be it.
+        ("hold", None): cannot tell yet; kept and retried at every sync."""
+        try:
+            sym, side = a.get("symbol"), "buy" if str(a.get("side", "")).startswith("buy") else "sell"
+            qty = int(float(a.get("qty") or 0))
+            unresolved = self._unresolved_orders()
+            already_held = self.store.one("SELECT 1 FROM activities WHERE id=? AND handled='held'", a.get("id")) is not None
+            if not any(o["symbol"] == sym and o["side"] == side and o["qty"] >= qty for o in unresolved) and not (already_held and not a.get("order_id")):
+                return "foreign", None
+            order_id = a.get("order_id")
+            if not order_id:   # nothing to look up: stays held for good (a fill of ours must never be released as foreign later)
+                return self._hold(a, "the fill names no order")
+            try:
+                alp = self.client.get_order(order_id)
+            except AlpacaError as e:   # includes 'not found': a lookup that fails is a reason to wait, not to guess
+                return self._hold(a, f"Alpaca would not say whose order {order_id} is ({e})")
+            mine = next((o for o in unresolved if o["cid"] == alp.get("client_order_id")), None)
+            if mine is None:
+                return "foreign", None
+            self._record_order_state(mine["id"], alp)
+            self.event("info", "fill_identified", f"fill {a.get('id')} belongs to our order {mine['cid']} (submit answer had been lost)")
+            return "own", int(mine["id"])
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong, the fill stays held rather than being booked on a guess
+            return self._hold(a, f"{type(e).__name__}: {e}")
+
+    def _hold(self, a: dict, why: str) -> tuple[str, int | None]:
+        age = None
+        try:
+            age = (self.now() - lifecycle._dt(lifecycle._ts(a))).total_seconds()
+        except Exception:  # noqa: BLE001
+            pass
+        late = age is not None and age > 3600
+        self.event("critical" if late else "warning", "fill_held",
+                   f"fill {a.get('id')} ({a.get('side')} {a.get('qty')} {a.get('symbol')}) is held, not booked: {why}. "
+                   "It is booked as soon as its order is identified; until then the books are out of sync with Alpaca." + (" For @ledger." if late else ""),
+                   activity=a)
+        return "hold", None
 
     def sync_orders(self) -> None:
         """Pick up fills of our own orders that arrived after the run (partial fills, slow fills) and settle unsent ones."""
@@ -226,7 +275,8 @@ class Trader:
         fills_n = s.one("SELECT COUNT(*) n FROM fills WHERE source IN ('run','foreign_fill')")["n"]
         new_fills = fills_n - int(s.get("recon_fill_count") or 0)
         tol = 2.0 + 0.05 * max(new_fills, 0)
-        res = {"ok": not diffs and abs(drift) <= tol, "position_diffs": diffs, "cash_drift": drift, "tolerance": round(tol, 2),
+        held = s.one("SELECT COUNT(*) n FROM activities WHERE handled='held'")["n"]   # fills kept back until their order is identified
+        res = {"ok": not diffs and abs(drift) <= tol and not held, "held_fills": held, "position_diffs": diffs, "cash_drift": drift, "tolerance": round(tol, 2),
                "alpaca_cash": float(acct["cash"]), "books_cash": round(book_cash, 2), "unallocated": round(s.unallocated, 2)}
         if res["ok"]:
             if drift:
@@ -242,6 +292,8 @@ class Trader:
                 why.append("positions differ: " + ", ".join(f"{k} books {v['books']} alpaca {v['alpaca']}" for k, v in sorted(diffs.items())[:6]))
             if abs(drift) > tol:
                 why.append(f"cash differs by {drift:+.2f} (tolerance {tol:.2f})")
+            if held:
+                why.append(f"{held} fill(s) held until their order is identified")
             msg = "; ".join(why)
             if not s.flag("out_of_sync") or s.get("flag_out_of_sync_reason") != msg:
                 self.event("critical", "out_of_sync", f"books do not match Alpaca: {msg}. Start is blocked. For @ledger.", **res)
@@ -264,6 +316,13 @@ class Trader:
     # ---- orders: send, wait, book ---------------------------------------------------------------------------------
     def _apply_order_state(self, order_id: int, alp: dict) -> None:
         """Record Alpaca's view of one of our orders and book any new fills to the books."""
+        row = self._record_order_state(order_id, alp)
+        if row["filled_qty"] > row["booked_qty"]:
+            self._book_fills(row, alp)
+
+    def _record_order_state(self, order_id: int, alp: dict) -> sqlite3.Row:
+        """Store Alpaca's id, status and filled quantity for one of our orders; nothing is booked here (an order whose
+        filled_qty is ahead of its booked_qty is booked by the next sync_orders)."""
         s = self.store
         row = s.one("SELECT * FROM orders WHERE id=?", order_id)
         filled = int(float(alp.get("filled_qty") or 0))
@@ -271,9 +330,7 @@ class Trader:
         status = alp.get("status", row["status"])
         s.x("UPDATE orders SET alpaca_id=?, status=?, filled_qty=?, filled_avg=?, updated_at=? WHERE id=?",
             alp["id"], status, filled, avg or None, now_iso(), order_id)
-        row = s.one("SELECT * FROM orders WHERE id=?", order_id)
-        if filled > row["booked_qty"]:
-            self._book_fills(row, alp)
+        return s.one("SELECT * FROM orders WHERE id=?", order_id)
 
     def _book_fills(self, row: sqlite3.Row, alp: dict) -> None:
         s = self.store
@@ -842,10 +899,8 @@ class Trader:
         qs = mark_quotes(self.client, syms)
         for sym in syms:
             q = qs.get(sym)
-            if q is None:
-                self.event("warning", "mark_missing", f"no quote for {sym}: marked at its entry price")
-                row = s.one("SELECT avg_price FROM positions WHERE symbol=? LIMIT 1", sym)
-                marks[sym] = row["avg_price"] if row else 0.0
+            if q is None:   # left out of the marks: valuation.py values it at each book's own entry price and says so
+                self.event("warning", "mark_missing", f"no quote for {sym}: valued at its entry price")
             else:
                 marks[sym] = q.mid
         return spot, marks, {}
@@ -866,9 +921,7 @@ class Trader:
         spot, marks, _ = self._marks(books, close=True)
         out = {}
         for b in books:
-            pos = s.position_rows(b["id"])
-            stock = pos[UNDERLYING]["qty"] * spot if UNDERLYING in pos else 0.0
-            opt = sum(r["qty"] * 100 * marks[sym] for sym, r in pos.items() if is_option(sym))
+            stock, opt, _missing = value_positions(s.position_rows(b["id"]), marks)
             nav = b["cash"] + stock + opt
             s.x("INSERT INTO nav(book_id,day,kind,spot,cash,stock_value,option_value,nav) VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(book_id,day,kind) DO UPDATE SET spot=excluded.spot, cash=excluded.cash, stock_value=excluded.stock_value, "

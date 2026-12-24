@@ -5,7 +5,7 @@
 default:
     @just --list --unsorted
 
-# quick check while building (about 1 min): api, web, worker, paper, histdata. Or name areas: just check api web
+# quick check while building (about 1.5 min): api, web, worker, paper, histdata. Or name areas: just check api web
 check *areas:
     @python3 scripts/check.py quick {{areas}}
 

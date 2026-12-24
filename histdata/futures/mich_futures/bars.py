@@ -28,6 +28,7 @@ import pyarrow.parquet as pq
 MIN_BLOCK = 3            # consecutive rewritten dates that make a roll re-base rather than a correction
 FACTOR_AGREE = 2e-3      # rewritten dates agree on R within this (relative; the vendor rounds prices)
 REL_TOL = 2e-4           # a close moved by less than this (relative) is not "rewritten"
+MIN_TICKS = 5            # a re-base must move the price by more than this many rounding steps
 
 Raw = tuple[float, float, float, float, float]
 Stored = dict[str, tuple[Raw, float]]            # date -> (raw bar, g)
@@ -52,10 +53,11 @@ def _step(values: list[float]) -> float:
 
 
 def _runs(overlap: list[str], ratio: dict[str, float]) -> list[list[str]]:
-    """Runs of >= MIN_BLOCK consecutive overlapping dates that were all changed by about the same factor, oldest first."""
+    """Runs of >= MIN_BLOCK consecutive overlapping dates that were all changed by about the same factor (each within
+    FACTOR_AGREE of the run's FIRST ratio, so a slow drift does not chain), oldest first."""
     runs, cur = [], []
     for d in overlap:
-        if d in ratio and (not cur or abs(ratio[d] / ratio[cur[-1]] - 1) < FACTOR_AGREE):
+        if d in ratio and (not cur or abs(ratio[d] / ratio[cur[0]] - 1) < FACTOR_AGREE):
             cur.append(d)
         else:
             if len(cur) >= MIN_BLOCK:
@@ -76,27 +78,30 @@ def merge_symbol(symbol: str, stored: Stored, fresh: dict[str, Raw]) -> tuple[St
     step = _step([fresh[d][3] for d in overlap] + [stored[d][0][3] for d in overlap])
     ratio = {d: fresh[d][3] / stored[d][0][3] for d in overlap
              if stored[d][0][3] and abs(fresh[d][3] - stored[d][0][3]) > max(REL_TOL * abs(stored[d][0][3]), 1.5 * step)}
-    runs = _runs(overlap, ratio)
+    # a roll moves prices by far more than a few ticks; smaller revisions that happen to line up are corrections
+    runs = [r for r in _runs(overlap, ratio)
+            if abs(median(ratio[d] for d in r) - 1) * abs(stored[r[0]][0][3]) > MIN_TICKS * step]
     if not runs:
         return new, None
-    if len(runs) == 1:
-        block = runs[0]
-        factor, first = median(ratio[d] for d in block), min(block)
-        older = [d for d in new if d < first]
+    oldest = overlap[0]
+    if len(runs) >= 2 and runs[0][0] == oldest:
+        # the vendor re-based the whole window in pieces: its window is internally right. Older bars join it at the oldest
+        # date: they take (how much that date moved) / (the factor we had given it).
+        factor = ratio.get(oldest, 1.0) / new[oldest][1]
+        older = [d for d in new if d < oldest]
+        for d in overlap:
+            new[d] = (new[d][0], 1.0)
         for d in older:
             bar, g = new[d]
             new[d] = (bar, g * factor)
-        return new, Rebase(symbol, factor, first, max(block), len(older))
-    # the vendor re-based the whole window in pieces: its window is internally right
-    oldest = overlap[0]
-    factor = ratio.get(oldest, 1.0)
-    older = [d for d in new if d < oldest]
-    for d in overlap:
-        new[d] = (new[d][0], 1.0)
+        return new, Rebase(symbol, factor, overlap[0], overlap[-1], len(older), "whole-history")
+    block = runs[-1]                                                    # the newest run is the roll; any other run is a correction
+    factor, first = median(ratio[d] for d in block), min(block)
+    older = [d for d in new if d < first]
     for d in older:
         bar, g = new[d]
         new[d] = (bar, g * factor)
-    return new, Rebase(symbol, factor, overlap[0], overlap[-1], len(older), "whole-history")
+    return new, Rebase(symbol, factor, first, max(block), len(older))
 
 
 def merge(stored: dict[str, Stored], fresh: dict[str, dict[str, Raw]]) -> tuple[dict[str, Stored], list[Rebase]]:
@@ -119,12 +124,17 @@ def adjusted(stored: dict[str, Stored]) -> dict[str, dict[str, Raw]]:
     return out
 
 
+def _ok(x) -> bool:
+    return x is not None and x == x and x not in (float("inf"), float("-inf")) and x > 0
+
+
 def rows_to_bars(rows) -> dict[str, dict[str, Raw]]:
     out: dict[str, dict[str, Raw]] = {}
     for sym, d, o, h, l, c, v in rows:
-        if c is None or c <= 0:
-            continue                       # the vendor drops zero or negative prices itself; be safe
-        out.setdefault(sym, {})[d] = (o, h, l, c, v or 0.0)
+        if not _ok(c):
+            continue                       # the vendor drops zero or negative prices itself; NaN, inf and None are refused here
+        o, h, l = (x if _ok(x) else c for x in (o, h, l))
+        out.setdefault(sym, {})[d] = (o, h, l, c, v if _ok(v) else 0.0)
     return out
 
 

@@ -46,3 +46,9 @@ def test_merge_new_wins_and_history_is_oldest_first(tmp_path):
     p = tmp_path / "c.parquet"
     p.write_bytes(cftc.to_parquet_bytes(m))
     assert cftc.from_parquet(p) == m and cftc.from_parquet(tmp_path / "none.parquet") == []
+
+
+def test_an_error_object_from_socrata_is_a_cftc_error_not_a_crash(monkeypatch):
+    monkeypatch.setattr(cftc, "_get_json", lambda url, tries=4: {"error": True, "message": "Query coordinator error"})
+    with pytest.raises(cftc.CftcError):
+        cftc.fetch(date(2026, 12, 24))

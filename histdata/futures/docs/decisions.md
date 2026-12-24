@@ -22,7 +22,12 @@
   and moves the 50-day average by 0.2-0.4 %; the trend labels did not change (flat/flat/down either way). Other markets were not checked
   one by one (CL/NG/GC are rounded to the tick, so the grid trick shows nothing). Treat trends as slightly approximate until the next roll
   of each market passes through the job. The roll table is a paid feature (Complete Archive, $79 once); it would fix this exactly.
+* Safety rules in the merge (from the independent review): a re-base must move the price by more than 5 rounding steps and all its dates must agree within 0.2 % of the
+  run's first ratio (so tick-sized revisions and slow drifts are corrections); the newest run is the roll, other runs are corrections; the whole-history case joins older bars
+  with (ratio at the oldest date) / (factor it already had). NaN, inf, None prices and rows dated after tomorrow are dropped; a partial newest day (< 20 symbols) is refused.
 * One-bar vendor spikes (G on 2026-11-09 printed 1229.87 between 87.5 and 88.0) are dropped from every number (`flags.bad_bars`).
+
+* A spike on the **newest** bar cannot be told from a real move until the next bar arrives, so it goes into that day's last close, moves and trend and is dropped a day later.
 
 ## Stale prices
 `flags.repeats` (>= 25 % of the last 60 changes are zero, or 3+ unchanged in a row) shows, `flags.stale` withholds the trend (trend = null): 3+ unchanged
@@ -43,6 +48,7 @@ in the plan's list, plus NIY/NKD (same index, yen vs dollar quote; linked NIY ->
   "change since the previous report" is not always exactly a week. Thin contracts report irregularly (XAI 110 reports in four years): their percentile is null.
 * Participants follow the plan (Asset Manager for financial futures incl. currencies, Leveraged Funds for VIX, Managed Money for commodities). Not changed here,
   but note Asset Managers are structurally long Treasuries (ZN net +51 % of OI, 98th percentile) so the side rarely flips there.
+* `positioning.stale` marks markets whose last report is 3+ weeks older than the newest (NKD 2026-12-08, ZO 2026-11-10 today).
 * No mapping where the CFTC has no matching market: ER (CFTC has the CME Euro Short Term Rate, not Euribor), B (ICE Brent), TTF, PRK, CNH, KRW, NOK, SEK, SIR, PJY, MURA..., cash indexes in Europe.
 
 ## Dead ends

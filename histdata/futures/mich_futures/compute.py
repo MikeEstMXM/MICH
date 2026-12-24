@@ -99,9 +99,10 @@ def positioning(reports: list[dict], window: int = 156) -> dict | None:
         return None
     d, now = nets[-1]
     recent = [n for _, n in nets[-window:]]
+    net = round(now, 2)
     return {
-        "side": "long" if now > 0 else "short" if now < 0 else "flat",
-        "net_pct": round(now, 2),
+        "side": "long" if net > 0 else "short" if net < 0 else "flat",
+        "net_pct": net,
         "percentile": round(percentile_rank(recent, now), 1) if len(recent) >= window else None,
         "change_pts": round(now - nets[-2][1], 2) if len(nets) > 1 else None,
         "report_date": d,

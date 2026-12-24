@@ -128,8 +128,54 @@ def test_whole_history_rebase_in_pieces_resets_the_window_and_scales_older_bars(
 
 def test_rounding_noise_is_not_a_rewrite():
     old = raw(PRICES)
-    fresh = {d: (o, h, l, round(c + 0.004, 2), v) for d, (o, h, l, c, v) in old.items()}   # within the vendor's own rounding
+    # one tick (the vendor's 0.01) up or down on every bar: inside its own rounding, never a roll
+    fresh = {d: (o, h, l, round(c + (0.01 if i % 2 else -0.01), 2), v) for i, (d, (o, h, l, c, v)) in enumerate(old.items())}
     assert bars.merge_symbol("X", stored_of(old), fresh)[1] is None
+
+
+def test_a_few_ticks_on_a_low_priced_market_is_not_a_roll():
+    cheap = [3.0 + (i % 5) * 0.01 for i in range(60)]
+    old = raw(cheap)
+    fresh = dict(old)
+    for d in dates(60)[30:36]:                                          # six bars each +2 ticks (0.67 %) - revisions, not a roll
+        o, h, l, c, v = old[d]
+        fresh[d] = (o, h, l, round(c + 0.02, 2), v)
+    assert bars.merge_symbol("X", stored_of(old), fresh)[1] is None
+
+
+def test_a_drifting_ramp_is_not_one_constant_factor():
+    old = raw(PRICES)
+    fresh = dict(old)
+    for k, d in enumerate(dates(60)[30:36]):                            # +0.4 % ... +1.4 %, drifting
+        o, h, l, c, v = old[d]
+        fresh[d] = (o, h, l, round(c * (1 + 0.004 + 0.002 * k), 2), v)
+    assert bars.merge_symbol("X", stored_of(old), fresh)[1] is None
+
+
+def test_a_roll_plus_an_unrelated_three_bar_correction_on_the_same_night_still_rebases():
+    old = raw(PRICES)
+    fresh = rewrite(old, 30, 55, 1.02)
+    for d in dates(60)[5:8]:                                            # +0.7 % on three old bars
+        o, h, l, c, v = old[d]
+        fresh[d] = (o, h, l, round(c * 1.007, 2), v)
+    st, ev = bars.merge_symbol("X", stored_of(old), fresh)
+    assert ev is not None and ev.kind == "roll" and ev.factor == pytest.approx(1.02, abs=1e-3)
+    c = closes(st)
+    assert c[dates(60)[30]] / c[dates(60)[29]] == pytest.approx(PRICES[30] / PRICES[29], rel=5e-3)   # no step at the edge
+
+
+def test_whole_history_rebase_after_an_earlier_roll_stays_continuous():
+    old = raw(PRICES)
+    st, _ = bars.merge_symbol("X", stored_of(old), rewrite(old, 30, 55, 1.02))       # earlier roll: older bars carry g = 1.02
+    window = {d: b[0] for d, b in st.items() if d >= dates(60)[10]}
+    fresh = rewrite(window, 0, 25, 1.05)                                              # vendor then re-bases the window in pieces
+    fresh = rewrite(fresh, 26, 40, 1.03)
+    st2, ev = bars.merge_symbol("X", st, fresh)
+    assert ev.kind == "whole-history"
+    c = closes(st2)
+    ds = sorted(c)
+    # the bars left behind (0..9) join the window's oldest bar without a step
+    assert c[ds[10]] / c[ds[9]] == pytest.approx(PRICES[10] / PRICES[9], rel=1e-5)
 
 
 def test_new_symbols_and_vanished_symbols():

@@ -177,3 +177,8 @@ def test_bad_bars_ignores_real_moves():
     assert compute.bad_bars([100.0, 200.0, 210.0, 205.0]) == []        # a jump that holds
     assert compute.bad_bars([100.0, 300.0, 150.0]) == []               # neighbours disagree
     assert compute.bad_bars([5.0]) == [] and compute.bad_bars([]) == []
+
+
+def test_side_follows_the_rounded_net():
+    p = compute.positioning([{"date": "2026-01-01", "oi": 1e6, "long": 500001.0, "short": 500000.0}], 156)
+    assert p["net_pct"] == 0.0 and p["side"] == "flat"

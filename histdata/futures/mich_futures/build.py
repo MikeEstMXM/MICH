@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 
 from . import compute, config
 from .bars import Raw as Bar
@@ -10,7 +11,13 @@ from .cftc import history
 from .definitions import HEADLINE, HEADLINE_SYMBOLS, market_for
 
 SCHEMA_VERSION = 1
+POSITIONING_STALE_DAYS = 21     # a market whose last CFTC report is this far behind the newest one is flagged
 GROUPS = ["Stocks", "Bonds", "Commodities", "Others"]
+
+
+def _sig(x: float) -> float:
+    """8 significant digits: keeps 0.00069 (KRW) and 47005.0 alike without float noise from re-basing."""
+    return float(f"{x:.8g}")
 
 
 def _market(sym: str, bars: dict[str, Bar], newest: str, pos_hist: dict) -> dict:
@@ -37,12 +44,12 @@ def _market(sym: str, bars: dict[str, Bar], newest: str, pos_hist: dict) -> dict
         **d,
         "headline": sym in HEADLINE_SYMBOLS,
         "last_date": dates[-1],
-        "last_close": round(closes[-1], 6),
+        "last_close": _sig(closes[-1]),
         "bars": len(dates),
         "moves": compute.moves(closes) if not q["ended"] else {f"d{n}": None for n in compute.MOVE_SESSIONS},
         "trend": compute.trend(closes) if live else None,
         "flags": q,
-        "chart": {"dates": tail, "close": [round(bars[x][3], 6) for x in tail]},
+        "chart": {"dates": tail, "close": [_sig(bars[x][3]) for x in tail]},
         "positioning": pos,
     }
 
@@ -68,6 +75,12 @@ def build(bars: dict[str, dict[str, Bar]], cftc_rows: list[tuple]) -> dict:
     markets = [_market(s, b, newest, pos_hist) for s, b in live.items()]
     markets.sort(key=_sorter({m['symbol']: m['name'] for m in markets}))
     by = {m["symbol"]: m for m in markets}
+    if report_dates_all := [m["positioning"]["report_date"] for m in markets if m["positioning"]]:
+        newest_report = date.fromisoformat(max(report_dates_all))
+        for m in markets:
+            p = m["positioning"]
+            if p:
+                p["stale"] = (newest_report - date.fromisoformat(p["report_date"])).days > POSITIONING_STALE_DAYS
     sm = compute.summary({s: by[s]["trend"] if s in by else None for s in HEADLINE_SYMBOLS})
     report_dates = [m["positioning"]["report_date"] for m in markets if m["positioning"]]
     doc = {

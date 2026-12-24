@@ -42,16 +42,28 @@ def read_key(path: Path | None = None) -> str:
     raise VendorError(f"{KEY_NAME} not found in {path}")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect from the manifest call would carry the key to another host; refuse it instead of following."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.get_header("Authorization"):
+            raise urllib.error.HTTPError(req.full_url, code, "redirect refused on a call that carries the key", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _get(url: str, headers: dict | None = None, tries: int = 4, timeout: int = 60) -> bytes:
     last: Exception | None = None
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "mich-futures/0.1", **(headers or {})})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _OPENER.open(req, timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             last = e
-            if e.code in (401, 403, 404):          # not transient
+            if e.code in (301, 302, 303, 307, 308, 400, 401, 403, 404):          # not transient
                 break
             wait = int(e.headers.get("Retry-After", 0) or 0) if e.code == 429 else 0
             time.sleep(max(wait, 2 ** i))

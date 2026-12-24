@@ -167,3 +167,69 @@ def test_a_second_run_at_the_same_time_exits_quietly(env, capsys):
         held.close()
     assert "another futures update is running" in capsys.readouterr().out
     assert not (env / "out" / "sentiment.json").exists()
+
+
+def test_nan_none_and_nonpositive_prices_never_reach_the_store(env):
+    rows = make_rows()
+    rows.append(("ES", "2026-12-21", float("nan"), None, 1.0, float("nan"), 1.0))      # NaN close: dropped
+    rows.append(("NQ", "2026-12-21", None, 5.0, 4.0, 4.5, None))                       # None open and volume: close stands in
+    rows.append(("YM", "2026-12-20", 1.0, 1.0, 1.0, float("inf"), 1.0))
+    assert run.run(TODAY, fetch_bars=lambda t: rows, fetch_cftc=fake_cftc) == 0
+    from mich_futures import bars
+    st = bars.from_parquet(env / "out" / "bars.parquet")
+    assert all(b[0][3] == b[0][3] and b[0][3] > 0 for by in st.values() for b in by.values())
+    assert run.run(TODAY, fetch_bars=lambda t: rows, fetch_cftc=fake_cftc) == 0
+
+
+def test_future_dated_rows_are_ignored(env):
+    rows = make_rows() + [("ZZNEW", "2027-12-22", 1.0, 1.0, 1.0, 1.0, 1.0)]
+    assert run.run(TODAY, fetch_bars=lambda t: rows, fetch_cftc=fake_cftc) == 0
+    st = status(env)
+    assert st["last_date"] == "2026-12-22" and any("ignored" in w for w in st["warnings"])
+    assert run.run(TODAY, fetch_bars=lambda t: make_rows(), fetch_cftc=fake_cftc) == 0      # and nothing is locked out afterwards
+
+
+def test_a_partial_newest_day_is_refused_and_a_thin_one_warned(env):
+    run.run(TODAY, fetch_bars=lambda t: make_rows(), fetch_cftc=fake_cftc)
+    good = files(env)
+    rows = make_rows(extra=tuple(f"Z{i}" for i in range(20)))
+    last = max(r[1] for r in rows)
+    partial = [r for r in rows if r[1] != last] + [r for r in rows if r[1] == last][:8]     # 8 of 35 symbols on the newest day
+    assert run.run(TODAY, fetch_bars=lambda t: partial, fetch_cftc=fake_cftc) == 1 and files(env) == good
+    thin = [r for r in rows if r[1] != last] + [r for r in rows if r[1] == last][:22]       # 22 of 35: above the floor, below 70 %
+    assert run.run(TODAY, fetch_bars=lambda t: thin, fetch_cftc=fake_cftc) == 0
+    assert any("newest day" in w for w in status(env)["warnings"])
+
+
+def test_a_failed_run_keeps_the_last_numbers_in_the_status_file(env):
+    run.run(TODAY, fetch_bars=lambda t: make_rows(), fetch_cftc=fake_cftc)
+
+    def boom(_t):
+        raise vendor.VendorError("down")
+    run.run(TODAY, fetch_bars=boom, fetch_cftc=fake_cftc)
+    st = status(env)
+    assert st["state"] == "failed" and st["last_date"] == "2026-12-22" and st["symbols"] == 16 and st["summary"]
+
+
+def test_a_build_failure_writes_nothing(env, monkeypatch):
+    run.run(TODAY, fetch_bars=lambda t: make_rows(), fetch_cftc=fake_cftc)
+    good = files(env)
+
+    def bad_dumps(_doc):
+        raise ValueError("Out of range float values are not JSON compliant")
+    monkeypatch.setattr(run, "dumps", bad_dumps)
+    assert run.run(TODAY, fetch_bars=lambda t: make_rows(last=date(2026, 12, 23)), fetch_cftc=fake_cftc) == 1
+    assert files(env) == good                                            # bars.parquet too: nothing half-written
+
+
+def test_dry_run_touches_nothing_at_all(env, tmp_path):
+    from mich_futures.run import main
+    run.run(TODAY, dry_run=True, fetch_bars=lambda t: make_rows(), fetch_cftc=fake_cftc)
+    assert not (env / "out").exists() and not (env / "status").exists()
+
+
+def test_invalid_today_is_a_clean_usage_error(env, capsys):
+    from mich_futures.run import main
+    with pytest.raises(SystemExit) as e:
+        main(["--today", "yesterday"])
+    assert e.value.code == 2 and "YYYY-MM-DD" in capsys.readouterr().err

@@ -5,11 +5,11 @@ Keeps `~/data/mich/futures/` current for the private **MICH Sentiment** page: da
 siblings: it is not part of the API or the web app, and nothing here schedules itself. Plan: `~/boss/projects/mich-sentiment/plan.md`.
 
 ```bash
-cd /home/mharm/code/MikeEstMXM/MICH/histdata/futures      # (the checkout of the branch that holds this folder)
+cd /home/mharm/code/MikeEstMXM/MICH-wt/sentiment/histdata/futures   # worktree of branch feat/sentiment; after the merge: MICH/histdata/futures
 uv run --frozen python -m mich_futures            # the whole update; a timer would run exactly this
-uv run --frozen python -m mich_futures --dry-run  # fetch + compute, write nothing
+uv run --frozen python -m mich_futures --dry-run  # fetch + compute, write nothing (no files, log or lock)
 uv run --frozen python -m mich_futures --today 2026-12-24
-uv run --frozen pytest -q                          # 75 tests, no network
+uv run --frozen pytest -q                          # 92 tests, no network
 ```
 
 Needs outbound internet and `~/sysop/secrets/marketparquet.env` (mode 600, `MARKETPARQUET_API_KEY=...`; a free MarketParquet
@@ -36,7 +36,7 @@ at a time (`~/data/mich/status/futures.lock`; a second exits 0 and says so). Re-
   Per market: `symbol, name, group, subgroup, etf, headline, main, relation (mini|micro|duplicate|alt-quote), identified,
   identity_basis (verified|web|convention), last_date, last_close, bars, moves{d1,d5,d21}, trend (up|flat|down|null), flags{repeats,
   stale, no_volume, ended, unchanged_run, unchanged_share_60, bad_bars}, chart{dates,close} (up to 252 sessions), positioning{side,
-  net_pct, percentile, change_pts, report_date, reports, participant, dataset, code} or null`. Headline markets come first in plan
+  net_pct, percentile, change_pts, report_date, reports, stale, participant, dataset, code} or null` (`stale`: last report 3+ weeks behind the newest). Headline markets come first in plan
   order; then the groups, each main market followed by its smaller listings. `summary` carries the text, the state and every input.
 * `bars.parquet`: the vendor's values as last seen plus our factor `g` per date (bar used = raw x g on the prices). `cftc.parquet`: the weekly rows.
 * `~/data/mich/status/futures_update.json` (`MICH_STATUS_DIR`): `state` ok|warn|failed, `last_date`, `positioning_as_of`, `symbols`,

@@ -110,3 +110,17 @@ def test_a_vendor_spike_bar_is_left_out_of_every_number():
     m = build.build(b, [])["markets"][0]
     assert m["flags"]["bad_bars"] == [spike] and spike not in m["chart"]["dates"] and m["bars"] == 79
     assert m["trend"] == "up" and max(m["chart"]["close"]) < 200
+
+
+def test_positioning_that_stopped_reporting_is_flagged():
+    from datetime import date, timedelta
+    rows = [(d.TFF, "Asset Manager", "13874A", (date(2026, 12, 21) - timedelta(weeks=i)).isoformat(), 1000.0, 600.0, 300.0) for i in range(5)]
+    rows += [(d.TFF, "Asset Manager", "209742", "2026-11-10", 1000.0, 600.0, 300.0)]        # NQ last reported 41 days earlier
+    by = {m["symbol"]: m for m in build.build(bars_for(["ES", "NQ"]), rows)["markets"]}
+    assert by["ES"]["positioning"]["stale"] is False and by["NQ"]["positioning"]["stale"] is True
+
+
+def test_small_prices_keep_their_precision():
+    b = {"KRW": {k: tuple(x * 0.00069 / 100 for x in v[:4]) + (v[4],) for k, v in make_bars().items()}}
+    m = build.build(b, [])["markets"][0]
+    assert m["chart"]["close"][0] == pytest.approx(0.00069, rel=1e-6) and len(set(m["chart"]["close"])) > 50

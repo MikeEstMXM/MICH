@@ -30,6 +30,11 @@ def _get_json(url: str, tries: int = 4):
             req = urllib.request.Request(url, headers={"User-Agent": "mich-futures/0.1", "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as r:
                 return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            last = e
+            if 400 <= e.code < 500 and e.code != 429:
+                break
+            time.sleep(2 ** i)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             last = e
             time.sleep(2 ** i)
@@ -48,6 +53,8 @@ def fetch(today: date | None = None) -> list[tuple]:
              "$where": f"cftc_contract_market_code in ({inlist}) AND report_date_as_yyyy_mm_dd >= '{since}'",
              "$order": "cftc_contract_market_code,report_date_as_yyyy_mm_dd", "$limit": "50000"}
         data = _get_json(f"{HOST}/{dataset}.json?{urllib.parse.urlencode(q)}")
+        if not isinstance(data, list):
+            raise CftcError(f"CFTC answered {dataset} with something other than a list")
         for r in data:
             try:
                 rows.append((dataset, participant, r["cftc_contract_market_code"], r["report_date_as_yyyy_mm_dd"][:10],

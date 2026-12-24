@@ -61,7 +61,9 @@ export const getPaperState = async (signal?: AbortSignal): Promise<PaperState> =
   return s;
 };
 
-async function post(path: string, body: unknown): Promise<CommandResult> {
+/** `took` = the answers that say the trader took the command. Start and Re-init answer `accepted`; the answer to Stop carries the book's own
+ *  status instead (`stopping`, or `stopped` when it had nothing to close), because the API merges the trader's result over its own `status`. */
+async function post(path: string, body: unknown, took: string[] = ["accepted"]): Promise<CommandResult> {
   let res: Response;
   try {
     res = await fetch(path, { method: "POST", redirect: "manual", cache: "no-store", headers: { ...JSON_HEADERS, "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -70,7 +72,7 @@ async function post(path: string, body: unknown): Promise<CommandResult> {
   let data: { status?: string; error?: { message?: string } } = {};
   try { data = await res.json(); } catch { /* not JSON */ }
   // only the API's own answer counts: a 200 from a login page or a proxy is not an accepted command
-  if (res.ok && (data.status === "accepted" || data.status === "pending")) return { ok: true, pending: data.status === "pending" };
+  if (res.ok && data.status && (took.includes(data.status) || data.status === "pending")) return { ok: true, pending: data.status === "pending" };
   if (res.ok) return { ok: false, kind: "down", message: "Could not reach the paper trader" };
   const message = data.error?.message ?? "";
   if (res.status === 422 || res.status === 409) return { ok: false, kind: "refused", message: message || "Refused" };
@@ -80,7 +82,7 @@ async function post(path: string, body: unknown): Promise<CommandResult> {
 /** Start sends the strategy and the amount only: the trader starts it with citronix's defaults, which are the values the backtest
  *  page shows (the page's settings are display strings, not numbers to send back). */
 export const startPaper = (strategy: string, amount: number) => post("/api/options/paper/start", { strategy, amount });
-export const stopPaper = (book: number) => post("/api/options/paper/stop", { book });
+export const stopPaper = (book: number) => post("/api/options/paper/stop", { book }, ["accepted", "stopping", "stopped"]);
 export const reinitPaper = () => post("/api/options/paper/reinit", { confirm: "reinit" });
 
 // ---- books ---------------------------------------------------------------------------------------------------------

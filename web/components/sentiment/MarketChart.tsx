@@ -43,18 +43,20 @@ export function MarketChart({ m }: { m: Market }) {
     };
     const step = niceStep(lo, hi), ys: number[] = [];
     for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ys.push(v);
-    return { x, y, ys, p1: path(close), p20: path(a20), p50: path(a50), xs: quarterTicks(dates) };
+    return { x, y, ys, step, p1: path(close), p20: path(a20), p50: path(a50), xs: quarterTicks(dates) };
   }, [w, h, n, close, a20, a50, dates]);
 
   if (n < 2) return null;
   const k = Math.min(cursor ?? n - 1, n - 1);
   const at = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    return Math.round(Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width - R))) * (n - 1));
+    const f = (e.clientX - r.left) / (r.width - R);
+    return Number.isFinite(f) ? Math.round(Math.min(1, Math.max(0, f)) * (n - 1)) : n - 1;
   };
   const scrub = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ } setCursor(at(e)); },
     onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => { if (e.pointerType === "mouse" || e.currentTarget.hasPointerCapture(e.pointerId)) setCursor(at(e)); },
+    onBlur: () => setCursor(null),
     onPointerUp: () => setCursor(null), onPointerCancel: () => setCursor(null),
     onPointerLeave: (e: React.PointerEvent<HTMLDivElement>) => { if (e.pointerType === "mouse") setCursor(null); },
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -84,7 +86,7 @@ export function MarketChart({ m }: { m: Market }) {
             {geom.ys.map((v) => (
               <g key={v}>
                 <line className="grid" x1={0} x2={w - R} y1={geom.y(v)} y2={geom.y(v)} />
-                <text className="axis" x={w - R + 8} y={geom.y(v) + 4}>{axisLabel(v)}</text>
+                <text className="axis" x={w - R + 8} y={geom.y(v) + 4}>{axisLabel(v, geom.step)}</text>
               </g>
             ))}
             {geom.xs.map(([i, l]) => <text key={i} className="axis" x={geom.x(i)} y={h - 4} textAnchor="middle">{l}</text>)}

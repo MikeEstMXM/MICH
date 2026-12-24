@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Market, Positioning, Sentiment, Trend } from "../lib/sentiment";
-import { average, axisLabel, codeParts, decimals, find, funds, getSentiment, hitSub, layout, leanAt, move, niceStep, ordinal, points, price, quarterTicks, rowLabel, SentimentError, subParts, whyRows } from "../lib/sentiment";
+import { average, axisLabel, codeParts, decimals, find, funds, getSentiment, hitSub, layout, leanAt, leanLabel, move, niceStep, ordinal, points, price, quarterTicks, rowLabel, SentimentError, subParts, whyRows } from "../lib/sentiment";
 import { MarketRow } from "../components/sentiment/MarketRow";
 import { MarketGroup, type GroupContext } from "../components/sentiment/MarketGroup";
 import { MarketOpen } from "../components/sentiment/MarketOpen";
@@ -60,6 +60,10 @@ describe("formats", () => {
   it("ordinals are clamped to 1..99", () => {
     expect([0.3, 1, 2, 3, 4, 11, 12, 13, 21, 22, 63, 77.2, 99.9, 100].map(ordinal)).toEqual(["1st", "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "63rd", "77th", "99th", "99th"]);
   });
+  it("a lean that rounds to zero never reads as minus zero", () => {
+    expect(leanLabel(-0.001)).toBe("Lean 0.00, on a scale from \u22122 (safety) to +2 (risk)");
+    expect(leanLabel(-0.625)).toContain("Lean \u22120.63");
+  });
   it("the lean marker sits between -2 and +2", () => {
     expect([-2, -0.625, 0, 2, 3, -9].map(leanAt)).toEqual([0, 34.375, 50, 100, 100, 0]);
   });
@@ -74,9 +78,14 @@ describe("formats", () => {
   it("axis steps are round and labels short", () => {
     expect(niceStep(6400, 7900)).toBe(500);
     expect(niceStep(6500, 7500)).toBe(200);
-    expect(axisLabel(7500)).toBe("7,500");
-    expect(axisLabel(12500)).toBe("12.5k");
-    expect(axisLabel(0.25)).toBe("0.25");
+    expect(axisLabel(7500, 500)).toBe("7,500");
+    expect(axisLabel(12500, 1000)).toBe("12.5k");
+    expect(axisLabel(0.25, 0.05)).toBe("0.25");
+    // neighbouring lines of a narrow range at a high price must read differently (the reviewer's JB case: 131, 131.5, 132, 132.5)
+    const step = niceStep(130.8, 132.7);
+    expect(step).toBe(0.5);
+    expect([131, 131.5, 132, 132.5].map((v) => axisLabel(v, step))).toEqual(["131.0", "131.5", "132.0", "132.5"]);
+    expect([0.1, 0.2, 0.5, 1, 2, 5, 10, 100].map((st) => axisLabel(3 * st, st))).toEqual(["0.3", "0.6", "1.5", "3", "6", "15", "30", "300"]);
   });
   it("moving averages start when the window is full; the x labels are the first sessions of Jan, Apr, Jul and Oct", () => {
     expect(average([1, 2, 3, 4], 2)).toEqual([null, 1.5, 2.5, 3.5]);
@@ -160,7 +169,41 @@ describe("where every market sits", () => {
   });
 });
 
+describe("odd data does not lose or double a market", () => {
+  it("a headline symbol listed twice gets one row and is counted once", () => {
+    const d = doc();
+    d.headline = [...d.headline, d.headline[0]];
+    const l = layout(d);
+    expect(l.groups[0].head.map((m) => m.symbol)).toEqual(["ES", "NQ", "YM", "RTY"]);
+    expect(l.groups[0].tally.flat + l.groups[0].tally.up + l.groups[0].tally.down).toBe(4);
+  });
+  it("a group or subgroup named like an Object property is an ordinary name", () => {
+    const d = doc([mk("P1", { group: "constructor", subgroup: "toString", name: "Proto" }), mk("P2", { subgroup: "constructor", name: "Proto 2" })]);
+    const l = layout(d);
+    const g = l.groups.find((x) => x.name === "constructor")!;
+    expect(g.noun).toBe("markets");
+    expect(g.subs.map((s) => s.label)).toEqual(["toString"]);
+    expect(l.groups[0].subs.map((s) => s.label)).toContain("constructor");
+  });
+  it("a market pointing at itself, or at a headline market, keeps a row", () => {
+    const d = doc([mk("SELF", { main: "SELF", name: "Self" })]);
+    d.markets.find((m) => m.symbol === "NQ")!.main = "ES";    // a headline market with a main stays a headline row
+    const l = layout(d);
+    const rows = new Set(l.groups.flatMap((g) => [...g.head, ...g.subs.flatMap((s) => s.rows)].map((m) => m.symbol)));
+    expect(rows.has("SELF")).toBe(true);
+    expect(rows.has("NQ")).toBe(true);
+    expect(l.kids.get("ES")).toBeUndefined();
+  });
+});
+
 describe("search", () => {
+  it("a query with no letters or digits finds nothing by name", () => {
+    const d = doc([mk("X1", { name: "Euro (mini)" }), mk("X2", { name: "Wheat - spring" })]);
+    const l = layout(d);
+    expect(find(d, l, "(")).toEqual([]);
+    expect(find(d, l, "-")).toEqual([]);
+    expect(find(d, l, "mini")[0].symbol).toBe("X1");
+  });
   const d = doc([mk("MES", { main: "ES", name: "Micro S&P 500", etf: "SPY" }), mk("GCZ", { name: "Gold something", group: "Commodities", subgroup: "Metals" }), mk("TGOLD", { name: "Tin and gold", group: "Commodities", subgroup: "Metals" }), mk("XYZ", { name: "XYZ", subgroup: "Unidentified", group: "Others" })]);
   const lay = layout(d);
   const syms = (q: string) => find(d, lay, q).map((m) => m.symbol);

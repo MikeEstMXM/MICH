@@ -110,6 +110,11 @@ def _bad_docs():
     d = doc(); d["headline"] = [{"symbol": "NOPE", "group": "Stocks"}]; yield "headline", d
     d = doc(); d["groups"] = []; yield "groups", d
     d = doc(); del d["summary"]; yield "no summary", d
+    d = doc(); d["markets"][0]["moves"]["d1"] = 10 ** 400; yield "integer too big for a float", d
+    d = doc(); d["summary"]["lean"] = 10 ** 400; yield "lean too big for a float", d
+    d = doc(); d["markets"][0]["chart"]["close"][0] = 1e30; yield "absurd close", d
+    d = doc(); d["as_of"] = "2026-13-45"; yield "not a calendar day", d
+    d = doc(); d["markets"][0]["chart"]["dates"][0] = "2026-02-30"; yield "chart day not on the calendar", d
     yield "not an object", []
 
 
@@ -136,6 +141,13 @@ def test_a_bad_file_never_leaves_the_older_one_being_served(client, H, folder):
     assert client.get(PATH, headers=H).status_code == 503
     build(folder)
     assert client.get(PATH, headers=H).status_code == 200
+
+
+def test_a_headline_symbol_listed_twice_is_served_once(client, H, folder):
+    d = doc()
+    d["headline"] = d["headline"] + [d["headline"][0]]
+    build(folder, d)
+    assert [h["symbol"] for h in client.get(PATH, headers=H).json()["headline"]] == list(NINE)
 
 
 def test_a_symbol_the_vendor_adds_later_is_served(client, H, folder):

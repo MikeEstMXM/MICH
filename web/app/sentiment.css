@@ -42,7 +42,7 @@
 /* ---------- Groups ---------- */
 .sgroup { margin-top: var(--space-12); }
 .sgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding-bottom: var(--space-2); }
-.sgroup-head h2 { font-family: var(--font-display); font-size: 24px; line-height: 30px; font-weight: 400; font-optical-sizing: auto; font-variation-settings: var(--display-soft); scroll-margin-top: 140px; }
+.sgroup-head h2 { font-family: var(--font-display); font-size: 24px; line-height: 30px; font-weight: 400; font-optical-sizing: auto; font-variation-settings: var(--display-soft); scroll-margin-top: 16px; }
 .sgroup-head .tally { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
 
 /* Column heads: the picker's .strat-cols look */
@@ -53,7 +53,7 @@
 /* ---------- A market row ----------
    Phone, two lines:  [trend] Name                      Day   Week  Month
                               ETF · code        funds long 48%  ━━━━|━━   */
-.mkt { width: 100%; display: grid; grid-template-columns: var(--sent-trend-w) minmax(0, 1fr) repeat(3, var(--sent-num-w)); grid-template-areas: "t nm d1 d5 d21" ". sub fu fu fu"; column-gap: var(--space-2); row-gap: 2px; align-items: baseline; padding: var(--space-3) 0; text-align: left; border-bottom: 1px solid var(--border); scroll-margin-top: 140px; transition: background var(--duration-fast) var(--ease-out); }
+.mkt { width: 100%; display: grid; grid-template-columns: var(--sent-trend-w) minmax(0, 1fr) repeat(3, var(--sent-num-w)); grid-template-areas: "t nm d1 d5 d21" ". sub fu fu fu"; column-gap: var(--space-2); row-gap: 2px; align-items: baseline; padding: var(--space-3) 0; text-align: left; border-bottom: 1px solid var(--border); scroll-margin-top: 16px; transition: background var(--duration-fast) var(--ease-out); }
 button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .mkt .t { grid-area: t; align-self: center; display: inline-flex; }
 .mkt .t .w { display: none; }
@@ -111,6 +111,7 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 
 /* ---------- Summary on phone sits in the page; on desktop it moves to the left column (same markup) ---------- */
 .sent-side { display: none; }
+.mcols .th-t { visibility: hidden; }
 @media (min-width: 960px) {
   .sent-page { --sent-num-w: 72px; }
   .sent-side { display: block; }
@@ -118,11 +119,17 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .sent-side .sent-sum h1 { font-size: 44px; line-height: 50px; }
   .sent-side .sent-find { margin-top: var(--space-8); }
   .sgroup:first-child { margin-top: 0; }
-  .sgroup-head h2 { font-size: 28px; line-height: 34px; }
-
+  .sgroup-head h2 { font-size: 28px; line-height: 34px; scroll-margin-top: 140px; }
+  .mkt { scroll-margin-top: 140px; }   /* the sticky bar has no scroll-padding on desktop (sim.css) */
+}
+/* The phone's two-line row serves every width up to 1359: before that the results column is too narrow for one line per market
+   (the one-line row needs about 820 px; at 960-1359 it scrolled sideways and wrapped names to four lines). The open market's chart
+   and facts sit side by side only where the row is one line too; below that they stack. */
+@media (min-width: 1360px) {
   /* One line per market: trend | name code | ETF | Day | Week | Month | Funds | 3 years */
   .mcols, .mkt { grid-template-columns: 80px minmax(0, 1fr) 56px repeat(3, var(--sent-num-w)) 112px 120px; column-gap: var(--space-4); }
   .mcols .d-only { display: block; }
+  .mcols .th-t { visibility: visible; }
   .mkt { grid-template-areas: "t nm etf d1 d5 d21 fu fu"; align-items: center; min-height: 52px; padding: var(--space-2) 0; }
   .mkt .t .w { display: inline; }
   .mkt .nm .c { display: inline; margin-left: var(--space-2); font-family: var(--font-mono); font-size: 14px; color: var(--ink-muted); }
@@ -152,10 +159,5 @@ button.mkt:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .mopen .also .mkt .fu .fw { display: inline; }
   .mopen .also .mkt .fu .pc { display: none; }
 }
-/* 1440: the results column has room for the open market's chart and facts side by side; under 1200 they stack */
-@media (min-width: 960px) and (max-width: 1199px) { .mopen { grid-template-columns: minmax(0, 1fr); padding-left: 0; } }
-.mcols .th-t { visibility: hidden; }
-@media (min-width: 960px) { .mcols .th-t { visibility: visible; } }
-
 /* Small phones: narrower number columns so names keep their room */
 @media (max-width: 359px) { .sent-page { --sent-num-w: 50px; } .mcols, .mkt { column-gap: 6px; } }

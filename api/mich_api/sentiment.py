@@ -13,6 +13,7 @@ import json
 import math
 import re
 import threading
+from datetime import date
 from pathlib import Path
 
 from .errors import ApiError
@@ -21,6 +22,7 @@ SCHEMA = 1
 MAX_BYTES = 12_000_000
 MAX_MARKETS = 1000
 MAX_BARS = 400
+MAX_NUMBER = 1e15
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 STATES = frozenset({"risk", "safety", "mixed", "unavailable"})
 TRENDS = frozenset({"up", "flat", "down"})
@@ -44,11 +46,12 @@ def _opt_str(v) -> str | None:
 def _date(v) -> str:
     if not isinstance(v, str) or not DATE_RE.fullmatch(v):
         raise ValueError("date")
+    date.fromisoformat(v)   # a real calendar day (not 2026-13-45)
     return v
 
 
 def _num(v) -> float | int:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > MAX_NUMBER:   # (isfinite raises OverflowError for a 400-digit integer: caught below too)
         raise ValueError("number")
     return v
 
@@ -109,6 +112,8 @@ def shape(doc) -> dict:
     headline = doc["headline"]
     if not isinstance(headline, list) or not all(isinstance(h, dict) and h.get("symbol") in symbols for h in headline):
         raise ValueError("headline")
+    seen: set[str] = set()
+    headline = [h for h in headline if not (h["symbol"] in seen or seen.add(h["symbol"]))]   # a symbol listed twice keeps its first place
     sm = doc["summary"]
     if not isinstance(sm, dict) or sm.get("state") not in STATES or not isinstance(sm.get("inputs"), dict):
         raise ValueError("summary")
@@ -148,7 +153,7 @@ class SentimentStore:
                 if st.st_size > MAX_BYTES:
                     raise ValueError("too large")
                 body = json.dumps(shape(json.loads(path.read_bytes())), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, ArithmeticError):
                 self._sig = self._body = None   # never keep serving an older file once the current one is bad
                 raise _unavailable() from None
             self._sig, self._body = sig, body

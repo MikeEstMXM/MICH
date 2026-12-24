@@ -23,7 +23,7 @@ export function SentimentPage() {
   const [more, setMore] = useState<ReadonlySet<string>>(new Set());
   const [finding, setFinding] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
-  const scrollTo = useRef<string | null>(null);   // an element id to bring to the top once it is on the page
+  const scrollTo = useRef<{ id: string; focus?: string } | null>(null);   // an element to bring into view once it is on the page (and the row to focus, after a search pick)
   const loadedAt = useRef(0);
   const seq = useRef(0);
 
@@ -56,7 +56,7 @@ export function SentimentPage() {
   const lay = useMemo(() => (doc ? layout(doc) : null), [doc]);
 
   /** Open a market (a smaller listing opens its main market and is marked in "Also listed"). Tapping the open one closes it. */
-  const openMarket = useCallback((symbol: string, how: { force?: boolean; scroll?: boolean } = {}) => {
+  const openMarket = useCallback((symbol: string, how: { force?: boolean; scroll?: boolean; focus?: boolean } = {}) => {
     if (!lay || !lay.by.has(symbol)) return;
     const target = lay.home(symbol), kid = target !== symbol;
     if (openSym === target && !how.force) { setOpenSym(null); setHit(null); history.replaceState(null, "", location.pathname + location.search); return; }
@@ -65,8 +65,11 @@ export function SentimentPage() {
     if (!inHead) setMore((s) => new Set(s).add(g));   // the market sits in its group's "more": open that first
     setOpenSym(target); setHit(kid ? symbol : null);
     history.replaceState(null, "", `${location.pathname}${location.search}#${target}`);
-    if (how.scroll) scrollTo.current = kid ? `k-${symbol}` : `m-${target}`;
+    if (how.scroll) scrollTo.current = { id: kid ? `k-${symbol}` : `m-${target}`, focus: how.focus ? `m-${target}` : undefined };
   }, [lay, openSym]);
+
+  // a market that is not on the page any more (a refresh dropped it) is not open either
+  useEffect(() => { if (lay && openSym && !lay.by.has(openSym)) { setOpenSym(null); setHit(null); } }, [lay, openSym]);
 
   // a link to /options/sentiment#ES opens that market once the data is here
   const hashed = useRef(false);
@@ -77,11 +80,24 @@ export function SentimentPage() {
     try { h = decodeURIComponent(h); } catch { /* a malformed hash is used as it is */ }
     if (h) openMarket(h, { force: true, scroll: true });
   }, [lay, openMarket]);
+  // a hash typed or pasted while the page is open
   useEffect(() => {
-    const id = scrollTo.current;
-    if (!id) return;
-    const el = document.getElementById(id);
-    if (el) { scrollTo.current = null; el.scrollIntoView({ block: kidBlock(id) }); }
+    const onHash = () => {
+      let h = location.hash.slice(1);
+      try { h = decodeURIComponent(h); } catch { /* a malformed hash is used as it is */ }
+      if (h) openMarket(h, { force: true, scroll: true });
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [openMarket]);
+  useEffect(() => {
+    const todo = scrollTo.current;
+    if (!todo) return;
+    const el = document.getElementById(todo.id);
+    if (!el) return;
+    scrollTo.current = null;
+    el.scrollIntoView({ block: kidBlock(todo.id) });
+    if (todo.focus) document.getElementById(todo.focus)?.focus({ preventScroll: true });   // the keyboard picks up where the search left off
   });
 
   // search: on desktop the sheet is a popover under the field that opened it
@@ -92,7 +108,7 @@ export function SentimentPage() {
     setFinding(true);
   }, []);
   const closeFind = useCallback(() => { setFinding(false); opener.current?.focus(); }, []);
-  const pick = useCallback((symbol: string) => { setFinding(false); openMarket(symbol, { force: true, scroll: true }); }, [openMarket]);
+  const pick = useCallback((symbol: string) => { setFinding(false); openMarket(symbol, { force: true, scroll: true, focus: true }); }, [openMarket]);
   useEffect(() => {   // "/" opens the search on desktop
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -103,7 +119,15 @@ export function SentimentPage() {
     return () => document.removeEventListener("keydown", onKey);
   }, [finding, openFind]);
 
-  const onMore = useCallback((group: string, open: boolean) => setMore((s) => (s.has(group) === open ? s : (() => { const n = new Set(s); if (open) n.add(group); else n.delete(group); return n; })())), []);
+  const onMore = useCallback((group: string, open: boolean) => {
+    setMore((s) => { if (s.has(group) === open) return s; const n = new Set(s); if (open) n.add(group); else n.delete(group); return n; });
+    if (!open && lay && openSym) {   // closing "more" takes an open market inside it with it
+      const m = lay.by.get(openSym);
+      if (m && m.group === group && !lay.groups.find((g) => g.name === group)?.head.some((h) => h.symbol === openSym)) {
+        setOpenSym(null); setHit(null); history.replaceState(null, "", location.pathname + location.search);
+      }
+    }
+  }, [lay, openSym]);
   const go = useCallback((symbol: string) => openMarket(symbol, { force: true, scroll: true }), [openMarket]);
 
   const ctx = doc && lay ? { asOf: doc.as_of, fundsAsOf: doc.positioning_as_of, lay, openSym, hit, moreOpen: more, onMore, onRow: (s: string) => openMarket(s) } : null;

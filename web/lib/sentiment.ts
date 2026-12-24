@@ -52,16 +52,18 @@ export const WHY: { label: string; symbols: string[] }[] = [
   { label: "Safety", symbols: ["ZN", "US", "GC", "DX"] },
 ];
 export const TREND_ICON = { up: "arrow-up-right", down: "arrow-down-right", flat: "arrow-right" } as const;
+/** A lookup that only answers for the table's own keys (a group called "constructor" must not find Object's). */
+const own = <T,>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 const NOUN: Record<string, string> = { Stocks: "stocks", Bonds: "bonds", Commodities: "commodities", Others: "markets" };
-export const noun = (group: string) => NOUN[group] ?? "markets";
+export const noun = (group: string) => own(NOUN, group) ?? "markets";
 const SUBS: Record<string, string[]> = {
   Stocks: ["US indexes", "US sectors", "World indexes"], Bonds: ["US Treasuries", "Short-term rates", "World bonds"],
   Commodities: ["Energy", "Metals", "Grains", "Softs", "Livestock", "Dairy", "Other"], Others: ["Currencies", "Crypto", "Volatility", "Unidentified"],
 };
 const SUB_LABEL: Record<string, string> = { Unidentified: "Other" };
-export const subLabel = (s: string) => SUB_LABEL[s] ?? s;
+export const subLabel = (s: string) => own(SUB_LABEL, s) ?? s;
 const WHO: Record<string, string> = { "Asset Manager": "Asset managers", "Leveraged Funds": "Leveraged funds", "Managed Money": "Managed money" };
-export const who = (participant: string) => WHO[participant] ?? participant;
+export const who = (participant: string) => own(WHO, participant) ?? participant;
 /** Rising volatility is fear, so VIX-like markets swap the two colours (the arrow still points the way it moved). */
 export const isVolatility = (m: Market) => m.subgroup === "Volatility";
 
@@ -92,7 +94,7 @@ export function funds(p: Positioning, exact = false): string {
 export const strip = (percentile: number) => Math.min(99, Math.max(1, percentile));
 /** Position of the lean marker on the track, in percent: lean -2 .. +2. */
 export const leanAt = (lean: number) => Math.min(100, Math.max(0, ((lean + 2) / 4) * 100));
-export const leanLabel = (lean: number) => `Lean ${minus(lean.toFixed(2))}, on a scale from \u22122 (safety) to +2 (risk)`;
+export const leanLabel = (lean: number) => { const t = lean.toFixed(2); return `Lean ${t === "-0.00" ? "0.00" : minus(t)}, on a scale from \u22122 (safety) to +2 (risk)`; };
 
 /** Phone line two: `ETF`, `CODE`, and `last 6 Feb` for a market whose last session is not the page's date (the parts; the page joins them with the separator dot).
  *  A code with no known name shows only itself, and no ETF. */
@@ -142,7 +144,8 @@ function rootOf(m: Market, by: Map<string, Market>, headline: Set<string>): stri
 /** Every market is a row (headline first, then "N more" by subgroup) or sits in its main market's "Also listed". Nothing is filtered out. */
 export function layout(doc: Sentiment): Layout {
   const by = new Map(doc.markets.map((m) => [m.symbol, m]));
-  const headline = new Set(doc.headline.map((h) => h.symbol));
+  const heads = doc.headline.filter((h, i) => doc.headline.findIndex((x) => x.symbol === h.symbol) === i);   // a symbol listed twice keeps its first place
+  const headline = new Set(heads.map((h) => h.symbol));
   const root = new Map<string, string>();
   const kids = new Map<string, Market[]>();
   for (const m of doc.markets) {
@@ -152,11 +155,11 @@ export function layout(doc: Sentiment): Layout {
     kids.set(r, [...(kids.get(r) ?? []), m]);
   }
   const names = [...doc.groups];
-  for (const g of [...doc.headline.map((h) => h.group), ...doc.markets.map((m) => m.group)]) if (!names.includes(g)) names.push(g);
+  for (const g of [...heads.map((h) => h.group), ...doc.markets.map((m) => m.group)]) if (!names.includes(g)) names.push(g);
   const groups = names.map((name): GroupView => {
-    const head = doc.headline.filter((h) => h.group === name).map((h) => by.get(h.symbol)).filter((m): m is Market => !!m);
+    const head = heads.filter((h) => h.group === name).map((h) => by.get(h.symbol)).filter((m): m is Market => !!m);
     const rest = doc.markets.filter((m) => m.group === name && !root.has(m.symbol) && !headline.has(m.symbol));
-    const known = SUBS[name] ?? [];
+    const known = own(SUBS, name) ?? [];
     const extra = [...new Set(rest.map((m) => m.subgroup))].filter((s) => !known.includes(s)).sort();
     const order = known.filter((s) => s !== "Unidentified").concat(extra, known.includes("Unidentified") ? ["Unidentified"] : []);
     const subs = order.map((s) => ({ name: s, label: subLabel(s), rows: rest.filter((m) => m.subgroup === s).sort((a, b) => a.name.localeCompare(b.name)) })).filter((s) => s.rows.length);
@@ -186,6 +189,7 @@ function score(m: Market, q: string): number | null {
   if (m.etf && m.etf.toUpperCase() === U) return 1;
   if (m.symbol.toUpperCase().startsWith(U)) return 2;
   if (m.etf && m.etf.toUpperCase().startsWith(U)) return 3;
+  if (!/[\p{L}\p{N}]/u.test(q)) return null;   // "(" or "-" alone would match half the names
   if (nm.split(WORDS).some((w) => w.startsWith(L))) return 4;
   if (nm.includes(L)) return 5;
   return null;
@@ -234,9 +238,12 @@ export function niceStep(lo: number, hi: number): number {
   const r = (hi - lo) / 3 || 1, e = 10 ** Math.floor(Math.log10(r)), f = r / e;
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * e;
 }
-export function axisLabel(v: number): string {
+/** A gridline's label. Enough decimals to tell neighbouring lines apart (a step of 0.5 at a price of 131 needs one), whatever the size of the price. */
+export function axisLabel(v: number, step = 1): string {
   const a = Math.abs(v);
-  return minus(a >= 10000 ? (v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "k" : v.toLocaleString("en-US", { maximumFractionDigits: a >= 100 ? 0 : a >= 1 ? 2 : 5 }));
+  if (a >= 10000 && step >= 100) return minus((v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "k");
+  const need = Math.min(5, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+  return minus(v.toLocaleString("en-US", { minimumFractionDigits: need, maximumFractionDigits: need }));
 }
 /** x labels on the first session of Jan, Apr, Jul and Oct (never the very first point). */
 export function quarterTicks(dates: string[]): [number, string][] {

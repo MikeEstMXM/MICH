@@ -155,3 +155,109 @@ def test_a_second_run_at_the_same_time_exits_quietly(env, capsys):
         assert yrun.run(root=out, client=FakeClient({}), now=NOW) == 0
     assert "another Yahoo futures run" in capsys.readouterr().out
     assert not out.exists()
+
+
+def test_a_lone_404_on_the_front_series_or_an_unexpired_contract_is_a_blip(env):
+    out, _ = env
+    yrun.run(root=out, only=["ES"], client=FakeClient(known_es()), now=NOW)
+    gone = known_es()
+    del gone["ES=F"], gone["ESM27.CME"]
+    day2 = datetime(2026, 12, 26, 1, 0, tzinfo=timezone.utc)                    # 21 h later: found symbols are due again
+    yrun.run(root=out, only=["ES"], client=FakeClient(gone), now=day2)
+    cat = Store(out).load_catalogue()["symbols"]
+    assert cat["ES=F"]["status"] == "found" and cat["ESM27.CME"]["status"] == "found"      # not 'gone'
+    fc = FakeClient(known_es())
+    yrun.run(root=out, only=["ES"], client=fc, now=datetime(2026, 12, 28, 1, 0, tzinfo=timezone.utc))
+    assert "ES=F" in fc.asked and "ESM27.CME" in fc.asked                                    # and they are asked again
+
+
+def test_a_contract_with_no_new_bar_for_two_weeks_that_answers_404_is_gone(env):
+    out, _ = env
+    yrun.run(root=out, only=["ES"], client=FakeClient(known_es()), now=NOW)
+    gone = known_es()
+    del gone["ESH27.CME"]
+    yrun.run(root=out, only=["ES"], client=FakeClient(gone), now=datetime(2027, 1, 12, 1, 0, tzinfo=timezone.utc))
+    assert Store(out).load_catalogue()["symbols"]["ESH27.CME"]["status"] == "gone"
+
+
+def test_an_error_keeps_the_symbols_earlier_status_and_the_run_goes_on(env):
+    out, st = env
+
+    class Flaky(FakeClient):
+        def chart(self, symbol, p1, p2):
+            if symbol == "ESH27.CME":
+                self.calls += 1
+                raise yc.YahooError("HTTP 500")
+            return super().chart(symbol, p1, p2)
+
+    yrun.run(root=out, only=["ES"], client=FakeClient(known_es()), now=NOW)
+    yrun.run(root=out, only=["ES"], client=Flaky(known_es()), now=datetime(2026, 12, 26, 1, 0, tzinfo=timezone.utc))
+    e = Store(out).load_catalogue()["symbols"]["ESH27.CME"]
+    assert e["status"] == "found" and "HTTP 500" in e["last_error"] and e["bars"] == 4
+    status = json.loads((st / "futures_yahoo.json").read_text())
+    assert status["state"] == "warn" and any("HTTP 500" in x for x in status["errors"])
+
+
+def test_a_run_where_every_request_fails_stops_after_a_few_and_exits_1(env):
+    out, st = env
+
+    class Blocked(FakeClient):
+        def chart(self, symbol, p1, p2):
+            self.calls += 1
+            raise yc.YahooError("HTTP 403")
+
+    fc = Blocked({})
+    assert yrun.run(root=out, client=fc, now=NOW) == 1
+    assert fc.calls == yrun.MAX_CONSECUTIVE_ERRORS
+    status = json.loads((st / "futures_yahoo.json").read_text())
+    assert status["state"] == "failed" and "in a row" in status["errors"][0]
+
+
+def test_a_malformed_answer_marks_that_symbol_and_does_not_stop_the_run(env):
+    out, st = env
+    known = known_es()
+    known["ESH27.CME"] = {"chart": {"result": [{"meta": {}, "timestamp": [None, "x"], "indicators": {"quote": [None]}}], "error": None}}
+    assert yrun.run(root=out, only=["ES"], client=FakeClient(known), now=NOW) == 0
+    cat = Store(out).load_catalogue()["symbols"]
+    assert cat["ESM27.CME"]["status"] == "found" and cat["ESH27.CME"]["bars"] == 0
+
+
+def test_a_run_on_some_markets_keeps_the_verification_of_the_others(env):
+    out, _ = env
+    yrun.run(root=out, client=FakeClient({"ES=F": chart([21, 22, 23]), "CL=F": chart([21, 22, 23])}), now=NOW)
+    assert set(json.loads((out / "markets.json").read_text())["verification"]) == {"ES", "CL", "DX"}
+    yrun.run(root=out, only=["ES"], client=FakeClient({}), now=NOW)
+    assert set(json.loads((out / "markets.json").read_text())["verification"]) == {"ES", "CL", "DX"}
+
+
+def test_a_rerun_later_that_learns_nothing_changes_no_file(env):
+    out, _ = env
+    yrun.run(root=out, only=["ES"], client=FakeClient(known_es()), now=NOW, refresh_hours=10_000)
+    files = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in out.rglob("*") if p.is_file()}
+    fc = FakeClient(known_es())
+    yrun.run(root=out, only=["ES"], client=fc, now=datetime(2026, 12, 26, 3, 0, tzinfo=timezone.utc), refresh_hours=10_000)
+    assert fc.asked == []
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in out.rglob("*") if p.is_file()} == files
+
+
+def test_running_out_of_budget_before_the_front_series_is_partial(env):
+    out, st = env
+    yrun.run(root=out, only=["ES"], max_calls=0, client=FakeClient(known_es()), now=NOW)
+    assert json.loads((st / "futures_yahoo.json").read_text())["state"] == "partial"
+
+
+def test_scattered_errors_do_not_stop_the_run_only_a_streak_does(env):
+    out, st = env
+
+    class EveryOther(FakeClient):
+        def chart(self, symbol, p1, p2):
+            if len(self.asked) % 2:
+                self.asked.append(symbol)
+                self.calls += 1
+                raise yc.YahooError("HTTP 500")
+            return super().chart(symbol, p1, p2)
+
+    fc = EveryOther(known_es())
+    assert yrun.run(root=out, only=["ES"], client=fc, now=NOW) == 0
+    assert fc.calls > 3 * yrun.MAX_CONSECUTIVE_ERRORS
+    assert json.loads((st / "futures_yahoo.json").read_text())["state"] == "warn"

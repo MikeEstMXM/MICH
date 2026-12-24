@@ -7,6 +7,7 @@ No account and no key. Nothing here retries forever: after `MAX_RATE_LIMITED` ra
 """
 from __future__ import annotations
 
+import http.client
 import json
 import random
 import time
@@ -64,7 +65,7 @@ class Client:
             self._wait()
             try:
                 status, body = self._open(url)
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
                 status, body = 599, str(e.__class__.__name__).encode()
             self._last = self._clock()
             self.calls += 1
@@ -75,9 +76,11 @@ class Client:
                     d = json.loads(body)
                 except ValueError:
                     raise YahooError(f"{symbol}: answer is not JSON") from None
-                chart = d.get("chart") or {}
+                chart = d.get("chart") if isinstance(d, dict) else None
+                chart = chart if isinstance(chart, dict) else {}
                 if chart.get("error"):
-                    code = (chart["error"] or {}).get("code", "")
+                    err = chart["error"]
+                    code = err.get("code", "") if isinstance(err, dict) else str(err)
                     if code == "Not Found":
                         return None
                     raise YahooError(f"{symbol}: {code}")

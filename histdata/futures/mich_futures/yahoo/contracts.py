@@ -20,7 +20,9 @@ def month_code(month: int) -> str:
 
 
 def contract_code(root: str, month: int, year: int) -> str:
-    """('ES', 3, 2027) -> 'ESH27'."""
+    """('ES', 3, 2027) -> 'ESH27'. Years are 2000-2099 (the code has two digits and parse_contract reads them as 20yy)."""
+    if not 2000 <= year <= 2099:
+        raise ValueError(f"year {year} is outside 2000-2099")
     return f"{root}{month_code(month)}{year % 100:02d}"
 
 
@@ -58,17 +60,19 @@ class Discovery:
     """Which contract codes to try for one root, and in what order. Yahoo has no list of contracts, so we ask for each code and
     keep the ones that answer. To keep the number of calls small:
 
-      * the current year and the next are probed month by month (that shows the root's cycle: ES H M U Z, CL all twelve);
+      * the current year and the next are probed month by month (that shows the root's cycle: ES H M U Z, CL all twelve; months of
+        the current year that have already passed are asked for too, since some markets keep expired contracts for months);
       * later years are probed only for months in that cycle, and probing stops at the first year with no contract at all;
-      * a contract that has already expired is normally gone from Yahoo within days, so earlier years are not probed.
+      * a contract that has already expired is usually gone from Yahoo within days (a few markets keep them for months), so earlier
+        years are probed only when asked for (`first_year`), month by month, and never end the walk.
     """
 
-    def __init__(self, root: str, suffix: str, today: date, last_year: int | None = None):
+    def __init__(self, root: str, suffix: str, today: date, last_year: int | None = None, first_year: int | None = None):
         self.root, self.suffix, self.today = root, suffix, today
         self.max_year = last_year or today.year + 15
         self.cycle: set[int] = set()
         self._queue: list[tuple[int, int]] = []
-        self._year = today.year
+        self._year = max(2000, min(first_year or today.year, today.year))
         self._hits_in_year = 0
         self._done = False
         self._fill()

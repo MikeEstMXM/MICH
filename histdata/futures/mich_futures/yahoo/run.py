@@ -3,6 +3,7 @@
   per market we hold that Yahoo carries (markets.py):
     1 front     `ROOT=F` from its first bar: the front-month series, not roll-adjusted
     2 contracts every listed expiry (`ROOT<month><yy>.<EXCH>`), found by asking for each code (contracts.Discovery), full history
+  (--verify-only skips both steps and only redoes what follows)
   then: verify the mapping against our own series (verify.py), rebuild the combined files, write markets.json and the status file.
 
 Resumable: the catalogue (catalogue.json) records every symbol tried. A re-run skips what was fetched within --refresh-hours, never
@@ -28,12 +29,15 @@ from ..atomic import write_bytes
 from ..definitions import HEADLINE_SYMBOLS
 from . import contracts, markets
 from .client import Client, RateLimited, YahooError
+from .parse import PARSE_ERRORS
 from .parse import NY, parse_chart
 from .store import Store
 from . import verify as verifylib
 
 log = logging.getLogger("mich_futures.yahoo")
 MISSING_RECHECK_DAYS = 7
+GONE_AFTER_DAYS = 14          # a found contract that answers 404 and has had no new bar for this long is gone for good
+MAX_CONSECUTIVE_ERRORS = 5    # this many failing requests in a row (not 404s) and the run stops: Yahoo is blocking or down
 SAVE_EVERY = 10
 
 
@@ -78,14 +82,18 @@ def v1_bars() -> dict[str, dict[str, tuple[float, float]]]:
 
 
 class Job:
-    def __init__(self, store: Store, client: Client, now: datetime, refresh_hours: float, max_calls: int | None):
+    def __init__(self, store: Store, client: Client, now: datetime, refresh_hours: float, max_calls: int | None, back_years: int = 0):
         self.store, self.client, self.now = store, client, now
         self.today = now.astimezone(NY).date()
         self.refresh = timedelta(hours=refresh_hours)
         self.max_calls = max_calls
+        self.back_years = back_years
         self.cat = store.load_catalogue()
         self.since_save = 0
         self.stopped_early = False
+        self.dirty = False
+        self.errors = 0
+        self.consecutive_errors = 0
         self.warnings: list[str] = []
 
     # ---- helpers
@@ -115,35 +123,69 @@ class Job:
 
     def fetch(self, our: str, symbol: str, root: str) -> str:
         """Fetch one symbol, store its bars, update the catalogue. Returns found|missing|gone|error."""
-        payload = None
         prev = self.entry(symbol)
+        front = contracts.is_front(symbol)
+        payload, parsed, status, err = None, None, "error", None
         try:
             payload = self.client.chart(symbol, 0, int(self.now.timestamp()) + 86400)
-            status = "found" if payload else ("gone" if prev.get("status") == "found" else "missing")
-        except YahooError as e:
-            log.warning("%s", e)
-            status = "error"
+            if payload:
+                parsed = parse_chart(payload, root, self.now)
+            status = "found" if payload else self._after_404(symbol, prev, front)
+        except (YahooError, *PARSE_ERRORS) as e:
+            err = f"{symbol}: {e.__class__.__name__}: {e}"[:200]
+            log.warning("%s", err)
         e = dict(prev)
-        e.update({"our_symbol": our, "kind": "front" if contracts.is_front(symbol) else "contract", "status": status,
-                  "checked_utc": _stamp(self.now)})
-        if not contracts.is_front(symbol):
+        e.update({"our_symbol": our, "kind": "front" if front else "contract", "checked_utc": _stamp(self.now)})
+        if not front:
             e["expiry_month"] = contracts.expiry_month(symbol)
-        if payload:
-            parsed = parse_chart(payload, root, self.now)
+        if status == "error":
+            # an error never costs a symbol its earlier status; it is asked again on the next run
+            e["status"] = prev.get("status") or "error"
+            e["last_error"] = err
+            self.errors += 1
+            self.consecutive_errors += 1
+            self.warnings.append(err or symbol)
+            if prev.get("checked_utc"):
+                e["checked_utc"] = prev["checked_utc"]
+        else:
+            e["status"] = status
+            e.pop("last_error", None)
+            self.consecutive_errors = 0
+        if parsed is not None:
             rows, _ = self.store.save(our, symbol, parsed.bars)
             e.update({"fetched_utc": _stamp(self.now), "bars": len(rows), "first_date": rows[0]["date"] if rows else None,
                       "last_date": rows[-1]["date"] if rows else None, "dropped": parsed.dropped,
                       "flags": count_flags(rows), "name": parsed.meta.get("longName") or parsed.meta.get("shortName"),
                       "currency": parsed.meta.get("currency"), "exchange": parsed.meta.get("exchangeName"),
                       "first_trade_date": _first_trade(parsed.meta)})
+        if e != prev:
+            self.dirty = True
         self.cat["symbols"][symbol] = e
         self.since_save += 1
         if self.since_save >= SAVE_EVERY:
             self.flush()
+        if self.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+            raise YahooError(f"{self.consecutive_errors} failing requests in a row; stopping the run")
         return status
 
+    def _after_404(self, symbol: str, prev: dict, front: bool) -> str:
+        """What a 404 means. A front series never goes away; a contract that was found is gone once it has expired or has had no new
+        bar for GONE_AFTER_DAYS; before that a lone 404 is treated as a blip (it stays found and is asked again)."""
+        if prev.get("status") not in ("found", "gone"):
+            return "missing"
+        if prev.get("status") == "gone":
+            return "gone"
+        if front:
+            return "found"
+        last = prev.get("last_date")
+        stale = last is not None and (self.today - date.fromisoformat(last)).days >= GONE_AFTER_DAYS
+        expired = contracts.expiry_month(symbol) < self.today.strftime("%Y-%m")
+        return "gone" if (stale or expired) else "found"
+
     def flush(self) -> None:
-        self.cat["updated_utc"] = _stamp(self.now)
+        if self.dirty:
+            self.cat["updated_utc"] = _stamp(self.now)       # only when something changed: a run that learns nothing rewrites nothing
+            self.dirty = False
         self.store.save_catalogue(self.cat)
         self.since_save = 0
 
@@ -152,9 +194,12 @@ class Job:
         m = markets.YAHOO[our]
         if m.front:
             sym = f"{m.root}=F"
-            if self._due(sym, None) and self.budget_left():
+            if self._due(sym, None):
+                if not self.budget_left():
+                    self.stopped_early = True
+                    return
                 self.fetch(our, sym, m.root)
-        disc = contracts.Discovery(m.root, m.suffix, self.today)
+        disc = contracts.Discovery(m.root, m.suffix, self.today, first_year=self.today.year - self.back_years)
         while (sym := disc.next_symbol()) is not None:
             expiry = contracts.expiry_month(sym)
             if self._due(sym, expiry):
@@ -240,7 +285,8 @@ def verify_all(store: Store, cat: dict, held: list[str]) -> dict:
 
 
 def run(root: Path | None = None, only: list[str] | None = None, max_calls: int | None = None, refresh_hours: float = 20.0,
-        pause: float = 1.2, client: Client | None = None, now: datetime | None = None) -> int:
+        pause: float = 1.2, client: Client | None = None, now: datetime | None = None, fetch: bool = True,
+        back_years: int = 0) -> int:
     t0 = time.time()
     root = root or yahoo_dir()
     now = now or _now_utc()
@@ -255,10 +301,10 @@ def run(root: Path | None = None, only: list[str] | None = None, max_calls: int 
     store = Store(root)
     held = held_symbols()
     todo = [s for s in order(held) if s in markets.YAHOO and (not only or s in only)]
-    job = Job(store, client or Client(pause=pause), now, refresh_hours, max_calls)
+    job = Job(store, client or Client(pause=pause), now, refresh_hours, max_calls, back_years)
     state, errors = "ok", []
     try:
-        for our in todo:
+        for our in (todo if fetch else []):
             if not job.budget_left():
                 job.stopped_early = True
                 break
@@ -266,19 +312,27 @@ def run(root: Path | None = None, only: list[str] | None = None, max_calls: int 
             job.market(our)
             if job.stopped_early:
                 break
-    except RateLimited as e:
+    except (RateLimited, YahooError) as e:
         state, errors = "failed", [str(e)]
+    except Exception as e:                                  # anything unexpected: say so in the status file, keep what is saved
+        log.exception("unexpected failure")
+        state, errors = "failed", [f"{e.__class__.__name__}: {e}"[:300]]
     finally:
         job.flush()
+    if state != "failed":
+        store.reflag_all()                    # flag rules may have changed since the files were written
     counts = store.build_combined()
     per = summarise(job.cat, held)
-    ver = verify_all(store, job.cat, todo if only else held)
+    ver = verify_all(store, job.cat, held)
     missing = sorted(s for s in held if s not in markets.YAHOO)
-    doc = {"schema": 1, "generated_utc": _stamp(now), "markets": per, "verification": ver,
+    doc = {"schema": 1, "markets": per, "verification": ver,
            "not_on_yahoo": {s: markets.NOT_ON_YAHOO.get(s, "no Yahoo root known") for s in missing}}
     write_bytes(root / "markets.json", (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode())
     if job.stopped_early and state == "ok":
         state = "partial"
+    elif job.errors and state == "ok":
+        state = "warn"
+        errors = job.warnings[:20]
     bad = sorted(s for s, v in ver.items() if v["status"] in ("mismatch", "weak"))
     status = {"state": state, "finished_utc": _stamp(_now_utc()), "markets_done": len(per), "markets_targeted": len(todo),
               "calls": job.client.calls, "rows": counts, "weak_or_mismatch": bad, "errors": errors,
@@ -293,8 +347,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markets", help="comma-separated codes of ours (default: every held market Yahoo carries)")
     ap.add_argument("--max-calls", type=int, help="stop after this many requests (resume later)")
     ap.add_argument("--refresh-hours", type=float, default=20.0, help="skip a symbol fetched more recently than this")
+    ap.add_argument("--back-years", type=int, default=0, help="also ask for contracts of this many earlier years (expired ones Yahoo may still hold)")
+    ap.add_argument("--verify-only", action="store_true", help="no requests: rebuild the combined files, markets.json and the status from what is saved")
     ap.add_argument("--pause", type=float, default=1.2, help="seconds between requests")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stderr)
     only = [s.strip() for s in a.markets.split(",")] if a.markets else None
-    return run(only=only, max_calls=a.max_calls, refresh_hours=a.refresh_hours, pause=a.pause)
+    return run(only=only, max_calls=a.max_calls, refresh_hours=a.refresh_hours, pause=a.pause, fetch=not a.verify_only,
+               back_years=a.back_years)

@@ -75,6 +75,15 @@ class Store:
         changed = write_bytes(self.bar_path(yahoo_symbol), to_parquet_bytes(rows))
         return rows, changed
 
+    def reflag_all(self) -> int:
+        """Recompute the flags of every stored file (after the rules changed). Returns how many files changed."""
+        changed = 0
+        for p in sorted(self.bars_dir.glob("*.parquet")):
+            rows = pq.read_table(p, schema=SCHEMA).to_pylist()
+            flag_bars(rows)
+            changed += write_bytes(p, to_parquet_bytes(rows))
+        return changed
+
     # ---- catalogue
     def load_catalogue(self) -> dict:
         try:

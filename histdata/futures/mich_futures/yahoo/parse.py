@@ -6,7 +6,7 @@ A bar is a dict {date, open, high, low, close, volume, flag}. What is dropped an
             dropped, the count is kept), a negative close on a contract that cannot go negative (the crude-oil family can: April 2020).
   flagged   `partial` (a past bar not stamped at the exchange's midnight: Yahoo stamps shortened sessions, such as the day after
             Thanksgiving or Christmas Eve, with 09:30 and a frozen morning snapshot, volume 0 or tiny), `ohlc` (high below low, or open/close outside the range), `zero_ohl` (open, high or low is zero/missing while the
-            close is real), `spike` (a close that jumps and jumps straight back).
+            close is real), `vol_repeat` (the same volume above 1,000 as the bar before: Yahoo sometimes repeats the last bar's volume), `spike` (a close that jumps and jumps straight back).
 Flagged bars stay in the file: the flag lets a reader drop them, and nothing is lost for good.
 
 Yahoo sends prices that went through 32-bit floats (1120.1800537109375 for 1120.18): `clean_float32` restores the decimal it meant.
@@ -17,11 +17,13 @@ import math
 import struct
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 NY = ZoneInfo("America/New_York")
+PARSE_ERRORS = (KeyError, IndexError, TypeError, AttributeError, ValueError, ZoneInfoNotFoundError, OverflowError, OSError)
 SESSION_END = dtime(17, 0)                # CME's daily close, New York time; a bar dated today is final only after it
 NEGATIVE_OK = {"CL", "MCL", "QM"}         # crude oil settled at -37.63 on 2020-04-20 (May 2020 contract): real, kept
+REPEAT_MIN_VOLUME = 1000                  # volumes this small repeat by chance
 SPIKE_MOVE = 0.20                         # a close moving more than 20 % ...
 SPIKE_BACK = 0.50                         # ... and returning to within 50 % of that move next day is a spike (flag only)
 
@@ -39,10 +41,10 @@ def _f32(v: float) -> float:
 
 
 def clean_float32(v: float) -> float:
-    """1120.1800537109375 -> 1120.18. Only touches a value that is exactly a 32-bit float; picks the shortest decimal that is the
-    same 32-bit float, so 105.890625 (a 64th) stays 105.890625 and 7488.25 stays 7488.25."""
+    """1120.1800537109375 -> 1120.18. Only touches a value that is exactly a 32-bit float and not an exact multiple of 1/256 (Treasury
+    ticks go to 1/256: 105.890625, 104.12890625 stay as they are); picks the shortest decimal that is the same 32-bit float."""
     try:
-        if _f32(v) != v:
+        if _f32(v) != v or (v * 256).is_integer():       # not a 32-bit float, or an exact 1/256 fraction (a bond tick): leave it
             return v
     except OverflowError:
         return v
@@ -73,11 +75,15 @@ def parse_chart(payload: dict, root: str, now: datetime) -> Parsed:
     """`root` is the contract's root (for the negative-price rule); `now` is timezone-aware."""
     result = payload["chart"]["result"][0]
     meta = meta_of(result)
-    tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
+    try:
+        tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
+    except ZoneInfoNotFoundError:
+        tz = NY
     now_local = now.astimezone(tz)
-    q = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    q = ((result.get("indicators") or {}).get("quote") or [None])[0] or {}
     ts = result.get("timestamp") or []
-    cols = {k: q.get(k) or [None] * len(ts) for k in ("open", "high", "low", "close", "volume")}
+    # a column shorter than the timestamps (or missing) is padded with None: those rows count as empty bars
+    cols = {k: list(q.get(k) or []) + [None] * (len(ts) - len(q.get(k) or [])) for k in ("open", "high", "low", "close", "volume")}
     dropped: dict[str, int] = {}
 
     def drop(why: str) -> None:
@@ -86,6 +92,9 @@ def parse_chart(payload: dict, root: str, now: datetime) -> Parsed:
     seen: set[str] = set()
     bars: list[dict] = []
     for i, t in enumerate(ts):
+        if not isinstance(t, (int, float)) or isinstance(t, bool):
+            drop("empty")
+            continue
         local = datetime.fromtimestamp(t, tz)
         d = local.date()
         close = _num(cols["close"][i])
@@ -128,6 +137,10 @@ def flag_bars(bars: list[dict]) -> dict[str, int]:
             if h < lo - tol or max(o, c) > h + tol or min(o, c) < lo - tol:
                 flags.append("ohlc")
         b["flag"] = ",".join(flags)
+    for i in range(1, len(bars)):
+        v, pv = bars[i]["volume"], bars[i - 1]["volume"]
+        if v is not None and v > REPEAT_MIN_VOLUME and v == pv:
+            bars[i]["flag"] = ",".join(filter(None, [bars[i]["flag"], "vol_repeat"]))
     for i in range(1, len(bars) - 1):
         a, b, n = bars[i - 1]["close"], bars[i]["close"], bars[i + 1]["close"]
         if a <= 0 or b <= 0 or n <= 0:

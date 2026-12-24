@@ -57,3 +57,39 @@ in the plan's list, plus NIY/NKD (same index, yen vs dollar quote; linked NIY ->
 
 ## Open
 * Timer, API route, web page: later cards. The JSON is ~735 KB; if that is too heavy for the page, `chart` can be sent on request.
+
+
+## Yahoo history (card 19, 2026-12-24; `mich_futures/yahoo/`)
+
+Plan v2 asks for real contract prices. MarketParquet's free window and FinzData's free plan (30 days) both lose old bars, and Yahoo drops a contract
+within days of its expiry, so what Yahoo lists today was saved once, completely, and the job can be re-run to keep it.
+
+* **What Yahoo serves (measured 2026-12-24).** `chart/<symbol>?period1=0&interval=1d` returns the full life of a listed contract in one call (ESH27 from
+  2023-08, CLG27 from 2018, NGF27 from 2014-11) and the `=F` front series from 1997-2000 for the big markets. Suffixes CME, CBT, NYM, CMX, NYB. No list of
+  contracts exists, so codes are probed (`contracts.Discovery`). First run: 3,402 requests, 94 min; no 429. A second pass for last year's contracts
+  (`--back-years 1`) found 6EN25/U25/X25/Z25 and GCZ25 (a few markets keep expired contracts for months, most do not): 972 more requests.
+* **Result:** 81 of the 130 held markets have history: 71 front series (the big markets 6,000-6,800 daily bars from 2000; newer ones from 2017-2024) and 893 contracts with bars, 388,606 + 635,227 rows,
+  38 MB. 43 held markets are not on Yahoo (Eurex, Euronext, ICE Europe, ICE US index futures, VIX, ICE Brent: `markets.NOT_ON_YAHOO`). Six more have a
+  Yahoo root that holds only today's unfinished bar (EMD, J7, MET, PJY, SEK, SR1): nothing to save yet; the job picks them up when they grow history.
+* **Mapping is proven by price, never by name** (`verify.py`). 74 of 81 are `confirmed`: front-series return correlation >= 0.95 with the level within 3 %, or
+  the contract's close equals the vendor's raw close to the tick on >= 50 % of the last 30 dates (>= 3 dates) or >= 60 % of the last 5. All 14 markets
+  spot-checked by hand match our 2026-12-23 close to the tick on one specific contract (ES 7441.5 = ESH27, CL 81.29 = CLG27, ZN 105.890625 = ZNH27, DX 106.059 = DXH27...).
+  Prices need no unit change anywhere: ratios sit at 1.00 (cents for grains, decimal Treasuries, dollars per yen), a 1-5 % difference is the two series rolling on different days.
+  `ESG` is **mismatched**: Yahoo's `ESG=F` history sits at 0.28 of our level and does not follow our returns (today's live bar is 633, our close 627.94), so its
+  history is saved but should not be used. Illiquid dairy (CB, CSC, DC), HRC, ALI, ZQ and CNH correlate badly or not at all on returns and are confirmed by exact matches instead.
+  `weak` (E7, NOK, SR3) and `unchecked` (HH, MBT, MCL): Yahoo holds only a few stale prints of far contracts, none of the one our vendor follows, so there is nothing to compare; the level fits where it can be tested.
+* **Early-close days are frozen morning snapshots.** Yahoo stamps shortened sessions (day after Thanksgiving, July 3, Christmas Eve) at 09:30 with volume 0 or a few
+  hundred. First version dropped every non-midnight bar as "unfinished"; that threw away real days. Now only a bar dated today before 17:00 ET (or in the future) is dropped,
+  and a past bar not stamped at midnight is flagged `partial` and kept. Dead end: trusting the stamp to find today's bar.
+* **Flags instead of deletions** for `ohlc`, `zero_ohl`, `vol_repeat`, `spike`, `partial`. `ohlc` is not an error in 99 % of cases: cash-settled index futures close outside the day's range on
+  expiry day, and old COMEX data (2001-2011) has settlements outside the range (441 gold bars). Only empty, zero, duplicate and unfinished bars are removed, and a negative price on anything but crude oil.
+* **User-Agent.** The first full attempt got 429 on the third call: Yahoo refuses `python-urllib` and long browser strings but serves `Mozilla/5.0` and `mich-futures/0.1 (personal research)`. The client uses the honest one.
+* **Float noise.** Yahoo sends 32-bit floats (1120.1800537109375). They are mapped back to the shortest decimal with the same float32 value. First version also rounded Treasury fractions
+  (104.12890625 became 104.12891); exact multiples of 1/256 are now left alone and ZT/ZF were refetched. Old Yahoo history is itself rounded to 4-5 decimals (ZT 2000-2005 98.95313): not ours to fix.
+* **`expiry_month`** is the month in the contract's name (what the exchange calls "Dec 27"). Yahoo gives no last-trading-day, which for CL, NG, HO, RB, BZ falls in the month before.
+* **State machine** (from an independent review that found these): a 404 on a found symbol is a blip (front series never leave; a contract is `gone` once its month has passed or it has had no bar for 14 days);
+  an error never overwrites a symbol's earlier status; 5 failing requests in a row stop the run; a malformed answer marks one symbol and the run goes on; the catalogue's `updated_utc` and
+  `markets.json` carry no run time, so a re-run that learns nothing rewrites nothing; a run on some markets still verifies all.
+* **Not done on purpose.** Years before last year are not probed (5 hits in 216 calls on six markets for 2023-2025, all of them 2025). The `=F` series is not roll-adjusted, so it is only for
+  checking and for old history; a roll is a jump in it, never a move. Nothing is scheduled: one-time fill plus on-demand refresh. Yahoo is unofficial; no write path depends on it.
+* **Open.** Whether a nightly refresh should use Yahoo at all once FinzData is tested (card 20). The `ESG` mapping (another Yahoo root, or leave it out). Yahoo's contract bars have no settlement/last distinction we can see.

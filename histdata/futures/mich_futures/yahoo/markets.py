@@ -57,15 +57,19 @@ YAHOO: dict[str, YahooMarket] = {
     "BTC": _y("BTC", "CME"), "MBT": _y("MBT", "CME"), "MET": _y("MET", "CME"),
 }
 
-# Held markets Yahoo does not carry, checked 2026-12-24 (=F series and the contract codes the exchange uses both answer 404):
+# Held markets Yahoo does not carry. Probed 2026-12-24: `CODE=F` answers 404 for every one of them except the four noted; for VX, VXM, B and
+# FDAX the exchange's contract codes (VXF27.CBT/.CFE, BG27.NYM, FDAXH27.EUX...) answer 404 as well. Value = the venue.
+_E = "{}; CODE=F answers 404"
 NOT_ON_YAHOO = {
-    "B": "ICE Brent (BRN=F, B=F: 404; BZ is the CME Brent look-alike and is carried)",
-    "VX": "Cboe VIX futures (404)", "VXM": "Cboe mini VIX (404)", "FVSA": "Eurex VSTOXX (404)",
-    "FDAX": "Eurex (no Eurex on Yahoo)", "FDXM": "Eurex", "FDXS": "Eurex", "FSMX": "Eurex", "FTDX": "Eurex", "FESX": "Eurex",
-    "FGBS": "Eurex", "FGBM": "Eurex", "FGBL": "Eurex", "FGBX": "Eurex", "FOAT": "Eurex", "FBTP": "Eurex", "FBTS": "Eurex",
-    "FBON": "Eurex", "FEU3": "Eurex", "FXXP": "Eurex", "FMWO": "ICE Europe / Eurex",
-    "FTUK": "ICE Europe", "G": "ICE Europe", "ER": "ICE Europe", "SO3": "ICE Europe", "C": "ICE Europe", "RM": "ICE Europe",
-    "FCE": "Euronext", "MFC": "Euronext", "FTI": "Euronext", "MAX": "Euronext", "EBM": "Euronext", "PSI": "Euronext", "BFX": "Euronext",
-    "MME": "ICE US (404)", "MFS": "ICE US (404)", "MURA": "ICE US (404)", "ZTWA": "ICE US (404)", "ZRPA": "ICE US (404)",
-    "RS": "ICE Canada (404)", "PRK": "CME pork cutout (404)", "JB": "SGX (404)", "FDIV": "Eurex (404)",
+    "B": _E.format("ICE Brent (BZ, the CME Brent look-alike, is carried)"),
+    "VX": _E.format("Cboe VIX"), "VXM": _E.format("Cboe mini VIX"), "FVSA": _E.format("Eurex VSTOXX"),
+    **{k: _E.format("Eurex") for k in ("FDAX", "FDXM", "FDXS", "FSMX", "FTDX", "FESX", "FGBS", "FGBM", "FGBL", "FGBX", "FOAT", "FBTP", "FBTS",
+                                       "FBON", "FEU3", "FXXP", "FDIV")},
+    **{k: _E.format("ICE Europe") for k in ("FTUK", "G", "ER", "SO3", "C", "RM", "FMWO")},
+    **{k: _E.format("Euronext") for k in ("FCE", "FTI", "MAX", "PSI", "BFX")},
+    **{k: _E.format("ICE US index futures") for k in ("MME", "MFS", "MURA", "ZTWA", "ZRPA")},
+    "JB": _E.format("SGX"),
+    "EBM": "Euronext; EBM=F is an unrelated CME instrument (Micro Bitcoin Euro)",
+    "MFC": "Euronext; MFC=F is an unrelated CBOT series (no price match, return correlation 0.29)",
+    "PRK": "CME pork cutout; PRK=F answers with no bars", "RS": "ICE canola; RS=F answers with no bars",
 }

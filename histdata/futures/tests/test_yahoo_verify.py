@@ -60,7 +60,7 @@ def test_the_vendors_factor_g_is_applied_to_returns_and_level_but_not_to_exact_m
 def test_no_front_series_is_judged_on_exact_matches():
     s = walk()
     assert v.assess("DX", None, {"DXH27.NYB": s}, {"DX": ours_of(s)})["status"] == "confirmed"
-    assert v.assess("DX", None, {"DXH27.NYB": walk(seed=9)}, {"DX": ours_of(s)})["status"] == "mismatch"
+    assert v.assess("DX", None, {"DXH27.NYB": walk(seed=9, start=150.0)}, {"DX": ours_of(s)})["status"] == "mismatch"
     assert v.assess("DX", None, {}, {"DX": ours_of(s)})["status"] == "unchecked"
 
 
@@ -80,3 +80,30 @@ def test_correlation_ignores_the_roll_days():
     rb[k] += 0.05                                        # one day the two series roll differently
     c, n = v.correlation(ra, rb)
     assert c > 0.9999 and n == len(ra)
+
+
+def test_a_contract_that_expired_last_week_does_not_count_against_the_mapping():
+    s = walk()
+    dates = sorted(s)
+    only_recent = {d: s[d] for d in dates[-6:]}                      # Yahoo still serves only the newest days of the contract we follow
+    a = v.assess("DX", None, {"DXH27.NYB": only_recent}, {"DX": ours_of(s)})
+    assert a["exact"] == 1.0 and a["exact_recent"] == 1.0 and a["status"] == "confirmed"
+    # a contract that matches only in the older part is not enough when the recent days disagree
+    older = {d: s[d] for d in dates[-30:-26]}
+    b = v.assess("DX", None, {"DXH27.NYB": {**older, **{d: s[d] * 1.2 for d in dates[-6:]}}}, {"DX": ours_of(s)})
+    assert b["exact_recent"] == 0.0 and b["status"] != "confirmed"
+
+
+def test_sparse_markets_are_unchecked_unless_the_level_fits():
+    s = walk()
+    d = sorted(s)[-1]
+    assert v.assess("NOK", None, {"NOKH27.CME": {d: s[d] * 1.001}}, {"NOK": ours_of(s)})["status"] == "weak"
+    assert v.assess("NOK", None, {"NOKH27.CME": {d: s[d] * 1.1}}, {"NOK": ours_of(s)})["status"] == "unchecked"
+    assert v.assess("NOK", None, {}, {"NOK": ours_of(s)})["status"] == "unchecked"
+
+
+def test_one_coincidental_matching_close_is_not_proof():
+    s = walk(seed=3)
+    d = max(s)
+    a = v.assess("ES", walk(seed=2, start=900.0), {"ESH27.CME": {d: s[d]}}, {"ES": ours_of(s)})
+    assert a["exact"] == 1.0 and a["status"] != "confirmed"

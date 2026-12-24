@@ -102,3 +102,20 @@ def test_discovery_handles_a_year_that_only_lists_december():
     exists = {f"CL{c.month_code(m)}27.X" for m in range(1, 13)} | {"CLZ28.X", "CLZ29.X"}
     _, found = drive("CL", today, exists)
     assert "CLZ29.X" in found
+
+
+def test_discovery_can_look_back_at_expired_years_without_ending_the_walk_on_them():
+    today = date(2026, 12, 24)
+    exists = {"ESZ25.X", "ESH27.X"}
+    asked, found = drive("ES", today, exists, first_year=2024)
+    assert asked[0] == "ESF24.X" and "ESZ25.X" in found and "ESH27.X" in found
+    assert asked.index("ESF26.X") > asked.index("ESZ25.X")
+
+
+def test_years_outside_2000_2099_are_refused():
+    with pytest.raises(ValueError):
+        c.contract_code("ES", 3, 1999)
+    with pytest.raises(ValueError):
+        c.yahoo_symbol("ES", 3, 2100, "CME")
+    asked, _ = drive("ES", date(2026, 12, 24), set(), first_year=1980)
+    assert asked[0] == "ESF00.X"

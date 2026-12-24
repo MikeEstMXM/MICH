@@ -142,3 +142,54 @@ def test_parse_applies_the_float32_clean_up():
     v = struct.unpack("f", struct.pack("f", 1120.18))[0]
     p = parse_chart(payload([(ts(2026, 12, 21), v, v + 1, v - 1, v, 5)]), "ES", NOW)
     assert p.bars[0]["close"] == 1120.18 and p.bars[0]["high"] == 1121.18
+
+
+def test_repeated_volume_is_flagged_only_when_it_is_large():
+    def vols(*vs):
+        return [{"date": f"2026-12-{i + 1:02d}", "open": 100, "high": 101, "low": 99, "close": 100, "volume": v, "flag": ""} for i, v in enumerate(vs)]
+    bars = vols(5, 5, 1251148, 1251148, 1251148, None, 7)
+    assert flag_bars(bars) == {"vol_repeat": 2}
+    assert [b["flag"] for b in bars] == ["", "", "", "vol_repeat", "vol_repeat", "", ""]
+
+
+def test_a_bar_stamped_midnight_in_the_exchange_zone_keeps_its_local_date():
+    chi = ZoneInfo("America/Chicago")
+    late = int(datetime(2026, 12, 22, 23, 30, tzinfo=chi).timestamp())      # 00:30 on the 23rd in New York
+    p = parse_chart(payload([(late, 1, 2, 0.5, 1.5, 3)], tz="America/Chicago"), "ZC", NOW)
+    assert p.bars[0]["date"] == "2026-12-22" and p.bars[0]["flag"] == "partial"      # Chicago date, and not a midnight stamp
+    ny_as_chicago = parse_chart(payload([bar(22)], tz="America/Chicago"), "ZC", NOW)    # NY midnight is 23:00 the day before in Chicago
+    assert ny_as_chicago.bars[0]["date"] == "2026-12-21"
+
+
+def test_every_crude_oil_root_may_go_negative():
+    neg = [(ts(2020, 4, 20), -10.0, -5.0, -40.0, -37.63, 100)]
+    for root in ("CL", "MCL", "QM"):
+        assert parse_chart(payload(neg), root, NOW).bars[0]["close"] == -37.63
+    for root in ("NG", "ZW", "GC"):
+        assert parse_chart(payload(neg), root, NOW).bars == []
+
+
+def test_odd_payloads_do_not_crash():
+    base = {"open": [1, 1], "high": [2, 2], "low": [0.5, 0.5], "close": [1.5, 1.5], "volume": [1, 1]}
+
+    def chart(ts_, quote, meta=None):
+        return {"chart": {"result": [{"meta": meta if meta is not None else {}, "timestamp": ts_, "indicators": {"quote": [quote]}}], "error": None}}
+    t1, t2 = ts(2026, 12, 21), ts(2026, 12, 22)
+    short = parse_chart(chart([t1, t2], {**base, "close": [1.5]}), "ES", NOW)                 # close shorter than the timestamps
+    assert [b["date"] for b in short.bars] == ["2026-12-21"] and short.dropped == {"empty": 1}
+    assert parse_chart(chart([t1, t2], None), "ES", NOW).bars == []                           # quote is null
+    nulls = parse_chart(chart([None, t2], base), "ES", NOW)                                    # a null timestamp
+    assert [b["date"] for b in nulls.bars] == ["2026-12-22"] and nulls.dropped == {"empty": 1}
+    assert len(parse_chart(chart([t1, t2], base, {"exchangeTimezoneName": "Mars/Base"}), "ES", NOW).bars) == 2   # unknown zone: New York
+    assert parse_chart({"chart": {"result": [{"meta": None, "indicators": None}]}}, "ES", NOW).bars == []
+
+
+def test_treasury_ticks_down_to_a_256th_are_untouched():
+    from mich_futures.yahoo.parse import clean_float32
+    for v in (104.12890625, 119.0078125, 110.015625, 105.890625):
+        assert clean_float32(v) == v
+
+
+def test_a_drop_followed_by_another_drop_is_not_a_spike():
+    bars = [{"date": f"2026-12-{i + 1:02d}", "open": c, "high": c, "low": c, "close": c, "volume": 1, "flag": ""} for i, c in enumerate((100, 101, 70, 50, 49))]
+    assert flag_bars(bars) == {}

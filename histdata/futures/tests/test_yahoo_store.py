@@ -90,3 +90,18 @@ def test_catalogue_round_trip_is_stable(tmp_path):
     cat["symbols"]["ESH27.CME"] = {"status": "found", "bars": 3}
     assert s.save_catalogue(cat) and not s.save_catalogue(cat)
     assert s.load_catalogue()["symbols"]["ESH27.CME"]["bars"] == 3
+
+
+def test_reflag_all_applies_new_rules_to_stored_files(tmp_path):
+    import pyarrow as pa
+    from mich_futures.yahoo.store import table_bytes
+    s = Store(tmp_path)
+    s.save("ES", "ESH27.CME", [b("2026-12-01", 100.0), b("2026-12-02", 160.0), b("2026-12-03", 101.0)])
+    p = s.bar_path("ESH27.CME")
+    rows = pq.read_table(p).to_pylist()
+    for r in rows:
+        r["flag"] = ""                                                   # as if written before the spike rule existed
+    p.write_bytes(table_bytes(pa.Table.from_pylist(rows, schema=SCHEMA)))
+    assert s.reflag_all() == 1
+    assert [r["flag"] for r in s.load("ESH27.CME")] == ["", "spike", ""]
+    assert s.reflag_all() == 0

@@ -1,6 +1,6 @@
 # MICH Sim: decisions, dead ends, known limits
 
-What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is for choices.
+What was chosen and why. Facts about the data are in the root `CLAUDE.md`, rules per folder in each folder's `CLAUDE.md`; this file is for choices.
 
 ## Repo restructure
 
@@ -42,9 +42,9 @@ What was chosen and why. Facts about the data are in `CLAUDE.md`; this file is f
 
 ## Data handling
 
-- **Returns use `adjustment=all`** (total return: dividends verified, see CLAUDE.md); real prices are read from `raw` for
+- **Returns use `adjustment=all`** (total return: dividends verified, see the root CLAUDE.md, "Data facts"); real prices are read from `raw` for
   display only.
-- **Securities, not symbols** (see CLAUDE.md "Ticker reuse"). Rejected alternatives: clip by the universe's `list_date` and
+- **Securities, not symbols** (see `api/mich_api/CLAUDE.md`, "Ticker reuse"). Rejected alternatives: clip by the universe's `list_date` and
   `delist_date` (the first is "first snapshot that saw the symbol", wrong for ~31% of single-row symbols per the
   completeness report) and the `bars_asof/` era re-pull (covers only 886 rows and is a weak test per its own notes). Bars
   are what gets simulated, so the bars decide where a life starts and ends; the universe only supplies names and official dates.
@@ -286,7 +286,7 @@ Why it is built this way, and what was found while building it. How it runs: `pa
 
 ## Paper pages (web, branch paper/v1)
 
-Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `CLAUDE.md` > Paper trading.
+Design: `~/boss/projects/mich-options/design/paper/` (spec.md, mocks, shots). Build screenshots: `build-shots/` next to it. How it runs: `paper/README.md`; the rules and traps: `paper/CLAUDE.md`.
 
 - **Two pages, real links.** `backtest` and `paper` tabs on `/options` and `/options/paper` (`OptionsBar`); the tabs row shows on desktop too (`paper.css`). The app bar was re-vendored from design-system 825b991 and MICH's `.appbar-title` side padding dropped, as the spec asked.
   `/` gets the same app-bar CSS and measured identical except the MICH link's tap target (76 -> 52 px wide, the name did not move). Nothing public links to either page.
@@ -547,7 +547,7 @@ Plan `~/boss/projects/mich-options/qqq-plan.md` step 4. Design: `~/boss/projects
 
 ## One check command (`just check`, `just check-full`; branch chore/check-command)
 
-- **Why.** Checking a change meant assembling the api, web, worker and paper commands (and the vendor and PYTHONPATH settings) from CLAUDE.md. Now: `just check` (quick, while building), `just check <area>`, `just check-full` (before handover). The logic is `scripts/check.py` (standard library only); the `justfile` is two lines on top of it.
+- **Why.** Checking a change meant assembling the api, web, worker and paper commands (and the vendor and PYTHONPATH settings) from the old single CLAUDE.md. Now: `just check` (quick, while building), `just check <area>`, `just check-full` (before handover). The logic is `scripts/check.py` (standard library only); the `justfile` is two lines on top of it.
 - **What quick means was decided from timings** (one suite alone, this 8-core machine): api 150 s, worker 14 min (gates 8 min), paper 150 s, web tests 6 s + tsc 16 s + build 38 s, histdata tools 1-12 s each. Quick leaves out: real-data tests, the worker's gates, tests over 3 s (api) or 5 s (worker; each is a heavy backtest or a worker round trip), and the paper fuzz files (271 seeded sequences, about 100 s). The leave-outs are named lists in `scripts/check.py` (`slow`); no test was edited, deleted or skipped, and `check-full` runs all of them. A new slow test lands in quick until someone adds it to that list.
 - **Parallel, and sharded.** The areas run at the same time, and the big pytest suites are split into groups of files that run as separate processes (no xdist: it would need a new dependency in every lock file). One catch-all shard takes every file not named, so a new test file is never missed. Memory peaked at about 6 GB used of 11 GB in the full run. Sequential would be about 4 min for quick and 20+ for full.
 - **Timing tests run alone.** Two tests in `tests/api/test_real_data.py` time themselves (limits of 3 s and 1 s) and failed while the other jobs kept the CPUs busy (3.4 s and 1.06 s). The whole file therefore runs last, by itself, in `check-full` (about 30 s). Any other test that times itself will need the same (`quiet` in `AREAS`).

@@ -9,7 +9,7 @@ cd /home/mharm/code/MikeEstMXM/MICH/histdata/futures
 uv run --frozen python -m mich_futures            # the whole update; the systemd timer mich-futures.timer (06:30 UTC) runs exactly this
 uv run --frozen python -m mich_futures --dry-run  # fetch + compute, write nothing (no files, log or lock)
 uv run --frozen python -m mich_futures --today 2026-12-24
-uv run --frozen pytest -q                          # 194 tests, no network
+uv run --frozen pytest -q                          # about 300 tests, no network
 ```
 
 Needs outbound internet and `~/sysop/secrets/marketparquet.env` (mode 600, `MARKETPARQUET_API_KEY=...`; a free MarketParquet
@@ -120,14 +120,15 @@ uv run --frozen python -m mich_futures.prices --dry-run              # fetch + b
 uv run --frozen python -m mich_futures.prices --markets ES,CL --no-backup   # fetch only these (the board is still built from everything stored)
 ```
 
-Needs `~/sysop/secrets/finzdata.env` (mode 600, `FINZDATA_API_KEY=...`, a free FinzData account: personal use, 1,000 calls a day, 60 a minute, last 30
-days of daily bars). The key goes only into one `X-API-Key` header, never into a URL, log or status file. A night is about 130 calls, 1.6 s apart (3.5 min),
-~6 MB of downloads, a few hundred MB of RAM.
+Needs `~/sysop/secrets/finzdata.env` (mode 600, `FINZDATA_API_KEY=...`, a free FinzData account: personal use, last 30 days of daily bars). The key goes only into
+one `X-API-Key` header, never into a URL, log or status file. A night is about 130 calls, 1.6 s apart (3.5 min), a few MB of downloads (the first night asks for the
+whole 30 days, later nights for the last week of each market), a few hundred MB of RAM. **Call limits: see docs/decisions.md** (the free key's real allowance is far below
+the 1,000 a day it advertises; a rate limit is remembered in the status file as `finz_blocked_until_utc` and the next run does not call during it).
 
 | step | what | failure means |
 |---|---|---|
 | roots | `GET /v1/futures/roots`: the vendor's market list; a root whose newest bar is 10+ days old has ended | failed run |
-| fetch | `GET /v1/futures/daily?root=ES`: every contract of the market, last 30 days, one call per market | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (the rest keep their last bars); under half the markets = failed run |
+| fetch | `GET /v1/futures/daily?root=ES[&start=D]`: every contract of the market, one call per market, stalest market first; a market we hold is asked from 7 days before its newest bar, a new one for its whole 30 days | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (the rest keep their last bars and go first next time); under half the markets = failed run |
 | merge | into `finzdata/contract_bars.parquet`: bars are never deleted; `preliminary` bars (the newest two sessions) are replaced, `final` ones corrected | |
 | backup | Yahoo (`yahoo/run.py`, max 200 calls) for markets FinzData failed or is 2 sessions behind on; never fatal | warning |
 | resolve | FinzData wins; Yahoo history fills older days only where the two agree on shared days (`resolve.py`) | |

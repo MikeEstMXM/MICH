@@ -258,7 +258,8 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if dropped_notes:
         st["warnings"].append(f"{len(dropped_notes)} markets had rows left out: " + "; ".join(dropped_notes[:3]) + (" ..." if len(dropped_notes) > 3 else ""))
     fetched = len(fresh_by_root)
-    st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining})
+    st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining,
+               "rows_fetched": sum(len(b) for b in fresh_by_root.values())})
     if not fetched or (not only and fetched < MIN_FETCH_SHARE * len(targets)):
         raise finzlib.FinzError(f"only {fetched} of {len(targets)} markets fetched; refusing to publish")
     fresh = [b for bars in fresh_by_root.values() for b in bars]

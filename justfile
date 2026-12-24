@@ -12,3 +12,7 @@ check *areas:
 # everything before handover (about 6 min): adds the real-data gates, slow tests and the web production build
 check-full *areas:
     @python3 scripts/check.py full {{areas}}
+
+# rewrite the shared API examples (api-examples/) from what the API answers now, and show the diff
+examples:
+    @python3 scripts/examples.py

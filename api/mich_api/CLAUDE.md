@@ -2,7 +2,7 @@
 
 FastAPI + DuckDB over the Parquet files, in front of `../mich_engine/` (which it must be the only caller of; the engine never imports from here).
 Catalogue of securities, validation, caps, JSON shaping, and every route: the public simulator, and the 14 private `/api/options/*` routes.
-Tests: `just check api`. Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
+Tests: `just check api` (`tests/api/test_examples.py` pins every private answer to its example in `../api-examples/`). Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
 
 ## Public API rules
 
@@ -54,7 +54,7 @@ All 14 answer `private, no-store`:
   Env: `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` (all three or none). The container needs outbound HTTPS to the team domain.
   Tests use `tests/api/access_kit.py` (fake certs; PyJWT tokens use real time, only the key cache runs on a fake clock).
 - **POST/DELETE** must be `application/json` and same-site (`json_body` / `check_same_site` in `main.py`: the Access cookie rides along on cross-site form posts, a form cannot send JSON). DELETE only on `strategies/MINE_XXXXXXXX`. Bodies: paper 4 KB, composer 16 KB.
-- A new private route: `signed_in(request)` first, a 422 for unknown query parameters, `private, no-store`, a row in the route-list test, a row in the web proxy list (`web/app/api/[...path]/route.ts`, pinned by `web/tests/proxy.test.ts`), and update this table.
+- A new private route: `signed_in(request)` first, a 422 for unknown query parameters, `private, no-store`, a row in the route-list test, a row in the web proxy list (`web/app/api/[...path]/route.ts`, pinned by `web/tests/proxy.test.ts`), **its examples in `api-examples/`** (agreed and committed first; every answer and error state the page depends on, built in `tests/examples_kit.py`: root `CLAUDE.md`, "Adding a private feature"), and update this table.
 - **Env name trap:** `MICH_OPTIONS_DIR` is the folder of pre-run **results** here; in the worker the same name means raw option chains (root `CLAUDE.md`, "Data facts").
 
 ### Options results (`options.py`)

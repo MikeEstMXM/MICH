@@ -1,7 +1,8 @@
 # web: Next.js + Tailwind
 
 The public simulator at `/`, the private `/options` section (results, paper, composer, sentiment), and the same-origin proxy to the API. Design comes from `~/code/MikeEstMXM/design-system`, vendored in `ds/` (commit in `ds/VERSION`), and the mock in `~/boss/projects/mich-sim/design/`; `app/sim.css` is the mock's reference CSS, ported.
-Tests: `just check web` (vitest + `tsc --noEmit`). Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Sentiment sections). Other notes: `components/compose/CLAUDE.md`, `components/sentiment/CLAUDE.md`.
+Tests: `just check web` (vitest + `tsc`, which also type-checks `tests/`: `tsconfig.tests.json`; the production build's `tsconfig.json` leaves `tests/` out so the Docker build needs nothing outside `web/`).
+The API's answers are tested against the shared examples in `../api-examples/` (`tests/api-examples.test.ts`, helpers in `tests/examples.ts`): load them there instead of hand-building an answer, and add the example first when a page needs a new one (root `CLAUDE.md`, "Adding a private feature"). `fits<Type>(json)` is the one place a cast happens, after the compile-time check. Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Sentiment sections). Other notes: `components/compose/CLAUDE.md`, `components/sentiment/CLAUDE.md`.
 
 ## Rules
 
@@ -16,7 +17,7 @@ Tests: `just check web` (vitest + `tsc --noEmit`). Why things are as they are: `
 
 ## The proxy: `app/api/[...path]/route.ts`
 
-The browser only talks to this host; the proxy forwards to `API_URL`. It is an allow-list; anything else is a 404. `tests/proxy.test.ts` pins the list, and a new private route needs the same row there and in the API (`api/mich_api/CLAUDE.md`).
+The browser only talks to this host; the proxy forwards to `API_URL`. It is an allow-list; anything else is a 404. `tests/proxy.test.ts` pins the list, and a new private route needs the same row there and in the API (`api/mich_api/CLAUDE.md`), and its example in `api-examples/` (`tests/api-examples.test.ts` checks every example's address against this list).
 
 - **GET:** the public `meta`, `range`, `symbols`, `securities`, `backtest`; the private `options/{meta,result,paper,templates,strategies,sentiment}` and `options/run/<16 hex>`. It forwards `CF-Connecting-IP` always, and `Cf-Access-Jwt-Assertion` for the private ones only. It neither checks nor strips the token: the API checks it.
 - **POST** (private, JSON only, same origin, token forwarded): `options/paper/{start,stop,reinit}` (4 KB) and `options/{preview,run,strategies}` (16 KB). **DELETE:** `options/strategies/MINE_XXXXXXXX`. Nothing public can be POSTed or deleted.

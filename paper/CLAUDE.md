@@ -7,7 +7,7 @@ Tests: `just check paper` (`just check-full paper` adds the fuzz files). Own `uv
 
 The trader (this folder) and the API's bridge (`api/mich_api/paper.py`, see `api/mich_api/CLAUDE.md`) meet only in files under `$MICH_PAPER_DIR`: the API writes `inbox/<id>.json` commands and reads `public/state.json` and `public/commands/<id>.json`.
 The API holds **no keys**; the trader re-validates every command. Operator-only commands (`run`, `eod`, `minimums`) go through `cli/`, which the API container does not mount.
-`public/state.json` is a contract with `mich_api/paper.py` and `web/lib/paper.ts` (schema 1; keys written by `mich_paper/snapshot.py`, including top-level `strategies`): adding keys is safe, renaming or removing one breaks the page. A snapshot missing `trader`, `minimums.strategies`, `unallocated` or `status` is treated by the web as offline.
+`public/state.json` is a contract with `mich_api/paper.py` and `web/lib/paper.ts` (schema 1; keys written by `mich_paper/snapshot.py`, including top-level `strategies`): adding keys is safe, renaming or removing one breaks the page. The example `api-examples/paper/state.json` is that contract: `tests/test_state_example.py` checks the snapshot has its shape, the API's and web's tests check what they do with it (`just examples` after a change). A snapshot missing `trader`, `minimums.strategies`, `unallocated` or `status` is treated by the web as offline.
 
 ## citronix
 

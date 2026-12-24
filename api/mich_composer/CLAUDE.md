@@ -18,7 +18,7 @@ Files: `spec.py` (validation, migration, hash), `describe.py` (sentence + code l
 ## Preview
 
 Pure arithmetic in the API, no citronix: Black-Scholes at a stated volatility, rate and yield per symbol (SPY 20%, QQQ 25%; the response states them). The curve is exact in shape and estimated in height.
-`web/lib/compose-draft.ts` `localCurve` redraws it client-side from the last preview and is pinned to this code by fixtures (`web/tests/fixtures/compose-preview-*.json`): refresh them (`web/components/compose/CLAUDE.md`) when the preview changes.
+`web/lib/compose-draft.ts` `localCurve` redraws it client-side from the last preview and is pinned to this code by the shared examples `api-examples/composer/preview-*.json` (the API's test fails when the preview changes: `just examples` rewrites them, and the web test then says whether `localCurve` still agrees).
 
 ## builtins.py
 

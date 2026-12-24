@@ -108,7 +108,7 @@ def test_only_read_endpoints_exist(client):
                                                           ("POST", "/api/options/run"), ("POST", "/api/options/strategies"),
                                                           ("DELETE", "/api/options/strategies/{sid}")}, routes
     assert {p for _, p in routes} == {"/healthz", "/api/meta", "/api/range", "/api/symbols", "/api/securities", "/api/backtest",
-                                           "/api/options/meta", "/api/options/result", "/api/options/paper",
+                                           "/api/options/meta", "/api/options/result", "/api/options/sentiment", "/api/options/paper",
                                            "/api/options/paper/start", "/api/options/paper/stop", "/api/options/paper/reinit",
                                            "/api/options/templates", "/api/options/preview", "/api/options/run", "/api/options/run/{job_id}",
                                            "/api/options/strategies", "/api/options/strategies/{sid}"}

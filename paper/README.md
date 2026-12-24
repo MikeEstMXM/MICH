@@ -28,6 +28,13 @@ Private (owner only). Paper only: the code refuses any base URL but `paper-api.a
    touch (`...b`), then a hair through it, at most 1 % of the mid (`...c`); a quote that moved while the order waited is the usual reason.
 6. **Book** from the order's actual fills (also after the run: sync books late fills), pro rata to each book's request, whole units,
    largest remainder; every book gets the same price.
+   **A fill is booked once.** A FILL in the account activities whose order id is not one of ours is foreign (booked to the books holding the position)
+   only when no order of ours in that symbol could be it. If our submit answer was lost (the order has no Alpaca id) and the lookup by `client_order_id` fails,
+   the trader asks Alpaca whose order the fill is: ours -> booked from the order, once; unknown -> the fill is **held** (`activities.handled='held'`, retried at
+   every sync from its stored copy, counted as `held_fills` in the last reconcile, `out_of_sync` with the reason, `fill_held` events, `critical` after an hour).
+   Nothing is booked until it is identified. A fill held for good needs a look: the reason is in the event and in `status.reason`.
+7. **Value.** A book's value on the page = cash + shares and options at their marks; a symbol without a usable mark is valued at the book's entry price and
+   listed in the book's `marks_missing` (same rule as the NAV, `valuation.py`).
 
 ## Files, config, hand-off
 | What | Where |

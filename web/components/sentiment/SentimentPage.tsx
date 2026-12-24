@@ -86,8 +86,8 @@ export function SentimentPage() {
 
   // search: on desktop the sheet is a popover under the field that opened it
   const openFind = useCallback(() => {
-    opener.current = document.activeElement as HTMLElement | null;
-    const trig = Array.from(document.querySelectorAll<HTMLElement>("[data-find]")).find((b) => b.offsetParent);
+    const trig = Array.from(document.querySelectorAll<HTMLElement>("[data-find]")).find((b) => b.offsetParent) ?? null;   // the one in view (the other copy is hidden)
+    opener.current = trig;   // focus goes back to it, also on a phone where a tap does not focus the button
     if (trig) document.body.style.setProperty("--pop-top", trig.getBoundingClientRect().top + "px");
     setFinding(true);
   }, []);

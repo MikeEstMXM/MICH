@@ -152,3 +152,14 @@ def test_the_real_file_passes_and_keeps_every_symbol():
     out = sm.shape(raw)
     assert [m["symbol"] for m in out["markets"]] == [m["symbol"] for m in raw["markets"]]
     assert len(json.dumps(out)) < len(json.dumps(raw))
+
+
+COMPOSE = Path(__file__).resolve().parents[3] / "deploy" / "compose.example.yaml"
+
+
+@pytest.mark.skipif(not COMPOSE.exists(), reason="deploy/ is not in this checkout (the Docker test stage)")
+def test_the_compose_example_mounts_the_folder_read_only_and_holds_no_vendor_key():
+    text = COMPOSE.read_text()
+    assert "MARKETPARQUET" not in text.upper()          # the key stays on the host with the job
+    assert "/data/mich/futures:ro" in text              # a folder, read-only (a single-file mount would miss the job's rename)
+    assert "MICH_FUTURES_DIR" in text

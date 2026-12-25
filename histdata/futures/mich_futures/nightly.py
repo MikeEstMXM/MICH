@@ -1,9 +1,9 @@
 """The whole nightly update in one command: `uv run --frozen python -m mich_futures.nightly` (from histdata/futures).
 
   1 closes + positioning   `mich_futures` (MarketParquet closes, CFTC, sentiment.json): feeds the Trend view and the live page until the switch
-  2 contract prices        `mich_futures.prices` (FinzData, Yahoo backup): the price board; reads the positioning step 1 just refreshed
+  2 contract prices        `mich_futures.prices` (Yahoo for the markets where it is proven identical, FinzData for the rest): the price board; reads the positioning step 1 just refreshed
 
-`--topup` runs step 2 alone in its hourly mode (at most 5 FinzData calls, none while blocked or when every market is current).
+`--topup` runs step 2 alone in its hourly mode (at most 5 FinzData calls, none while blocked, no Yahoo request).
 
 Each step has its own status file and lock. Step 2 runs even when step 1 failed (it then uses the last good sentiment.json for names and
 positioning). Exit code 0 = both outputs are current, 1 = at least one step failed; a failed step leaves its last good files in place.

@@ -9,6 +9,7 @@ from _pricing import vendor_row
 from mich_futures import nightly
 from mich_futures.prices import finz
 from mich_futures.prices import run as prun
+from mich_futures.prices import split as splitlib
 from mich_futures.prices import store as storelib
 from mich_futures.yahoo import markets as ymarkets
 
@@ -86,21 +87,22 @@ def at(h, m=30, day=24):
     return datetime(2026, 12, day, h, m, tzinfo=UTC)
 
 
-class Backup:
+class Daily:
+    """A Yahoo daily update that asks nothing: what it was asked to cover is kept."""
     def __init__(self):
         self.asked = []
 
-    def __call__(self, symbols):
-        self.asked.append(symbols)
-        return {"exit": 0}
+    def __call__(self, group, active):
+        self.asked.append(group)
+        return {"calls": 0}
 
 
-def go(data, burst=0, topup=False, now=None, key=None, backup=None, **kw):
+def go(data, burst=0, topup=False, now=None, key=None, daily=None, **kw):
     """One run at `now` against the key; returns (exit code, the calls it made as (time, what, passed), the key)."""
     key = key or Key(data, burst)
     key.now = now
     n = len(key.log)
-    code = prun.run(today=now.date(), now=now, topup=topup, make_client=lambda: KeyClient(key), backup=backup or Backup(),
+    code = prun.run(today=now.date(), now=now, topup=topup, make_client=lambda: KeyClient(key), daily=daily or Daily(),
                     front=lambda syms: {"calls": 0}, **kw)
     return code, key.log[n:], key
 
@@ -152,14 +154,6 @@ def test_the_current_rule_and_its_edges():
     assert prun.currency({"A": "2026-12-23", "ENDED": "2026-01-02"}, ["A"]) == (["A"], [], "2026-12-23")
 
 
-def test_markets_yahoo_cannot_back_up_are_asked_first_each_group_stalest_first():
-    newest = {"ES": "2026-12-22", "ZC": "2026-12-20", "FDAX": "2026-12-22", "FGBL": "2026-12-21", "XXX": "2026-12-22"}     # XXX: no Yahoo root known
-    assert prun.order_calls(["ES", "ZC", "FDAX", "FGBL", "XXX"], newest) == ["FGBL", "FDAX", "XXX", "ZC", "ES"]
-    # asked today (top-up): behind the ones not yet asked today, inside the group
-    tried = {"FGBL": {"date": "2026-12-24"}, "ZC": {"date": "2026-12-24"}}
-    assert prun.order_calls(["ES", "ZC", "FDAX", "FGBL", "XXX"], newest, tried, "2026-12-24") == ["FDAX", "XXX", "FGBL", "ES", "ZC"]
-
-
 # ---- one top-up
 
 def test_while_blocked_a_top_up_asks_nothing_not_even_for_the_market_list(world, capsys):
@@ -195,7 +189,7 @@ def test_when_every_market_is_current_a_top_up_makes_no_call_exits_zero_and_chan
     assert (st / "futures_prices.json").read_bytes() == state                    # an hour later not even that changes
 
 
-def test_a_top_up_asks_the_markets_not_current_yahoo_less_first_from_the_stored_list_and_publishes(world):
+def test_a_top_up_asks_the_markets_not_current_from_the_stored_list_and_publishes(world):
     fut, st = world
     seed(world)
     one_market_ahead(world)
@@ -203,11 +197,11 @@ def test_a_top_up_asks_the_markets_not_current_yahoo_less_first_from_the_stored_
     assert stored_currency(fut)[0] == ["FDAX"]
     code, calls, _ = go(vendor_data(), burst=1000, topup=True, now=at(7, 35))
     asked = [w for _, w, _ in calls]
-    assert code == 0 and asked == prun.order(sorted(set(LACKING) - {"FDAX"}))[:5]       # five, Yahoo-less first, no call for the market list
+    assert code == 0 and asked == splitlib.call_order(sorted(set(LIVE) - {"FDAX"}), splitlib.Groups())[:5]       # five, full-size markets first, no call for the market list
     s = status(st)
     assert s["state"] == "ok" and s["mode"] == "topup" and s["new_bars"] == 5 and s["markets_current"] == 6
     assert json.loads((fut / "prices" / "board.json").read_text())["version"] != v0     # the board moves as bars arrive
-    assert s["not_current_finz_only"] == [m for m in LACKING if m not in asked and m != "FDAX"] and s["behind"] == s["markets_not_current"]
+    assert s["not_current_finz_only"] == sorted(m for m in LIVE if m not in asked and m != "FDAX") and s["behind"] == s["markets_not_current"]
 
 
 def test_a_top_up_asks_at_most_five_stops_at_the_first_429_and_remembers_the_block(world):
@@ -242,7 +236,7 @@ def test_a_top_up_that_brings_nothing_new_changes_no_data_file_and_the_next_one_
     fut, st = world
     seed(world)
     one_market_ahead(world)
-    first = prun.order(sorted(set(LACKING) - {"FDAX"}))[:5]
+    first = splitlib.call_order(sorted(set(LIVE) - {"FDAX"}), splitlib.Groups())[:5]
     shut = vendor_data(closed=set(first))                                        # their exchanges were shut: no new bar
     files = tree(fut, "prices", "finzdata/contract_bars.parquet", "finzdata/roots.json")
     code, calls, _ = go(shut, burst=1000, topup=True, now=at(7, 35))
@@ -312,16 +306,16 @@ def test_nightly_topup_runs_the_price_step_alone(monkeypatch):
     assert calls == [("prices", ["--today", "2026-12-24", "--topup"])]
 
 
-def test_the_main_run_asks_the_markets_yahoo_lacks_first_and_records_which_markets_are_current(world):
+def test_the_main_run_asks_the_list_then_markets_in_call_order_and_records_which_markets_are_current(world):
     fut, st = world
     seed(world)
-    backup = Backup()
-    _, calls, _ = go(vendor_data(), burst=0, now=at(6, 30), backup=backup)
-    assert [w for _, w, ok in calls if ok] == ["roots"] + prun.order(LACKING)[:4]
+    daily = Daily()
+    _, calls, _ = go(vendor_data(), burst=0, now=at(6, 30), daily=daily)
+    assert [w for _, w, ok in calls if ok] == ["roots"] + splitlib.call_order(LIVE, splitlib.Groups())[:4]
     s = status(st)
     assert s["mode"] == "main" and s["markets_current"] == 4 and s["markets_live"] == 129 and len(s["markets_not_current"]) == 125
-    assert set(s["not_current_finz_only"]) == set(LACKING) - set(prun.order(LACKING)[:4]) and s["newest_session"] == NEW
-    assert backup.asked == [CARRIED]                                             # Yahoo is asked about the markets it carries, never the others
+    assert set(s["not_current_finz_only"]) == set(LIVE) - set(splitlib.call_order(LIVE, splitlib.Groups())[:4]) and s["newest_session"] == NEW
+    assert daily.asked == [] and s["groups"]["yahoo"] == 0                       # no Yahoo history: nobody is in its group, Yahoo is not asked
 
 
 # ---- one simulated day
@@ -364,29 +358,25 @@ def simulate(world, burst, closed=()):
 
 
 def report(name, r):
-    unc = [s for s in r["not_current"] if s not in ymarkets.YAHOO]
-    print(f"\nSIMULATED {name}: calls {r['passed']} passed + {r['refused']} refused; current {r['current']}/129 "
-          f"(FinzData-only {r['finz_only_current']}/42, Yahoo-carried {r['carried_current']}/87); not current {len(r['not_current'])} "
-          f"(Yahoo-carried, assumed covered by the backup: {len(r['not_current']) - len(unc)}; FinzData-only, nobody covers them: {len(unc)}); "
+    print(f"\nSIMULATED {name}: calls {r['passed']} passed + {r['refused']} refused; current {r['current']}/129; not current {len(r['not_current'])}; "
           f"most calls in one hour {max(r['per_hour'].values())}")
     print("   current after each run:", [(t.strftime("%H:%M"), n) for t, mode, w, n in r["runs"] if mode == "main" or w][:30])
 
 
 def test_a_day_with_the_burst_already_spent(world):
     r = simulate(world, burst=0)
-    report("burst spent", r)
+    report("burst spent (no Yahoo group)", r)
     assert r["passed"] == 5 + 23 * 5 == 120 and r["refused"] == 1                # main: roots + 4 then the 429; 23 top-ups of five
     assert max(r["per_hour"].values()) == 5 and r["current"] == 119              # 120 calls - 1 for the list = 119 of 129 markets
-    assert r["finz_only_current"] == 42 and r["carried_current"] == 77           # every market Yahoo lacks is current ...
-    assert all(s in ymarkets.YAHOO for s in r["not_current"]) and len(r["not_current"]) == 10          # ... the ten left are ones Yahoo carries
-    assert len(set(r["asked"])) == len(r["asked"])                               # nobody asked twice
+    assert len(set(r["asked"])) == len(r["asked"]) and len(r["not_current"]) == 10      # nobody asked twice
+    assert set(r["not_current"]) == set(splitlib.call_order(LIVE, splitlib.Groups())[-10:])      # the ten left are the last in line: minis and duplicates
 
 
 def test_a_day_with_the_burst_available(world):
     r = simulate(world, burst=115)
-    report("burst available", r)
+    report("burst available (no Yahoo group)", r)
     assert r["passed"] == 115 + 15 and r["refused"] == 1                          # roots + 114 markets, the 429, then three top-ups of five
-    assert r["current"] == 129 and r["finz_only_current"] == 42 and r["not_current"] == []
+    assert r["current"] == 129 and r["not_current"] == []
     quiet = [w for t, mode, w, n in r["runs"] if mode == "topup" and t > at(9, 35)]
     assert len(quiet) == 21 and all(w == [] for w in quiet)                      # the other 21 top-ups (the 24th at 06:35 included) make no call
 
@@ -394,7 +384,7 @@ def test_a_day_with_the_burst_available(world):
 def test_a_day_with_four_markets_shut_on_the_new_session_does_not_burn_the_allowance_on_them(world):
     shut = {"FDAX", "FGBL", "ES", "CL"}
     r = simulate(world, burst=115, closed=shut)
-    report("burst available, 4 markets shut", r)
+    report("burst available, 4 markets shut (no Yahoo group)", r)
     assert r["current"] == 125 and set(r["not_current"]) == shut
     assert all(r["asked"].count(s) <= 4 for s in shut)                           # two a UTC day at most: this day crosses midnight
     assert sum(1 for t, mode, w, n in r["runs"] if mode == "topup" and w == []) >= 15

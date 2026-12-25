@@ -39,6 +39,9 @@ MISSING_RECHECK_DAYS = 7
 GONE_AFTER_DAYS = 14          # a found contract that answers 404 and has had no new bar for this long is gone for good
 MAX_CONSECUTIVE_ERRORS = 5    # this many failing requests in a row (not 404s) and the run stops: Yahoo is blocking or down
 SAVE_EVERY = 10
+FRONT_DAYS = 10               # the nightly front refresh asks for this many days back (it must cover a long weekend plus a missed night or two)
+FRONT_MAX_CALLS = 100         # one request per market that has a front series on Yahoo (86 are mapped, 71 have one; a missing one is asked again after 7 days)
+FRONT_BUDGET_S = 900
 
 
 def yahoo_dir() -> Path:
@@ -82,8 +85,10 @@ def v1_bars() -> dict[str, dict[str, tuple[float, float]]]:
 
 
 class Job:
-    def __init__(self, store: Store, client: Client, now: datetime, refresh_hours: float, max_calls: int | None, back_years: int = 0):
+    def __init__(self, store: Store, client: Client, now: datetime, refresh_hours: float, max_calls: int | None, back_years: int = 0,
+                 since_days: int | None = None):
         self.store, self.client, self.now = store, client, now
+        self.since_days = since_days          # a symbol we already hold is asked only for this many days back (None = its whole history)
         self.today = now.astimezone(NY).date()
         self.refresh = timedelta(hours=refresh_hours)
         self.max_calls = max_calls
@@ -121,13 +126,26 @@ class Job:
             return age is None or age >= timedelta(days=MISSING_RECHECK_DAYS)
         return True                              # error: try again
 
+    def _since(self, prev: dict) -> int:
+        """Where a request starts (epoch seconds): 0 for the whole history, or `since_days` back for a symbol we hold, and never later than
+        a few days before its newest bar, so a long pause between runs leaves no hole."""
+        if not (self.since_days and prev.get("bars")):
+            return 0
+        start = self.now - timedelta(days=self.since_days)
+        try:
+            start = min(start, datetime.fromisoformat(prev["last_date"]).replace(tzinfo=timezone.utc) - timedelta(days=3))
+        except (KeyError, TypeError, ValueError):
+            pass
+        return int(start.timestamp())
+
     def fetch(self, our: str, symbol: str, root: str) -> str:
         """Fetch one symbol, store its bars, update the catalogue. Returns found|missing|gone|error."""
         prev = self.entry(symbol)
         front = contracts.is_front(symbol)
         payload, parsed, status, err = None, None, "error", None
         try:
-            payload = self.client.chart(symbol, 0, int(self.now.timestamp()) + 86400)
+            since = self._since(prev)
+            payload = self.client.chart(symbol, since, int(self.now.timestamp()) + 86400)
             if payload:
                 parsed = parse_chart(payload, root, self.now)
             status = "found" if payload else self._after_404(symbol, prev, front)
@@ -211,6 +229,14 @@ class Job:
             else:
                 disc.report(self.entry(sym).get("status") in ("found", "gone", "expired"))
         self.flush()
+
+    def front(self, our: str) -> bool:
+        """The front series of one market only (no contracts). Returns True when a request was made."""
+        sym = f"{markets.YAHOO[our].root}=F"
+        if not self._due(sym, None):
+            return False
+        self.fetch(our, sym, markets.YAHOO[our].root)
+        return True
 
 
 def _parse_stamp(s: str | None) -> datetime | None:
@@ -340,6 +366,47 @@ def run(root: Path | None = None, only: list[str] | None = None, max_calls: int 
     write_bytes(sdir / "futures_yahoo.json", (json.dumps(status, indent=1) + "\n").encode())
     print(json.dumps(status))
     return 1 if state == "failed" else 0
+
+
+def refresh_front(only: list[str] | None = None, max_calls: int = FRONT_MAX_CALLS, budget_s: float = FRONT_BUDGET_S, root: Path | None = None,
+                  client: Client | None = None, now: datetime | None = None, pause: float = 1.2, clock=time.monotonic) -> dict:
+    """The nightly refresh of the front series only: the last FRONT_DAYS days of `ROOT=F` for each held market that has one, merged into
+    what is stored (a bar is never lost), one request at a time. Stops at the call cap, the time budget, a rate limit (the client has
+    already backed off) or a streak of failures; what was saved stays. Writes the per-symbol files, the catalogue and front_bars.parquet,
+    nothing else (markets.json and the status file are the full run's). Returns {calls, markets, stopped, warnings}."""
+    root, now = root or yahoo_dir(), now or _now_utc()
+    sdir = config.status_dir()
+    sdir.mkdir(parents=True, exist_ok=True)
+    with open(sdir / "futures_yahoo.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"calls": 0, "markets": 0, "stopped": "another Yahoo futures run is going", "warnings": []}
+        store = Store(root)
+        job = Job(store, client or Client(pause=pause), now, 20.0, max_calls, since_days=FRONT_DAYS)
+        head = {s: i for i, s in enumerate(HEADLINE_SYMBOLS)}
+        todo = [s for s in held_symbols() if s in markets.YAHOO and markets.YAHOO[s].front and (not only or s in only)]
+        # the least recently checked first, so a night that stops early carries on where it stopped
+        todo.sort(key=lambda s: (job.entry(f"{markets.YAHOO[s].root}=F").get("checked_utc") or "", head.get(s, len(head)), s))
+        stopped, t0 = None, clock()
+        try:
+            for our in todo:
+                if not job.budget_left():
+                    stopped = f"call cap of {max_calls}"
+                    break
+                if clock() - t0 > budget_s:
+                    stopped = f"time budget of {budget_s}s"
+                    break
+                job.front(our)
+        except RateLimited as e:
+            stopped = f"rate limited ({e})"[:200]
+        except YahooError as e:
+            stopped = str(e)[:200]
+        finally:
+            job.flush()
+        if job.client.calls:
+            store.build_combined()
+    return {"calls": job.client.calls, "markets": len(todo), "stopped": stopped, "warnings": job.warnings[:5]}
 
 
 def main(argv: list[str] | None = None) -> int:

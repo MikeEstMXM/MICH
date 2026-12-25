@@ -2,13 +2,18 @@
 
   1 roots     FinzData's market list: which markets trade today (a root whose newest bar is old has ended)
   2 fetch     one call per live market: every contract, the last 30 days (a failed market is skipped, a rate limit stops the fetching;
-              what arrived is published even if it is few: the free key earns about 5 calls an hour)
+              what arrived is published even if it is few: the free key earns about 5 calls an hour). Markets Yahoo cannot back up go first.
   3 merge     into finzdata/contract_bars.parquet (bars are never deleted; preliminary bars are replaced, final ones corrected)
-  4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py)
+  4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py); then the nightly refresh of Yahoo's
+              front-month series (the last 10 days, never fatal)
   5 resolve   FinzData wins; Yahoo fills older days where the two agree on the days they share (resolve.py)
   6 build     board + one detail document per market, serialised in memory first (board.py)
-  7 write     prices/<version>/<SYM>.json, prices/audit.json, then prices/board.json LAST, then the status file
+  7 write     prices/front/<SYM>.json, prices/<version>/<SYM>.json, prices/audit.json, then prices/board.json LAST, then the status file
               (the finzdata store is written right after the merge: validated bars are kept even if a later step fails)
+
+`--topup` (the hourly job between two nightly runs): no call while the status file holds a block; the market list is the stored one; the
+markets not current (see `currency`) are asked, at most TOPUP_CALLS of them, a single try each, stopping at the first 429; then the same
+merge, build and write. No Yahoo, no call at all when every market is current.
 
 Exit code 0 = outputs are current (state ok or warn), 1 = failed; a failed run leaves the last good files untouched.
 Only one run at a time (`futures_prices.lock`; a second exits 0 and says so). Re-running on the same data changes no file.
@@ -20,6 +25,7 @@ import fcntl
 import json
 import logging
 import logging.handlers
+import math
 import re
 import shutil
 import sys
@@ -47,6 +53,10 @@ FETCH_BUDGET_S = 600       # the fetching stops after this long (the scheduled u
 GAP_SESSIONS = 10          # missing sessions are looked for in the newest ten only
 BACKUP_MAX_CALLS = 200
 KEEP_VERSIONS = 3
+FRONT_SCHEMA = 1
+TOPUP_CALLS = 5            # the free key earns about this many calls an hour: an hourly top-up never asks for more
+TOPUP_PER_DAY = 2          # a market is asked this often in one UTC day at most (the main run counts): one whose exchange was shut stays "not current"
+CURRENT_KEYS = ("markets_live", "markets_current", "markets_not_current", "not_current_finz_only", "newest_session")
 CARRY = ("last_date", "markets", "roots_fetched", "finz_blocked_until_utc")
 REFETCH_DAYS = 7           # a night asks only for the last week of a market we already hold (the newest two sessions change; a full window is 30 days)
 _VERSION_DIR = re.compile(r"^[0-9a-f]{16}$")
@@ -93,6 +103,43 @@ def order(symbols: list[str], newest: dict[str, str] | None = None, tried: dict[
                                           head.get(s, len(head)), s))
 
 
+def order_calls(symbols: list[str], newest: dict[str, str] | None = None, tried: dict[str, dict] | None = None,
+                skip_day: str | None = None) -> list[str]:
+    """Where the scarce calls go: markets Yahoo cannot back up first (nothing else fills them), the rest after; each group by `order`.
+    With `skip_day` (the hourly top-up), a market already asked that day goes behind the ones not yet asked in its group, so five stuck
+    markets (their exchange was shut, the vendor has not published) cannot take every hour's calls."""
+    from ..yahoo import markets as ymarkets
+    ordered = order(symbols, newest, tried)
+    tried = tried or {}
+    out = []
+    for lacks in (True, False):
+        group = [s for s in ordered if (s not in ymarkets.YAHOO) == lacks]
+        out += [s for s in group if not (skip_day and tried.get(s, {}).get("date") == skip_day)]
+        out += [s for s in group if skip_day and tried.get(s, {}).get("date") == skip_day]
+    return out
+
+
+def _asked_today(tried: dict[str, dict], root: str, today: date) -> int:
+    t = tried.get(root, {})
+    return t.get("n", 1) if t.get("date") == today.isoformat() else 0
+
+
+def _mark(tried: dict[str, dict], root: str, today: date, failed: bool, topup: bool) -> None:
+    """Remember that this market was asked today. `n` (asks that day) is only written from the second one on."""
+    n = _asked_today(tried, root, today) + 1 if topup else 1
+    tried[root] = {"date": today.isoformat(), "failed": failed, **({"n": n} if n > 1 else {})}
+
+
+def currency(newest: dict[str, str], universe: list[str]) -> tuple[list[str], list[str], str]:
+    """(current, not current, newest session) from the stored bars alone. `newest`: market -> its newest stored bar date.
+    A market is current when it holds a bar and its newest bar date is >= the newest bar date over ALL stored markets. So: a market
+    never held (no bar) is not current; one that has ended is not in `universe` (the vendor's live list) and is neither; and when the
+    first markets get a new session the others are not current until their bars arrive."""
+    top = max(newest.values(), default="")
+    cur = sorted(s for s in universe if newest.get(s) and newest[s] >= top)
+    return cur, sorted(set(universe) - set(cur)), top
+
+
 def start_for(newest: str | None) -> str | None:
     """From which day to ask for a market we already hold (None = its whole 30-day window)."""
     return (date.fromisoformat(newest) - timedelta(days=REFETCH_DAYS)).isoformat() if newest else None
@@ -129,14 +176,66 @@ def yahoo_backup(symbols: list[str]) -> dict:
     return {"exit": code}
 
 
+def yahoo_front(symbols: list[str]) -> dict:
+    """The nightly refresh of Yahoo's front-month series for these markets (yahoo/run.py refresh_front). Never raises."""
+    from ..yahoo import run as yrun
+    try:
+        return yrun.refresh_front(only=symbols)
+    except Exception as e:                                   # the front series are a bonus: the job goes on with the ones it holds
+        return {"calls": 0, "error": f"{e.__class__.__name__}: {e}"[:200]}
+
+
+def load_front(yahoo_dir: Path, ystatus: dict[str, str]) -> dict[str, tuple[list[str], list[float]]]:
+    """Market -> (dates ascending, closes) of Yahoo's front-month series: no `partial` bar (a frozen morning snapshot), one close per date,
+    nothing for a market whose mapping is a `mismatch` (ESG: another level). Empty when Yahoo history was never saved."""
+    try:
+        rows = pq.read_table(yahoo_dir / "front_bars.parquet", columns=["our_symbol", "kind", "date", "close", "flag"]).to_pylist()
+    except FileNotFoundError:
+        return {}
+    by: dict[str, dict[str, float]] = {}
+    for r in rows:
+        c = r["close"]
+        if (r["kind"] != "front" or "partial" in (r["flag"] or "").split(",") or ystatus.get(r["our_symbol"]) == "mismatch"
+                or c is None or not math.isfinite(c)):
+            continue
+        by.setdefault(r["our_symbol"], {})[r["date"]] = c
+    return {s: (sorted(d), [d[x] for x in sorted(d)]) for s, d in by.items()}
+
+
+def held_front(pdir: Path) -> dict[str, tuple[list[str], list[float]]]:
+    """What prices/front/ holds now (used when Yahoo's own file cannot be read: the files served stay as they are)."""
+    out = {}
+    for p in (pdir / "front").glob("*.json"):
+        d = _read_json(p)
+        if d.get("dates") and len(d["dates"]) == len(d.get("close", ())):
+            out[p.stem] = (d["dates"], d["close"])
+    return out
+
+
+def front_bytes(sym: str, dates: list[str], close: list[float]) -> bytes:
+    return boardlib.dumps({"schema": FRONT_SCHEMA, "symbol": sym, "dates": dates, "close": close})
+
+
+def yahoo_status(yahoo_dir: Path) -> dict[str, str]:
+    """Our symbol -> the mapping check of its Yahoo root (confirmed|weak|mismatch|unchecked|no_data); {} when Yahoo history was never saved."""
+    ver = _read_json(yahoo_dir / "markets.json").get("verification", {})
+    return {s: v.get("status", "") for s, v in ver.items() if isinstance(v, dict)}
+
+
 def load_yahoo(yahoo_dir: Path) -> tuple[list[dict], dict[str, str]]:
     """(contract bars, our symbol -> mapping check status). Empty when Yahoo history was never saved."""
     try:
         rows = pq.read_table(yahoo_dir / "contract_bars.parquet").to_pylist()
     except (OSError, ValueError):
         rows = []
-    ver = _read_json(yahoo_dir / "markets.json").get("verification", {})
-    return rows, {s: v.get("status", "") for s, v in ver.items() if isinstance(v, dict)}
+    return rows, yahoo_status(yahoo_dir)
+
+
+def _note_currency(st: dict, live: list[str], cur: list[str], not_cur: list[str], top: str) -> None:
+    """Into the status file: how many of the live markets hold the newest session, and which do not (by name)."""
+    from ..yahoo import markets as ymarkets
+    st.update({"markets_live": len(live), "markets_current": len(cur), "markets_not_current": not_cur, "newest_session": top,
+               "not_current_finz_only": [s for s in not_cur if s not in ymarkets.YAHOO]})
 
 
 def _sentiment() -> dict | None:
@@ -178,10 +277,23 @@ def _remember_block(status_path: Path, until: str) -> None:
     write_bytes(status_path, _dump(d))
 
 
-def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Client, backup=yahoo_backup, only: list[str] | None = None,
-        use_backup: bool = True, budget_s: float = FETCH_BUDGET_S, clock=time.monotonic, now: datetime | None = None) -> int:
+def _merge_status(status_path: Path, keys: dict) -> None:
+    """Put these keys into the status file and touch nothing else (no change, no write)."""
+    d = _read_json(status_path)
+    d.update(keys)
+    write_bytes(status_path, _dump(d))
+
+
+def _topup_client() -> finzlib.Client:
+    return finzlib.Client(tries=1)         # the hourly top-up never asks twice: a 429 or an error is the answer
+
+
+def run(today: date | None = None, dry_run: bool = False, make_client=None, backup=yahoo_backup, only: list[str] | None = None,
+        use_backup: bool = True, budget_s: float = FETCH_BUDGET_S, clock=time.monotonic, now: datetime | None = None,
+        topup: bool = False, front=yahoo_front) -> int:
     t0 = time.time()
     today = today or datetime.now(timezone.utc).date()
+    make_client = make_client or (_topup_client if topup else finzlib.Client)
     fdir, pdir, sdir = config.finz_dir(), config.prices_dir(), config.status_dir()
     status_path = sdir / "futures_prices.json"
     sdir.mkdir(parents=True, exist_ok=True)               # a dry run takes the lock too: two callers on one key are a burst
@@ -196,11 +308,24 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
     st = {"state": "ok", "warnings": [], "errors": [], "last_success_utc": prev.get("last_success_utc"),
           **{k: prev[k] for k in CARRY if k in prev}}
     try:
+        if topup:
+            blocked = _still_blocked(prev.get("finz_blocked_until_utc"), now or datetime.now(timezone.utc))
+            if blocked:                                   # before anything else, and without a call (not even the market list)
+                print(f"MICH futures prices top-up: blocked until {blocked}; no call")
+                return 0
+        quiet = False
         try:
-            _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now, status_path)
+            quiet = _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now, status_path, topup, front)
         except Exception as e:
             st["state"] = "failed"
             st["errors"].append(f"{e.__class__.__name__}: {e}")
+        if quiet:                                         # a top-up with nothing to ask or nothing new: only the currency of the markets is noted
+            if not dry_run:
+                _merge_status(status_path, {k: st[k] for k in CURRENT_KEYS if k in st})
+            line = f"MICH futures prices top-up: {st.get('topup_note')}; calls={st.get('calls', 0)}"
+            log.info(line)
+            print(line)
+            return 0
         if st["state"] != "failed":
             st["state"] = "warn" if st["warnings"] else "ok"
             st["last_success_utc"] = _now()
@@ -223,7 +348,8 @@ def run(today: date | None = None, dry_run: bool = False, make_client=finzlib.Cl
 
 
 def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_client, backup, only, use_backup: bool, budget_s: float, clock,
-         now_fixed: datetime | None, status_path: Path) -> None:
+         now_fixed: datetime | None, status_path: Path, topup: bool = False, front=None) -> bool:
+    """Fetch, merge, back up, build, write. Returns True when a top-up had nothing to ask or got nothing new (nothing published)."""
     def now() -> datetime:
         return now_fixed or datetime.now(timezone.utc)
 
@@ -238,29 +364,47 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if blocked:
         raise finzlib.FinzError(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
     st["finz_blocked_until_utc"] = None
-    client = make_client()
-    try:
-        raw_roots = client.roots()
-    except finzlib.FinzLimit as e:
-        block(e)
-        raise
-    roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
-    if not roots:
-        raise finzlib.FinzError("FinzData lists no markets")
-    live = live_roots(roots)
+    st["mode"] = "topup" if topup else "main"
     stored = storelib.load(fdir / "contract_bars.parquet")
-    prev_markets = st.get("markets")
     root_newest: dict[str, str] = {}
     for (sym, _, d) in stored:
         if d > root_newest.get(sym, ""):
             root_newest[sym] = d
     tried = {k: v for k, v in _read_json(fdir / "fetch_state.json").get("markets", {}).items() if isinstance(v, dict)}
-    targets = order([r for r in live if not only or r in only], root_newest, tried)
+    client = None
+    if topup:
+        # the market list as the last main run stored it: asking for it again would cost one of the hour's calls
+        roots = [r for r in _read_json(fdir / "roots.json").get("roots", []) if isinstance(r, dict) and r.get("root")]
+        if not roots:
+            st["topup_note"] = "no stored market list yet (the main run comes first)"
+            return True
+        live = live_roots(roots)
+        cur, not_cur, top = currency(root_newest, live)
+        _note_currency(st, live, cur, not_cur, top)
+        pool = [s for s in not_cur if (not only or s in only) and _asked_today(tried, s, today) < TOPUP_PER_DAY]
+        if not pool:
+            st["topup_note"] = f"{len(cur)} of {len(live)} markets are current ({top}); nothing left to ask today" if not_cur else f"all {len(cur)} markets are current ({top})"
+            return True
+        targets = order_calls(pool, root_newest, tried, today.isoformat())[:TOPUP_CALLS]
+        client = make_client()
+    else:
+        client = make_client()
+        try:
+            raw_roots = client.roots()
+        except finzlib.FinzLimit as e:
+            block(e)
+            raise
+        roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
+        if not roots:
+            raise finzlib.FinzError("FinzData lists no markets")
+        live = live_roots(roots)
+        targets = order_calls([r for r in live if not only or r in only], root_newest, tried)
+    prev_markets = st.get("markets")
     unserved = sorted(s for s in held if s not in live)
-    if unserved:
+    if unserved and not topup:
         st["warnings"].append("no live FinzData market for: " + ",".join(unserved))
     new_markets = sorted(set(live) - set(held)) if held else []
-    if new_markets:
+    if new_markets and not topup:
         st["warnings"].append("FinzData markets we did not hold, added: " + ",".join(new_markets))
 
     # fetch
@@ -277,7 +421,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             break
         try:
             raw = client.daily(root, start_for(root_newest.get(root)))
-            tried[root] = {"date": today.isoformat(), "failed": False}
+            _mark(tried, root, today, False, topup)
         except finzlib.FinzLimit as e:
             block(e)
             not_fetched = targets[i:]
@@ -285,7 +429,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             break
         except finzlib.FinzError as e:
             failed.append(root)
-            tried[root] = {"date": today.isoformat(), "failed": True}
+            _mark(tried, root, today, True, topup)
             streak += 1
             st["warnings"].append(f"{root}: {e}")
             if streak >= MAX_ERROR_STREAK:
@@ -300,7 +444,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             fresh_by_root[root] = bars
         else:
             failed.append(root)
-            tried[root] = {"date": today.isoformat(), "failed": True}
+            _mark(tried, root, today, True, topup)
     if dropped_notes:
         st["warnings"].append(f"{len(dropped_notes)} markets had rows left out: " + "; ".join(dropped_notes[:3]) + (" ..." if len(dropped_notes) > 3 else ""))
     fetched = len(fresh_by_root)
@@ -310,6 +454,9 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining,
                "rows_fetched": sum(len(b) for b in fresh_by_root.values())})
     attempted = fetched + len(failed)
+    if topup and not fetched and not failed:      # the first call was refused: the block is remembered, there is nothing to publish
+        st["topup_note"] = "rate limited at once" if st.get("finz_blocked_until_utc") else "nothing came back"
+        return True
     if not fetched or len(failed) > MAX_FAILED_SHARE * attempted:        # a rate limit is not suspicious (what arrived is good); errors are
         raise finzlib.FinzError(f"only {fetched} of {attempted} markets answered usably; refusing to publish")
     fresh = [b for bars in fresh_by_root.values() for b in bars]
@@ -336,7 +483,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         fdir.mkdir(parents=True, exist_ok=True)
         if write_bytes(fdir / "contract_bars.parquet", store_bytes):
             changed.append("finzdata/contract_bars.parquet")
-        if write_bytes(fdir / "roots.json", roots_bytes):
+        if not topup and write_bytes(fdir / "roots.json", roots_bytes):     # a top-up only read the list
             changed.append("finzdata/roots.json")
     if ms.revised:
         st["warnings"].append(f"{ms.revised} final bars corrected by the vendor, e.g. " + "; ".join(ms.revisions[:3]))
@@ -351,12 +498,20 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         st["warnings"].append(f"newest session {days[-1]} has {per_day[days[-1]]} markets, {days[-2]} had {per_day[days[-2]]}")
     gaps = session_gaps(fresh_by_root)
     st["session_gaps"] = {k: v for k, v in sorted(gaps.items())[:20]}
+    after: dict[str, str] = {}
+    for (sym, _, d) in merged:
+        if d > after.get(sym, ""):
+            after[sym] = d
+    cur, not_cur, top = currency(after, live)
+    _note_currency(st, live, cur, not_cur, top)
 
-    # backup
+    # backup (the main run only: Yahoo's own pace is slow and every call to it is a request to an unofficial service)
     backup_info = None
     behind = sorted(set(failed) | set(not_fetched) | {r for r, bars in fresh_by_root.items()
                                                       if len(days) > 1 and max(b["date"] for b in bars) < days[-2]})
-    if behind and use_backup and not dry_run:
+    if topup:
+        behind = not_cur
+    elif behind and use_backup and not dry_run:
         from ..yahoo import markets as ymarkets
         wanted = [s for s in behind if s in ymarkets.YAHOO]
         if wanted:
@@ -366,18 +521,34 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
                 st["warnings"].append(f"Yahoo backup for {','.join(wanted)} did not finish ({backup_info.get('error', 'see futures_yahoo.json')})")
     st["behind"] = behind
 
+    # Yahoo's front-month series: refreshed here, before the build (the detail documents carry the last date); never fatal
+    symbols = [s for s in held if not only or s in only]
+    if front and symbols and use_backup and not dry_run and not topup:
+        info = front(symbols)
+        st["yahoo_front"] = {k: v for k, v in info.items() if k != "warnings"}
+        if info.get("error") or info.get("stopped"):
+            st["warnings"].append(f"Yahoo front series refresh stopped ({info.get('error') or info.get('stopped')}); the series held are used")
+
     # resolve + build
+    ydir = config.out_dir() / "yahoo"
+    ystatus = yahoo_status(ydir)
     try:
-        yrows, ystatus = load_yahoo(config.out_dir() / "yahoo")
+        yrows, _ = load_yahoo(ydir)
         res = resolvelib.resolve(merged, yrows, ystatus if yrows else None)
     except Exception as e:                        # Yahoo history is a bonus: a broken file must never stop the FinzData prices
         st["warnings"].append(f"Yahoo history not used ({e.__class__.__name__}: {e})"[:200])
         res = resolvelib.resolve(merged, [], None)
-    out = boardlib.build(res, sentiment)
+    try:
+        series = load_front(ydir, ystatus)
+    except Exception as e:                        # the files already served stay
+        st["warnings"].append(f"Yahoo front series not read ({e.__class__.__name__}: {e})"[:200])
+        series = held_front(pdir)
+    out = boardlib.build(res, sentiment, {s: {"first": d[0], "last": d[-1]} for s, (d, _) in series.items() if d})
     if not out.board["markets"]:
         raise finzlib.FinzError("no market has a live contract; refusing to publish")
     board_bytes = boardlib.dumps(out.board)
     detail_bytes = {s: boardlib.dumps(d) for s, d in out.details.items()}
+    front_docs = {s: front_bytes(s, *series[s]) for s in out.details if s in series and series[s][0]}
     version = out.board["version"]
     single = sorted(s for s in out.details if len(res.sources.get(s, ())) < 2)
     audit = {"schema": 1, "version": version, "conflict_count": res.conflict_count, "conflicts": res.conflicts,
@@ -400,6 +571,9 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         st["warnings"].append("ended (not on the board): " + ",".join(out.ended))
     if not dry_run:
         vdir = pdir / version
+        n_front = sum(write_bytes(pdir / "front" / f"{s}.json", b) for s, b in front_docs.items())      # before the board, like the details
+        if n_front:
+            changed.append(f"prices/front/ ({n_front} files)")
         n_new = sum(write_bytes(vdir / f"{s}.json", b) for s, b in detail_bytes.items())
         if n_new:
             changed.append(f"prices/{version}/ ({n_new} files)")
@@ -407,12 +581,17 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             changed.append("prices/audit.json")
         if write_bytes(pdir / "board.json", board_bytes):          # last: a reader never sees the board before its detail files
             changed.append("prices/board.json")
+        for p in (pdir / "front").glob("*.json"):                  # a market that lost its series: the file goes after the board that said so
+            if p.stem not in front_docs:
+                p.unlink()
+                changed.append(f"prices/front/{p.name} removed")
         _prune(pdir, keep=version)
     sizes = sorted(len(b) for b in detail_bytes.values())
     st.update({"last_date": out.board["as_of"], "markets": len(out.board["markets"]), "version": version, "files_changed": changed,
                "conflicts": res.conflict_count, "single_source": len(single), "dry_run": dry_run,
                "bytes": {"board": len(board_bytes), "detail_total": sum(sizes), "detail_largest": sizes[-1], "detail_median": sizes[len(sizes) // 2],
                          "store": len(store_bytes)}})
+    return False
 
 
 def _prune(pdir: Path, keep: str) -> None:
@@ -436,7 +615,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="fetch and build, write nothing (no files, log or lock)")
     ap.add_argument("--today", type=_iso_date, help="pretend it is this date (YYYY-MM-DD)")
     ap.add_argument("--markets", help="comma-separated codes: fetch only these (the board is still built from everything stored)")
-    ap.add_argument("--no-backup", action="store_true", help="never run the Yahoo backup")
+    ap.add_argument("--no-backup", action="store_true", help="never call Yahoo (no backup, no front-series refresh)")
+    ap.add_argument("--topup", action="store_true", help=f"the hourly top-up: at most {TOPUP_CALLS} FinzData calls, none while blocked or when every market is current")
     a = ap.parse_args(argv)
     if not a.dry_run:
         logdir = config.out_dir() / "logs"
@@ -446,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         log.addHandler(h)
         log.setLevel(logging.INFO)
     only = [s.strip() for s in a.markets.split(",")] if a.markets else None
-    return run(a.today, a.dry_run, only=only, use_backup=not a.no_backup)
+    return run(a.today, a.dry_run, only=only, use_backup=not a.no_backup, topup=a.topup)
 
 
 if __name__ == "__main__":

@@ -101,7 +101,7 @@ class Client:
 
     def get_json(self, path: str, params: dict | None = None) -> dict:
         url = BASE + path + (("?" + urllib.parse.urlencode(params)) if params else "")
-        last = "no answer"
+        last, last_wait = "no answer", None
         for attempt in range(self.tries):
             self._pace()
             self.calls += 1
@@ -126,8 +126,9 @@ class Client:
                 wait = int(h.get("retry-after", "0") or 0) if h.get("retry-after", "0").isdigit() else 0
                 if wait > self.max_wait:
                     raise FinzLimit(f"{path}: rate limited, retry after {wait}s (more than the {int(self.max_wait)}s we wait)", wait)
-                last = "429"
-                self._sleep(max(wait, 2 ** attempt * 5) + 1)
+                last, last_wait = "429", wait or None
+                if attempt + 1 < self.tries:             # with tries=1 (the hourly top-up) a 429 is never waited out or asked again
+                    self._sleep(max(wait, 2 ** attempt * 5) + 1)
                 continue
             if status in (401, 403):
                 raise FinzError(f"{path}: the key was refused (HTTP {status})")
@@ -136,7 +137,7 @@ class Client:
             last = f"HTTP {status}"
             self._sleep(2 ** attempt * 3)
         if last == "429":
-            raise FinzLimit(f"{path}: still rate limited after {self.tries} tries")
+            raise FinzLimit(f"{path}: still rate limited after {self.tries} tries", last_wait)
         raise FinzError(f"{path}: failed ({last})")
 
     def roots(self) -> list[dict]:

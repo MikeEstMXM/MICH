@@ -1,6 +1,6 @@
 """The Yahoo run end to end with a fake Yahoo: discovery, resuming, rate limits, files written."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pyarrow as pa
@@ -261,3 +261,106 @@ def test_scattered_errors_do_not_stop_the_run_only_a_streak_does(env):
     assert yrun.run(root=out, only=["ES"], client=fc, now=NOW) == 0
     assert fc.calls > 3 * yrun.MAX_CONSECUTIVE_ERRORS
     assert json.loads((st / "futures_yahoo.json").read_text())["state"] == "warn"
+
+
+# ---- the nightly refresh of the front series (yrun.refresh_front)
+
+LATER = datetime(2026, 12, 26, 1, 0, tzinfo=timezone.utc)                # 21 h after NOW: a found symbol is due again
+
+
+class Recording(FakeClient):
+    def __init__(self, known, **kw):
+        super().__init__(known, **kw)
+        self.since = {}
+
+    def chart(self, symbol, p1, p2):
+        self.since[symbol] = p1
+        return super().chart(symbol, p1, p2)
+
+
+def test_the_front_refresh_asks_only_for_the_last_days_and_keeps_every_older_bar(env):
+    out, st = env
+    yrun.run(root=out, only=["ES"], client=FakeClient({"ES=F": chart(list(range(1, 24)))}), now=NOW)        # 23 daily bars on file
+    fc = Recording({"ES=F": chart([22, 23, 24], price=500.0)})
+    info = yrun.refresh_front(root=out, only=["ES"], client=fc, now=LATER)
+    assert info == {"calls": 1, "markets": 1, "stopped": None, "warnings": []}
+    assert fc.since["ES=F"] == int((LATER - timedelta(days=yrun.FRONT_DAYS)).timestamp())
+    rows = Store(out).load("ES=F")
+    assert [r["date"][-2:] for r in rows][:3] == ["01", "02", "03"] and len(rows) == 24        # nothing older was lost
+    assert [r["close"] for r in rows][-3:] == [500.0, 501.0, 502.0]                            # the days Yahoo sent again are replaced
+    assert pq.read_table(out / "front_bars.parquet").num_rows == 24                            # the combined file follows
+
+
+def test_after_a_long_pause_the_front_refresh_reaches_back_to_its_newest_bar_so_no_hole_is_left(env):
+    out, _ = env
+    yrun.run(root=out, only=["ES"], client=FakeClient({"ES=F": chart([21, 22, 23])}), now=NOW)             # newest bar: 2026-12-23
+    fc = Recording({"ES=F": chart([22, 23])})
+    yrun.refresh_front(root=out, only=["ES"], client=fc, now=datetime(2027, 2, 1, 1, 0, tzinfo=timezone.utc))
+    assert fc.since["ES=F"] == int(datetime(2026, 12, 20, tzinfo=timezone.utc).timestamp())
+
+
+def test_a_front_series_we_do_not_hold_yet_is_asked_for_in_full(env):
+    out, _ = env
+    fc = Recording({"ES=F": chart([21, 22, 23])})
+    yrun.refresh_front(root=out, only=["ES"], client=fc, now=NOW)
+    assert fc.since["ES=F"] == 0
+
+
+def test_the_front_refresh_asks_the_front_series_only_of_markets_that_have_one_and_never_a_contract(env):
+    out, _ = env
+    fc = FakeClient({"ES=F": chart([22, 23]), "CL=F": chart([22, 23])})
+    info = yrun.refresh_front(root=out, client=fc, now=NOW)
+    assert sorted(fc.asked) == ["CL=F", "ES=F"] and info["markets"] == 2         # VX is not on Yahoo, DX has no `=F`; no ESH27 and the like
+
+
+def test_the_front_refresh_is_due_after_twenty_hours_not_before(env):
+    out, _ = env
+    yrun.refresh_front(root=out, only=["ES"], client=FakeClient({"ES=F": chart([22, 23])}), now=NOW)
+    fc = FakeClient({"ES=F": chart([22, 23])})
+    assert yrun.refresh_front(root=out, only=["ES"], client=fc, now=NOW + timedelta(hours=3))["calls"] == 0
+    assert yrun.refresh_front(root=out, only=["ES"], client=fc, now=LATER)["calls"] == 1
+
+
+def test_the_least_recently_checked_market_goes_first_so_a_cut_short_night_carries_on(env):
+    out, _ = env
+    yrun.refresh_front(root=out, only=["ES"], client=FakeClient({"ES=F": chart([22, 23])}), now=NOW)
+    fc = FakeClient({"ES=F": chart([22, 23]), "CL=F": chart([22, 23])})
+    yrun.refresh_front(root=out, client=fc, now=LATER)
+    assert fc.asked == ["CL=F", "ES=F"]                                           # CL was never asked: it goes before ES
+
+
+def test_a_rate_limit_stops_the_front_refresh_without_raising_and_keeps_what_was_saved(env):
+    out, st = env
+    fc = FakeClient({"ES=F": chart([22, 23]), "CL=F": chart([22, 23])}, rate_limit_after=1)
+    info = yrun.refresh_front(root=out, client=fc, now=NOW)
+    assert fc.calls == 1 and "rate limited" in info["stopped"]                     # one call, then the first 429 ends it: no second try
+    assert len(list((out / "bars").glob("*=F.parquet"))) == 1 and (out / "front_bars.parquet").exists()
+
+
+def test_a_streak_of_failures_or_the_caps_stop_the_front_refresh_quietly(env, monkeypatch):
+    out, _ = env
+    monkeypatch.setattr(yrun, "MAX_CONSECUTIVE_ERRORS", 2)
+
+    class Down(FakeClient):
+        def chart(self, symbol, p1, p2):
+            self.calls += 1
+            raise yc.YahooError("HTTP 500")
+    info = yrun.refresh_front(root=out, client=Down({}), now=NOW)
+    assert "in a row" in info["stopped"]
+    fc = FakeClient({"ES=F": chart([22, 23]), "CL=F": chart([22, 23])})
+    assert "call cap of 1" in yrun.refresh_front(root=out, client=fc, now=LATER, max_calls=1)["stopped"] and fc.calls == 1
+    ticks = iter([0, 0, 1000])
+    fc = FakeClient({"ES=F": chart([22, 23]), "CL=F": chart([22, 23])})
+    info = yrun.refresh_front(root=out, client=fc, now=LATER + timedelta(days=1), budget_s=500, clock=lambda: next(ticks))
+    assert fc.calls == 1 and "time budget" in info["stopped"]
+
+
+def test_a_front_refresh_while_another_yahoo_run_holds_the_lock_asks_nothing(env):
+    import fcntl
+    out, st = env
+    st.mkdir(parents=True, exist_ok=True)
+    with open(st / "futures_yahoo.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        fc = FakeClient({"ES=F": chart([22, 23])})
+        info = yrun.refresh_front(root=out, client=fc, now=NOW)
+    assert fc.calls == 0 and "another Yahoo" in info["stopped"]

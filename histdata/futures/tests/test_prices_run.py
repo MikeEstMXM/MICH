@@ -64,7 +64,8 @@ def env(tmp_path, monkeypatch):
 def go(data=None, **kw):
     fc = kw.pop("client", None) or FakeClient(data or vendor())
     backup = kw.pop("backup", lambda syms: {"exit": 0})
-    return prun.run(today=kw.pop("today", TODAY), make_client=lambda: fc, backup=backup, **kw), fc
+    front = kw.pop("front", lambda syms: {"calls": 0})            # never the real Yahoo
+    return prun.run(today=kw.pop("today", TODAY), make_client=lambda: fc, backup=backup, front=front, **kw), fc
 
 
 def status(st):

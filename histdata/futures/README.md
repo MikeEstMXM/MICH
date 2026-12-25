@@ -77,6 +77,8 @@ User-Agent strings; the client sends `mich-futures/0.1 (personal research)`, whi
 | verify | the Yahoo root is checked against our own series by price (`verify.py`), result in `markets.json` |
 | write | per-symbol files first (a stopped run loses nothing), then `catalogue.json`, the two combined files, `markets.json`, the status file |
 
+The price job's main run also calls `yahoo/run.py refresh_front` every night (the last 10 days of each `ROOT=F`, nothing else, same client and pace) to keep the front series current for the API (`prices/front/`, below).
+
 Which Yahoo root is which of our markets is `yahoo/markets.py` (euro `6E` there / `E6` here, 30-year bond `ZB` / `US`, `LBR` / `LBS`, `EMD` / `EW`, `GD` / `GSCI`...).
 Suffixes: CME, CBT, NYM, CMX, NYB. `NOT_ON_YAHOO` lists held markets Yahoo does not carry (all Eurex and Euronext, ICE Europe, VIX, ICE Brent...).
 
@@ -117,36 +119,58 @@ cd histdata/futures
 uv run --frozen python -m mich_futures.nightly         # closes + positioning (v1), then contract prices: the one nightly command
 uv run --frozen python -m mich_futures.prices          # the price job alone
 uv run --frozen python -m mich_futures.prices --dry-run              # fetch + build, write nothing
-uv run --frozen python -m mich_futures.prices --markets ES,CL --no-backup   # fetch only these (the board is still built from everything stored)
+uv run --frozen python -m mich_futures.prices --markets ES,CL --no-backup   # fetch only these (the board is still built from everything stored); no Yahoo at all
+uv run --frozen python -m mich_futures.prices --topup                # the hourly top-up: at most 5 FinzData calls, none while blocked or when every market is current
+uv run --frozen python -m mich_futures.nightly --topup               # the same through the nightly entry point (the v1 closes step is skipped)
 ```
 
 Needs `~/sysop/secrets/finzdata.env` (mode 600, `FINZDATA_API_KEY=...`, a free FinzData account: personal use, last 30 days of daily bars). The key goes only into
-one `X-API-Key` header, never into a URL, log or status file. A night is about 130 calls, 1.6 s apart (3.5 min), a few MB of downloads (the first night asks for the
-whole 30 days, later nights for the last week of each market), a few hundred MB of RAM. **Call limits: see docs/decisions.md "Limits"** (the free key's real allowance is
-about 5 calls an hour after its first ~115, far below the 1,000 a day it advertises; the job copes by asking the stalest markets first and only for the last week; a rate limit is remembered in the status file as
-`finz_blocked_until_utc` and the next run does not call during it).
+one `X-API-Key` header, never into a URL, log or status file. A full night wants about 130 calls, 1.6 s apart (3.5 min), a few MB of downloads (the first night asks for the
+whole 30 days, later nights for the last week of each market), a few hundred MB of RAM. **Call limits: see docs/decisions.md "Limits" and "The free-key allowance"**: the free key's real
+allowance is about 5 calls an hour after its first ~115, far below the 1,000 a day it advertises. So the schedule is one **main run** (06:30 UTC, `mich_futures.nightly`) and then an **hourly
+top-up** (`--topup`, timer proposal in `docs/topup-timer.md`). The main run asks the markets Yahoo cannot back up first, then the stalest, and stops at the first 429; a rate limit is remembered
+in the status file as `finz_blocked_until_utc`, and neither mode calls during it.
 
 | step | what | failure means |
 |---|---|---|
 | roots | `GET /v1/futures/roots`: the vendor's market list; a root whose newest bar is 10+ days old has ended | failed run |
-| fetch | `GET /v1/futures/daily?root=ES[&start=D]`: every contract of the market, one call per market, stalest market first; a market we hold is asked from 7 days before its newest bar, a new one for its whole 30 days | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (what arrived is published, the rest keep their last bars and go first next time); nothing fetched, or more than half of the asked markets failing = failed run |
+| fetch | `GET /v1/futures/daily?root=ES[&start=D]`: every contract of the market, one call per market; markets Yahoo cannot back up first, each group stalest first; a market we hold is asked from 7 days before its newest bar, a new one for its whole 30 days | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (what arrived is published, the rest keep their last bars and go first next time); nothing fetched, or more than half of the asked markets failing = failed run |
 | merge | into `finzdata/contract_bars.parquet`: bars are never deleted; `preliminary` bars (the newest two sessions) are replaced, `final` ones corrected | |
 | backup | Yahoo (`yahoo/run.py`, max 200 calls) for markets FinzData failed or is 2 sessions behind on; never fatal | warning |
+| front | main run only: `yahoo/run.py refresh_front`: the last 10 days of `ROOT=F` for each held market with a Yahoo front series (about 71 requests, 1.2 s apart, back-off on 429, at most 100 requests and 15 min), merged into what is stored; never fatal | warning; the series held are used |
 | resolve | FinzData wins; Yahoo history fills older days only where the two agree on shared days (`resolve.py`) | |
 | build | board + one detail document per market, serialised in memory first | failed run |
-| write | `finzdata/*`, `prices/<version>/<SYM>.json`, `prices/audit.json`, then `prices/board.json` LAST, then the status file | |
+| write | `finzdata/*`, `prices/front/<SYM>.json`, `prices/<version>/<SYM>.json`, `prices/audit.json`, then `prices/board.json` LAST (a market that lost its front series loses its file after it), then the status file | |
 
 Exit code 0 = outputs are current (ok or warn), 1 = failed (nothing written, last good files stay). One run at a time (`futures_prices.lock`). Re-running on
 the same data changes no file (the version is a hash of everything served).
+
+### The top-up (`--topup`)
+
+Runs between two main runs, once an hour, and is built to spend nothing it has not got:
+
+1. Reads the block from the status file first; while it holds, prints one line and returns (no network call, not even for the market list).
+2. Works out which markets are **current** from the store alone: a market is current when it holds a bar and its newest bar date is >= the newest bar date over all stored markets. The markets
+   considered are the vendor's live ones (`finzdata/roots.json`, the list the last main run stored); a market whose newest bar is 10+ days behind the others has ended and is neither current nor not current.
+   A market never held has no bar: not current. When the first markets get a new session, every other market is not current until its bars arrive.
+3. Every market current (or no stored list yet): no call, exit 0, one line; only the currency keys of the status file change, and only when they changed.
+4. Otherwise asks at most 5 not-current markets (Yahoo-less first, then stalest; one not yet asked today before one already asked; none asked twice already today), one try each (no retry, no sleep),
+   stops at the first 429 and writes the block, then merges, builds and writes like the main run. No Yahoo step. Nothing new = no data file changes.
+
+A market whose exchange was shut on the newest session stays not current; the twice-a-day cap keeps it from taking every hour's calls.
+The status file carries `mode`, `markets_live`, `markets_current`, `markets_not_current[]` (names), `not_current_finz_only[]` (the ones Yahoo cannot back up) and `newest_session`.
 
 ### Outputs (`~/data/mich/futures/prices/`, `finzdata/`; status `~/data/mich/status/futures_prices.json`, log `futures/logs/futures_prices.log`)
 
 * `prices/board.json` (the opening payload, about 40 KB for 130 markets, 8 KB gzipped): `{schema, as_of, positioning_as_of, headline[], groups[], markets[], version}`; per
   market `symbol, name, group, subgroup, etf, main, relation, headline, currency, unit, contract, expiry, price, date, change, change_pct, volume, open_interest, expiries`
   (the most active contract; `change` is against the same contract's previous close). Order as in v1 (headline markets first).
+* `prices/front/<SYM>.json` (for the API, on demand): `{schema: 1, symbol, dates[], close[]}`, Yahoo's front-month series (`ROOT=F`, not roll-adjusted): ascending dates, one close per date, no `partial`
+  bar, nothing for a market whose Yahoo mapping is a `mismatch` (ESG). Written before `board.json`; compact JSON; a file is rewritten only when its bytes change.
 * `prices/<version>/<SYM>.json` (fetched when a market is opened; median 17 KB, largest 190 KB): the identity fields, `as_of`, `most_active`, `expiries[]` (every live expiry with
   `contract, expiry, price, date, change, change_pct, volume, open_interest`), `history{contract, dates[], close[], volume[]}` (the most active contract, all bars we hold),
-  `curve{dates[], contracts{CODE: closes[]}}` (the last 260 sessions of every live expiry, null where it had no bar), `positioning` (the CFTC block of `sentiment.json`) and `version`.
+  `curve{dates[], contracts{CODE: closes[]}}` (the last 260 sessions of every live expiry, null where it had no bar), `positioning` (the CFTC block of `sentiment.json`),
+  `front` (`{first, last}` dates of `prices/front/<SYM>.json`, or `null` when the market has no front series) and `version`.
   The board's `version` names the folder: a reader takes the board first and the details of that version; the newest three versions are kept.
 * `prices/audit.json` (not served): which sources hold each market, FinzData/Yahoo conflicts, Yahoo contracts left out, markets that ended or have no live contract.
 * `finzdata/fetch_state.json`: per market the date it was last asked and whether that failed (a failing market goes to the back of the queue; the stalest goes first).

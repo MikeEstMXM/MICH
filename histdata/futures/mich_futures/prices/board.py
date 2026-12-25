@@ -5,6 +5,7 @@ No I/O here; run.py writes the result. Two kinds of document, so a phone opens a
   board     every market with its most active contract: expiry, price, daily change, volume. About 40 KB for 130 markets.
   detail    one market: every live expiry (price, date, change, volume, open interest), the price history of the most active contract,
             the last HISTORY_SESSIONS sessions of every live expiry (to draw the curve and compare expiries), the CFTC positioning.
+            `front`: first and last date of the market's front-month series file (prices/front/<SYM>.json, written by run.py), or null.
 
 Definitions (each has a test):
   live          a contract is live if it has a bar on the market's newest session. One that missed the newest session but had the one before
@@ -139,7 +140,8 @@ def _positioning(doc: dict | None) -> dict | None:
     return {k: doc.get(k) for k in POSITIONING_FIELDS} if doc else None
 
 
-def build_market(sym: str, contracts: dict[str, Contract], headline: bool, positioning: dict | None) -> tuple[dict, dict] | None:
+def build_market(sym: str, contracts: dict[str, Contract], headline: bool, positioning: dict | None,
+                 front: dict | None = None) -> tuple[dict, dict] | None:
     live, newest, sessions = live_contracts(contracts)
     top = most_active(live, newest)
     if top is None:
@@ -162,16 +164,19 @@ def build_market(sym: str, contracts: dict[str, Contract], headline: bool, posit
                     "volume": [int(top.bars[x]["volume"]) for x in hist_dates]},
         "curve": {"dates": tail, "contracts": {c.code: [c.bars[x]["close"] if x in c.bars else None for x in tail] for c in live}},
         "positioning": _positioning(positioning),
+        "front": front,                                  # {first, last} of prices/front/<SYM>.json, or null: the shape is the same for every market
     }
     return item, detail
 
 
-def build(res: Resolved, sentiment: dict | None) -> Output:
+def build(res: Resolved, sentiment: dict | None, front: dict[str, dict] | None = None) -> Output:
+    """`front`: symbol -> {first, last} of the market's front-month series (a detail document carries it, so it is part of the version)."""
     pos = {m["symbol"]: m.get("positioning") for m in (sentiment or {}).get("markets", [])}
+    front = front or {}
     items, details, skipped, ended = [], {}, [], []
     built_all: dict[str, tuple[dict, dict]] = {}
     for sym in sorted(res.contracts):
-        built = build_market(sym, res.contracts[sym], sym in HEADLINE_SYMBOLS, pos.get(sym))
+        built = build_market(sym, res.contracts[sym], sym in HEADLINE_SYMBOLS, pos.get(sym), front.get(sym))
         if built is None:
             if any(c.bars for c in res.contracts[sym].values()):
                 skipped.append(sym)

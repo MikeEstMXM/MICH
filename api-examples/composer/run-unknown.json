@@ -1,0 +1,10 @@
+{
+  "request": "GET /api/options/run/0123456789abcdef",
+  "status": 404,
+  "body": {
+    "error": {
+      "code": "unknown_job",
+      "message": "No such run. It may have been lost when the worker restarted; start it again."
+    }
+  }
+}

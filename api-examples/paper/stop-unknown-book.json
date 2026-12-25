@@ -1,0 +1,6 @@
+{
+  "request": "POST /api/options/paper/stop",
+  "sent": {"book": 9},
+  "status": 422,
+  "body": {"error": {"code": "unknown_book", "field": "book", "message": "no running book with that id"}}
+}

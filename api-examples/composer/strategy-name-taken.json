@@ -1,0 +1,39 @@
+{
+  "request": "POST /api/options/strategies",
+  "sent": {
+    "name": "my COLLAR",
+    "spec": {
+      "core": {"pct": 60},
+      "dte": 30,
+      "execution": {"no_quote": "use_last", "slippage": 0},
+      "legs": [
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"risk_budget_pct": 1.5},
+          "side": "buy",
+          "strike": {"pct_of_spot": 95, "snap": "down"},
+          "type": "put"
+        },
+        {
+          "exit": {"type": "expiry"},
+          "qty": {"per_100_shares": 0.6},
+          "side": "sell",
+          "strike": {"delta": 0.25},
+          "type": "call"
+        }
+      ],
+      "name": "Collar 95/110",
+      "underlying": "SPY",
+      "version": 2,
+      "when": {}
+    }
+  },
+  "status": 409,
+  "body": {
+    "error": {
+      "code": "name_taken",
+      "id": "MINE_0000000A",
+      "message": "You already have a strategy called 'my COLLAR'."
+    }
+  }
+}

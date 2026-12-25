@@ -302,6 +302,18 @@ describe("fixes from the independent review", () => {
     vi.stubGlobal("fetch", vi.fn(async () => reply(200, { something: "else" })));
     expect(await stopPaper(1)).toMatchObject({ ok: false, kind: "down" });
   });
+  it("Stop's answer carries the book's status (the API merges the trader's result over its own `status`): stopping and stopped are accepted, for Stop only", async () => {
+    for (const status of ["stopping", "stopped"]) {
+      vi.stubGlobal("fetch", vi.fn(async () => reply(200, { status, book: 1, message: "x" })));
+      expect(await stopPaper(1)).toEqual({ ok: true, pending: false });
+      expect(await startPaper("A", 1)).toMatchObject({ ok: false, kind: "down" });
+      expect(await reinitPaper()).toMatchObject({ ok: false, kind: "down" });
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => reply(200, { status: "refused" })));
+    for (const run of [() => stopPaper(1), () => startPaper("A", 1), () => reinitPaper()]) expect(await run()).toMatchObject({ ok: false, kind: "down" });
+    vi.stubGlobal("fetch", vi.fn(async () => reply(422, { error: { code: "refused", message: "no running book with that id" } })));
+    expect(await stopPaper(1)).toEqual({ ok: false, kind: "refused", message: "no running book with that id" });
+  });
   it("a snapshot missing a key the pages read is 'offline', not a crash", async () => {
     const partial = { schema: 1, books: [], status: { state: "ok" }, unallocated: 5, trader: { alive: true }, minimums: { strategies: {} } };
     vi.stubGlobal("fetch", vi.fn(async () => reply(200, partial)));

@@ -1,0 +1,27 @@
+{
+  "request": "GET /api/options/strategies",
+  "status": 200,
+  "body": {
+    "limits": {
+      "core_pct": [0, 100],
+      "date_max": "2023-12-29",
+      "date_min": "2010-01-04",
+      "delta": [0.02, 0.95],
+      "dte": [7, 180],
+      "iv_pct": [5.0, 150.0],
+      "max_legs": 4,
+      "max_saved": 50,
+      "min_range_days": 30,
+      "name_max": 40,
+      "pct_of_spot": [50.0, 200.0],
+      "per_100_shares": [0.05, 5.0],
+      "risk_budget_pct": [0.1, 5.0],
+      "slippage": [0.0, 1.0],
+      "sma_days": [5, 400],
+      "stop_loss_pct": [1.0, 500.0],
+      "take_profit_pct": [1.0, 1000.0],
+      "underlyings": ["SPY", "QQQ"]
+    },
+    "strategies": []
+  }
+}

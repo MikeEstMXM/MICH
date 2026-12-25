@@ -1,0 +1,102 @@
+{
+  "request": "GET /api/options/meta",
+  "status": 200,
+  "body": {
+    "amount": 10000,
+    "benchmark": {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"},
+    "composer": {
+      "date_max": "2023-12-29",
+      "date_min": "2010-01-04",
+      "enabled": true,
+      "symbols": {
+        "QQQ": {"available": false, "date_max": null, "date_min": null},
+        "SPY": {"available": true, "date_max": "2023-12-29", "date_min": "2010-01-04"}
+      },
+      "worker_up": true
+    },
+    "generated_at": "2026-12-14T07:20:00+00:00",
+    "matched": {},
+    "matched_pending": 0,
+    "periods": [
+      {"from": "2020-01-01", "id": "2020", "label": "2020", "sessions": 13, "to": "2020-12-31"},
+      {"from": "2019-01-01", "id": "2019-2020", "label": "2019–2020", "sessions": 25, "to": "2020-12-31"}
+    ],
+    "results": [
+      {"period": "2020", "strategy": "SPY_30D_95_110_COLLAR"},
+      {"period": "2019-2020", "strategy": "SPY_30D_95_110_COLLAR"},
+      {"period": "2020", "strategy": "TREND_PUT_SPREAD"},
+      {"period": "2019-2020", "strategy": "TREND_PUT_SPREAD"},
+      {"period": "2019-2020", "strategy": "MINE_0000000A"},
+      {"period": "2020", "strategy": "MINE_0000000A"}
+    ],
+    "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "strategies": [
+      {
+        "description": "Hold SPY, buy a 5% out-of-the-money put and sell a 10% out-of-the-money call every 30 days.",
+        "key": "SPY_30D_95_110_COLLAR",
+        "label": "Collar 95/110",
+        "params": [
+          {"key": "target_dte", "label": "Days to expiry", "value": "30 days"},
+          {"group": "Legs", "key": "put_pct", "label": "Put strike", "value": "95% of SPY"}
+        ]
+      },
+      {
+        "description": "Hold SPY and buy a put spread when the trend turns down.",
+        "key": "TREND_PUT_SPREAD",
+        "label": "Trend put spread",
+        "params": [{"key": "sma_window", "label": "Trend window", "value": "100 sessions"}]
+      },
+      {
+        "code_line": "SPY · +P95 −C110 · 30d",
+        "created": "2026-12-15T15:00:30Z",
+        "description": "Hold SPY. Every 30 days, buy a put 5% below and sell a call 10% above.",
+        "key": "MINE_0000000A",
+        "label": "My collar",
+        "mine": true,
+        "params": [
+          {"key": "core", "label": "SPY held", "value": "100%"},
+          {"key": "dte", "label": "Days to expiry", "value": "30 days"},
+          {"key": "leg1", "label": "Leg 1: buy put", "value": "5% below spot, one contract per 100 shares"},
+          {"key": "leg2", "label": "Leg 2: sell call", "value": "10% above spot, one contract per 100 shares"},
+          {"key": "slippage", "label": "Slippage", "value": "0 of the half spread"}
+        ],
+        "runs": {"2019-2020": "done", "2020": "done"},
+        "spec_hash": "cc515f4d420c2ba8fbf10185d484de905891b4741e97eb0ce6e830503a7680ce",
+        "underlying": "SPY"
+      },
+      {
+        "code_line": "SPY · +P95 −P80 −C108 · 30d",
+        "created": "2026-12-15T15:01:10Z",
+        "description": "Hold SPY. Every 30 days, buy a put 5% below, sell a put 20% below and sell a call 8% above.",
+        "key": "MINE_0000000B",
+        "label": "Put spread",
+        "mine": true,
+        "params": [
+          {"key": "core", "label": "SPY held", "value": "100%"},
+          {"key": "dte", "label": "Days to expiry", "value": "30 days"},
+          {"key": "leg1", "label": "Leg 1: buy put", "value": "5% below spot, one contract per 100 shares"},
+          {"key": "leg2", "label": "Leg 2: sell put", "value": "20% below spot, one contract per 100 shares"},
+          {"key": "leg3", "label": "Leg 3: sell call", "value": "8% above spot, one contract per 100 shares"},
+          {"key": "slippage", "label": "Slippage", "value": "0.05 of the half spread"}
+        ],
+        "runs": {"2019-2020": "failed", "2020": "failed"},
+        "spec_hash": "3c699f2237737b4e0ff1e9c6df9a50b54cdc9f5fe4b8787a0654afcc22ccd3a4",
+        "underlying": "SPY"
+      }
+    ],
+    "summary": {
+      "2019-2020": {
+        "MINE_0000000A": {"cagr": 0.024482, "max_dd": -0.055102},
+        "SPY_30D_95_110_COLLAR": {"cagr": 0.045136, "max_dd": -0.041411},
+        "SPY_BUY_HOLD": {"cagr": 0.071492, "max_dd": -0.027057},
+        "TREND_PUT_SPREAD": {"cagr": 0.058238, "max_dd": -0.033874}
+      },
+      "2020": {
+        "MINE_0000000A": {"cagr": 0.05159, "max_dd": -0.013236},
+        "SPY_30D_95_110_COLLAR": {"cagr": 0.073604, "max_dd": -0.008564},
+        "SPY_BUY_HOLD": {"cagr": 0.101719, "max_dd": -0.004577},
+        "TREND_PUT_SPREAD": {"cagr": 0.087577, "max_dd": -0.006572}
+      }
+    }
+  }
+}

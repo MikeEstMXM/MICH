@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/options/paper/start",
+  "sent": {"amount": 80000, "strategy": "SPY_30D_95_110_COLLAR"},
+  "status": 422,
+  "body": {
+    "error": {
+      "code": "refused",
+      "message": "Collar 95/110 cannot open a leg at today's SPY price: no option quotes"
+    }
+  }
+}

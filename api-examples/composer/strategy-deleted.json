@@ -1,0 +1,5 @@
+{
+  "request": "DELETE /api/options/strategies/MINE_0000000B",
+  "status": 200,
+  "body": {"deleted": "MINE_0000000B"}
+}

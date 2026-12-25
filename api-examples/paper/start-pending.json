@@ -1,0 +1,10 @@
+{
+  "request": "POST /api/options/paper/start",
+  "sent": {"amount": 80000, "strategy": "SPY_30D_95_110_COLLAR"},
+  "status": 202,
+  "body": {
+    "command": "00000000000000000000000000000001",
+    "message": "The trader has not answered yet; check the page in a moment.",
+    "status": "pending"
+  }
+}

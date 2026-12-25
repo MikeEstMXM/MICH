@@ -39,7 +39,7 @@ AREAS = {
         "dir": "api",
         "shards": [  # ~150 s as one process
             ["tests/api/test_composer_api.py"],  # 44 tests that start a real worker server (~80 s)
-            ["tests/api/test_options_api.py", "tests/api/test_paper_api.py", "tests/api/test_sentiment_api.py"],
+            ["tests/api/test_options_api.py", "tests/api/test_paper_api.py", "tests/api/test_sentiment_api.py", "tests/api/test_examples.py"],
             REST,
         ],
         # Runs alone, after everything else has finished: two of its tests time themselves (a 3 s and a 1 s limit) and
@@ -225,7 +225,7 @@ def web_stages(mode):
     stage1 = [Job("web", "tests", ["npm", "test", "--silent"], base, "vitest"),
               Job("web", "typecheck", ["npm", "run", "typecheck", "--silent"], base, "plain")]
     stages = [stage1]
-    if mode == "full":  # after the type check: both write web/tsconfig.tsbuildinfo
+    if mode == "full":  # after the type check: both write a tsbuildinfo file (`web/tsconfig.tsbuildinfo`, `tsconfig.tests.tsbuildinfo`)
         stages.append([Job("web", "build", ["npm", "run", "build", "--silent"], base, "plain")])
     return stages
 

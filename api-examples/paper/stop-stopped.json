@@ -1,0 +1,6 @@
+{
+  "request": "POST /api/options/paper/stop",
+  "sent": {"book": 1},
+  "status": 200,
+  "body": {"book": 1, "message": "stopped", "status": "stopped"}
+}

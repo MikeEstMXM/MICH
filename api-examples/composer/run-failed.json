@@ -1,0 +1,18 @@
+{
+  "request": "GET /api/options/run/0000000000000002",
+  "status": 200,
+  "body": {
+    "ahead": null,
+    "cached": false,
+    "error": "timeout: the strategy needs more than 4 minutes",
+    "eta_s": null,
+    "from": "2020-01-02",
+    "id": "0000000000000002",
+    "queued_s": 0.0,
+    "run_s": 1.5,
+    "started_at": "2026-12-15T15:00:31Z",
+    "status": "failed",
+    "summary": null,
+    "to": "2020-12-31"
+  }
+}

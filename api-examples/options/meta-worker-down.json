@@ -1,0 +1,61 @@
+{
+  "request": "GET /api/options/meta",
+  "status": 200,
+  "body": {
+    "amount": 10000,
+    "benchmark": {"key": "SPY_BUY_HOLD", "label": "SPY buy and hold"},
+    "composer": {
+      "date_max": "2023-12-29",
+      "date_min": "2010-01-04",
+      "enabled": true,
+      "symbols": {
+        "QQQ": {"available": false, "date_max": null, "date_min": null},
+        "SPY": {"available": true, "date_max": "2023-12-29", "date_min": "2010-01-04"}
+      },
+      "worker_up": false
+    },
+    "generated_at": "2026-12-14T07:20:00+00:00",
+    "matched": {},
+    "matched_pending": 0,
+    "periods": [
+      {"from": "2020-01-01", "id": "2020", "label": "2020", "sessions": 13, "to": "2020-12-31"},
+      {"from": "2019-01-01", "id": "2019-2020", "label": "2019–2020", "sessions": 25, "to": "2020-12-31"}
+    ],
+    "results": [
+      {"period": "2020", "strategy": "SPY_30D_95_110_COLLAR"},
+      {"period": "2019-2020", "strategy": "SPY_30D_95_110_COLLAR"},
+      {"period": "2020", "strategy": "TREND_PUT_SPREAD"},
+      {"period": "2019-2020", "strategy": "TREND_PUT_SPREAD"}
+    ],
+    "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "strategies": [
+      {
+        "description": "Hold SPY, buy a 5% out-of-the-money put and sell a 10% out-of-the-money call every 30 days.",
+        "key": "SPY_30D_95_110_COLLAR",
+        "label": "Collar 95/110",
+        "params": [
+          {"key": "target_dte", "label": "Days to expiry", "value": "30 days"},
+          {"group": "Legs", "key": "put_pct", "label": "Put strike", "value": "95% of SPY"}
+        ]
+      },
+      {
+        "description": "Hold SPY and buy a put spread when the trend turns down.",
+        "key": "TREND_PUT_SPREAD",
+        "label": "Trend put spread",
+        "params": [{"key": "sma_window", "label": "Trend window", "value": "100 sessions"}]
+      }
+    ],
+    "summary": {
+      "2019-2020": {
+        "SPY_30D_95_110_COLLAR": {"cagr": 0.045136, "max_dd": -0.041411},
+        "SPY_BUY_HOLD": {"cagr": 0.071492, "max_dd": -0.027057},
+        "TREND_PUT_SPREAD": {"cagr": 0.058238, "max_dd": -0.033874}
+      },
+      "2020": {
+        "SPY_30D_95_110_COLLAR": {"cagr": 0.073604, "max_dd": -0.008564},
+        "SPY_BUY_HOLD": {"cagr": 0.101719, "max_dd": -0.004577},
+        "TREND_PUT_SPREAD": {"cagr": 0.087577, "max_dd": -0.006572}
+      }
+    }
+  }
+}

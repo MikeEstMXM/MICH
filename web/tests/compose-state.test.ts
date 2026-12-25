@@ -3,11 +3,18 @@ import type { Preview, Refused, Saved, Spec, Template } from "../lib/compose";
 import { chooseOpening, isDirty, isForked, NO_PREVIEW, previewReduce, type PreviewState } from "../lib/compose-state";
 import type { Draft } from "../lib/compose-draft";
 
-const mk = (dte: number): Spec => ({ version: 2, core: { pct: 100 }, dte, legs: [], when: {} } as Spec);
-const prev = (hash: string) => ({ spec_hash: hash, sentence: "s" } as unknown as Preview);
-const refused = { facts: [] } as unknown as Refused;
-const saved = (id: string, dte: number, hash = "h-" + id) => ({ id, name: id, spec: mk(dte), spec_hash: hash } as unknown as Saved);
-const tmpl = { id: "collar", spec: mk(30) } as unknown as Template;
+import previewEx from "../../api-examples/composer/preview-collar.json";
+import refusedEx from "../../api-examples/composer/preview-refused.json";
+import savedEx from "../../api-examples/composer/strategy-saved.json";
+import templatesEx from "../../api-examples/composer/templates.json";
+import { fits } from "./examples";
+
+// Whole answers from the shared API examples (api-examples/), with only the fields a case is about changed.
+const mk = (dte: number): Spec => ({ version: 2, core: { pct: 100 }, dte, legs: [], when: {} });
+const prev = (hash: string): Preview => ({ ...fits<Preview>(previewEx.body), spec_hash: hash });
+const refused: Refused = { message: refusedEx.body.error.message, facts: fits<Refused["facts"]>(refusedEx.body.error.facts) };
+const saved = (id: string, dte: number, hash = "h-" + id): Saved => ({ ...fits<Saved>(savedEx.body), id, name: id, spec: mk(dte), spec_hash: hash });
+const tmpl: Template = { ...fits<Template[]>(templatesEx.body.templates)[0], id: "collar", spec: mk(30) };
 const stored = (savedId: string | null, dte: number): Draft => ({ spec: mk(dte), from: null, savedId, savedName: null, period: "2020", custom: null });
 
 describe("the preview of the draft", () => {
@@ -93,7 +100,7 @@ describe("Save or Saved", () => {
 });
 
 describe("the index it opens on", () => {
-  const q = (u: "SPY" | "QQQ") => ({ ...saved("MINE_Q", 30), spec: { ...mk(30), underlying: u } }) as unknown as Saved;
+  const q = (u: "SPY" | "QQQ"): Saved => ({ ...saved("MINE_Q", 30), spec: { ...mk(30), underlying: u } });
   it("a template opens on the index in the link (absent or unknown = SPY)", () => {
     expect(chooseOpening({ id: null, t: "collar", index: "QQQ" }, [], [tmpl], null)).toMatchObject({ view: "compose", index: "QQQ", spec: { underlying: "QQQ" } });
     expect(chooseOpening({ id: null, t: "collar" }, [], [tmpl], null).spec?.underlying).toBe("SPY");

@@ -1,0 +1,13 @@
+{
+  "request": "POST /api/options/paper/start",
+  "sent": {"amount": 1000, "strategy": "SPY_30D_95_110_COLLAR"},
+  "status": 422,
+  "body": {
+    "error": {
+      "code": "below_minimum",
+      "field": "amount",
+      "message": "amount is below the minimum for this strategy: 73,920",
+      "minimum": 73920.4
+    }
+  }
+}

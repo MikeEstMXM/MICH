@@ -42,6 +42,8 @@ SAVE_EVERY = 10
 FRONT_DAYS = 10               # the nightly front refresh asks for this many days back (it must cover a long weekend plus a missed night or two)
 FRONT_MAX_CALLS = 100         # one request per market that has a front series on Yahoo (86 are mapped, 71 have one; a missing one is asked again after 7 days)
 FRONT_BUDGET_S = 900
+OUTAGE_BACKOFF = (15, 45)     # the nightly jobs wait this long (seconds) after a failing request, not the full run's 30/90/240: a Yahoo that is down costs a minute per request
+OUTAGE_ERRORS = 3             # and give up after this many failing requests in a row
 
 
 def yahoo_dir() -> Path:
@@ -99,6 +101,7 @@ class Job:
         self.dirty = False
         self.errors = 0
         self.consecutive_errors = 0
+        self.max_errors = MAX_CONSECUTIVE_ERRORS      # the nightly jobs lower it: a Yahoo that is down must not eat the night
         self.warnings: list[str] = []
 
     # ---- helpers
@@ -182,7 +185,7 @@ class Job:
         self.since_save += 1
         if self.since_save >= SAVE_EVERY:
             self.flush()
-        if self.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+        if self.consecutive_errors >= self.max_errors:
             raise YahooError(f"{self.consecutive_errors} failing requests in a row; stopping the run")
         return status
 
@@ -383,7 +386,8 @@ def refresh_front(only: list[str] | None = None, max_calls: int = FRONT_MAX_CALL
         except OSError:
             return {"calls": 0, "markets": 0, "stopped": "another Yahoo futures run is going", "warnings": []}
         store = Store(root)
-        job = Job(store, client or Client(pause=pause), now, 20.0, max_calls, since_days=FRONT_DAYS)
+        job = Job(store, client or Client(pause=pause, backoff=OUTAGE_BACKOFF), now, 20.0, max_calls, since_days=FRONT_DAYS)
+        job.max_errors = OUTAGE_ERRORS
         head = {s: i for i, s in enumerate(HEADLINE_SYMBOLS)}
         todo = [s for s in held_symbols() if s in markets.YAHOO and markets.YAHOO[s].front and (not only or s in only)]
         # the least recently checked first, so a night that stops early carries on where it stopped

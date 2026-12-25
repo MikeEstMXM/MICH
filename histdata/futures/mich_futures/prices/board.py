@@ -151,6 +151,21 @@ def most_active(live: list[Contract], newest: str) -> Contract | None:
     return sorted(live, key=lambda c: (-_activity(c)[0], -_activity(c)[1], c.expiry_month))[0]
 
 
+def headlines(res: Resolved) -> dict[str, tuple[str | None, str]]:
+    """Market -> (expiry month of its most active live contract, the date of that contract's last bar): what the board row of the market shows.
+    A market with no live contract: (None, its newest bar of any contract). The job measures "current" on this date, so a market whose most active
+    contract missed the session is not current even when a thinner contract of it has the bar."""
+    out: dict[str, tuple[str | None, str]] = {}
+    for sym, cs in res.contracts.items():
+        live, newest, _ = live_contracts(cs)
+        top = most_active(live, newest)
+        if top is not None:
+            out[sym] = (top.expiry_month, max(top.bars))
+        elif any(c.bars for c in cs.values()):
+            out[sym] = (None, max(d for c in cs.values() for d in c.bars))
+    return out
+
+
 POSITIONING_FIELDS = ("side", "net_pct", "percentile", "change_pts", "report_date", "participant")      # what the API serves (api/mich_api/futures.py)
 
 

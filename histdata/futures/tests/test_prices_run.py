@@ -9,6 +9,7 @@ from _pricing import vendor_row, yrow
 
 from mich_futures.prices import finz
 from mich_futures.prices import run as prun
+from mich_futures.prices import split as splitlib
 from mich_futures.prices import store as storelib
 
 TODAY = date(2026, 12, 24)
@@ -63,9 +64,9 @@ def env(tmp_path, monkeypatch):
 
 def go(data=None, **kw):
     fc = kw.pop("client", None) or FakeClient(data or vendor())
-    backup = kw.pop("backup", lambda syms: {"exit": 0})
-    front = kw.pop("front", lambda syms: {"calls": 0})            # never the real Yahoo
-    return prun.run(today=kw.pop("today", TODAY), make_client=lambda: fc, backup=backup, front=front, **kw), fc
+    daily = kw.pop("daily", lambda group, active: {"calls": 0})   # never the real Yahoo
+    front = kw.pop("front", lambda syms: {"calls": 0})
+    return prun.run(today=kw.pop("today", TODAY), make_client=lambda: fc, daily=daily, front=front, **kw), fc
 
 
 def status(st):
@@ -136,7 +137,7 @@ def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
     data["ES"] = [dict(r, date=r["date"].replace("12-23", "12-24")) if r["date"].startswith("2026-12-23") else r for r in data["ES"]]
     code, _ = go(client=FakeClient(data, limit_after=2))        # ES, NQ fetched (plan order); CL not
     s = status(st)
-    assert code == 0 and s["state"] == "warn" and s["roots_fetched"] == 2 and s["behind"] == ["CL"]
+    assert code == 0 and s["state"] == "warn" and s["roots_fetched"] == 2 and s["behind"] == ["CL", "NQ"]     # NQ was asked and has no 24th: not current either
     assert any("rate limited after 2 markets" in w for w in s["warnings"])
     board = json.loads((fut / "prices" / "board.json").read_text())
     assert {m["symbol"]: m["date"] for m in board["markets"]}["CL"] == "2026-12-23"      # CL keeps its last bars
@@ -228,23 +229,32 @@ def test_a_new_vendor_market_we_did_not_hold_is_added(env):
     assert any("added: XYZ" in w for w in status(st)["warnings"])
 
 
-def test_the_yahoo_backup_runs_only_for_markets_we_are_behind_on_and_its_failure_is_never_fatal(env):
+def test_the_yahoo_daily_update_wrapper_never_raises(monkeypatch):
+    from mich_futures.yahoo import daily as ydaily
+
+    def boom(group, active):
+        raise RuntimeError("Yahoo is down")
+    monkeypatch.setattr(ydaily, "run", boom)
+    assert prun.yahoo_daily(["ES"], {}) == {"calls": 0, "error": "RuntimeError: Yahoo is down"}
+
+
+def test_the_yahoo_daily_update_is_not_asked_when_nothing_is_in_the_yahoo_group_or_with_no_backup_or_in_a_dry_run(env):
     fut, st = env
     asked = []
 
-    def backup(syms):
-        asked.append(syms)
-        return {"exit": 1, "error": "RateLimited: 429"}
-    data = vendor()
-    code, _ = go(client=FakeClient(data, fail={"CL"}), backup=backup)
-    s = status(st)
-    assert code == 0 and asked == [["CL"]] and s["yahoo_backup"]["exit"] == 1 and any("Yahoo backup" in w for w in s["warnings"])
-    asked.clear()
-    go(backup=backup)
-    assert asked == []                                                           # nothing behind: Yahoo is not asked
-    asked.clear()
-    go(client=FakeClient(vendor(), fail={"CL"}), backup=backup, use_backup=False)
-    assert asked == []
+    def daily(group, active):
+        asked.append(group)
+        return {"calls": 0}
+    go(daily=daily)                                                               # no Yahoo history yet: nobody is in the group
+    go(daily=daily, use_backup=False)
+    go(daily=daily, dry_run=True)
+    assert asked == [] and status(st)["groups"]["yahoo"] == 0
+
+
+def _yahoo_file(ydir, rows, verification):
+    from mich_futures.yahoo.store import SCHEMA
+    pq.write_table(pa.table({f.name: [r.get(f.name) for r in rows] for f in SCHEMA}, schema=SCHEMA), ydir / "contract_bars.parquet")
+    (ydir / "markets.json").write_text(json.dumps({"verification": {k: {"status": v} for k, v in verification.items()}}))
 
 
 def test_yahoo_history_is_merged_where_it_agrees_and_conflicts_are_audited(env):
@@ -331,8 +341,9 @@ def test_live_roots_drops_markets_whose_newest_bar_is_long_past():
 def test_the_time_budget_stops_the_fetching_and_the_rest_keeps_its_last_bars(env):
     fut, st = env
     go()
-    code, fc = go(budget_s=-1)                 # no time at all: nothing is fetched, which is fewer than half
-    assert code == 1 and "refusing to publish" in status(st)["errors"][0]
+    before = tree(fut)
+    code, fc = go(budget_s=-1)                 # no time at all: nothing is asked; what is held is published again, unchanged
+    assert code == 0 and fc.asked == [] and tree(fut) == before and any("time budget" in w for w in status(st)["warnings"])
     ticks = iter(range(0, 10000, 200))         # the start, then 200 s more at every check: the third market is past a 500 s budget
     code, fc = go(budget_s=500, clock=lambda: next(ticks))
     s = status(st)
@@ -401,7 +412,7 @@ def test_the_stalest_market_is_fetched_first_so_a_cut_short_night_does_not_starv
     go(client=FakeClient(vendor(), limit_after=2), now=datetime(2026, 12, 23, 6, 30, tzinfo=timezone.utc))               # ES and NQ arrive, CL does not
     _, fc = go(client=FakeClient(vendor(), limit_after=1), now=datetime(2026, 12, 24, 6, 30, tzinfo=timezone.utc))      # next night: CL has nothing stored, so it goes first
     assert fc.asked == ["CL"]
-    assert prun.order(["ES", "ZC", "CL", "NQ"], {"ES": "2026-12-23", "ZC": "2026-12-20", "NQ": "2026-12-23"}) == ["CL", "ZC", "ES", "NQ"]
+    assert splitlib.call_order(["ES", "ZC", "CL", "NQ"], splitlib.Groups(), {"ES": "2026-12-23", "ZC": "2026-12-20", "NQ": "2026-12-23"}) == ["CL", "ZC", "ES", "NQ"]
 
 
 def test_a_rate_limit_block_is_remembered_and_the_next_run_does_not_call_during_it(env):

@@ -122,8 +122,9 @@ uv run --frozen python -m mich_futures.prices --markets ES,CL --no-backup   # fe
 
 Needs `~/sysop/secrets/finzdata.env` (mode 600, `FINZDATA_API_KEY=...`, a free FinzData account: personal use, last 30 days of daily bars). The key goes only into
 one `X-API-Key` header, never into a URL, log or status file. A night is about 130 calls, 1.6 s apart (3.5 min), a few MB of downloads (the first night asks for the
-whole 30 days, later nights for the last week of each market), a few hundred MB of RAM. **Call limits: see docs/decisions.md** (the free key's real allowance is far below
-the 1,000 a day it advertises; a rate limit is remembered in the status file as `finz_blocked_until_utc` and the next run does not call during it).
+whole 30 days, later nights for the last week of each market), a few hundred MB of RAM. **Call limits: see docs/decisions.md "Limits"** (the free key's real allowance is
+about 5 calls an hour after its first ~115, far below the 1,000 a day it advertises; the job copes by asking the stalest markets first and only for the last week; a rate limit is remembered in the status file as
+`finz_blocked_until_utc` and the next run does not call during it).
 
 | step | what | failure means |
 |---|---|---|

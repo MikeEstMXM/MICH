@@ -126,11 +126,11 @@ close differs and comes back when its last 30 days are clean; nothing is a fixed
   cannot be told from a spike yet. A market with such a bar on its newest Yahoo session uses **none** of its Yahoo bars of that session (it keeps showing the session before, whole)
   and is not current, so it goes into FinzData's queue, behind FinzData's own group. A shortened session does this to most of the group.
 * **FinzData** wins wherever both have a bar. Calls go to: its own group, full-size markets before their minis and duplicates (`relation` in `definitions.py`); then Yahoo-group markets that
-  did not get the session; then, with what the key still allows, Yahoo-group markets in rotation (the one asked longest ago first), which keeps the agreement evidence fresh and refreshes the far
+  did not get the session; then, with what the key still allows, Yahoo-group markets in rotation (the one asked longest ago first; once a day each in a top-up), which keeps the agreement evidence fresh and refreshes the far
   expiries Yahoo lacks.
 * **Volume**: Yahoo's newest bar of a contract can carry the day before's volume, and a bar flagged `vol_repeat` is a repeat. Such a bar is used for its close, with volume 0 and status
   `preliminary` (the board then ranks the contract by the bar before it, exactly as for a vendor bar whose volume is not in yet). The next day's refetch corrects it.
-* **Current** = either source gave the market the newest session (`resolve.market_newest`), so the hourly top-up sees a session that arrived from Yahoo.
+* **Current** = the date of the market's board row (its most active contract's last bar, from either source: `board.headlines`) is the newest session. So the hourly top-up sees a session that arrived from Yahoo, and a market whose most active contract missed the session is not current even if a thinner contract of it has the bar.
 
 ```bash
 cd histdata/futures

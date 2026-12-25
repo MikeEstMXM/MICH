@@ -115,7 +115,7 @@ def _mark(tried: dict[str, dict], root: str, today: date, failed: bool, topup: b
 
 def currency(newest: dict[str, str], universe: list[str]) -> tuple[list[str], list[str], str]:
     """(current, not current, newest session) from the stored bars alone. `newest`: market -> the newest bar date it will be shown with, from
-    EITHER source (`resolve.market_newest`: FinzData's bars and the Yahoo bars that are used).
+    EITHER source (`board.headlines`: the date of its most active contract's last bar, FinzData's or a Yahoo bar that is used).
     A market is current when it holds a bar and its newest bar date is >= the newest bar date over ALL stored markets. So: a market
     never held (no bar) is not current; one that has ended is not in `universe` (the vendor's live list) and is neither; and when the
     first markets get a new session (from Yahoo or from FinzData) the others are not current until their bars arrive."""
@@ -202,7 +202,7 @@ def front_bytes(sym: str, dates: list[str], close: list[float]) -> bytes:
 def yahoo_status(yahoo_dir: Path) -> dict[str, str]:
     """Our symbol -> the mapping check of its Yahoo root (confirmed|weak|mismatch|unchecked|no_data); {} when Yahoo history was never saved."""
     ver = _read_json(yahoo_dir / "markets.json").get("verification", {})
-    return {s: v.get("status", "") for s, v in ver.items() if isinstance(v, dict)}
+    return {s: v.get("status", "") for s, v in ver.items() if isinstance(v, dict)} if isinstance(ver, dict) else {}
 
 
 def load_yahoo(yahoo_dir: Path) -> tuple[list[dict], dict[str, str]]:
@@ -233,29 +233,21 @@ class Standing:
         self.cur, self.not_cur, self.top, self.withheld = cur, not_cur, top, withheld
 
 
-def _active(res: resolvelib.Resolved) -> dict[str, str]:
-    out = {}
-    for sym, cs in res.contracts.items():
-        live, newest, _ = boardlib.live_contracts(cs)
-        top = boardlib.most_active(live, newest)
-        if top is not None:
-            out[sym] = top.expiry_month
-    return out
-
-
 def standing(stored: dict, yrows: list[dict], ystatus: dict[str, str], live: list[str]) -> Standing:
     """Groups and currency from the bars held (no I/O). Pass one resolves with the Yahoo bars that look usable, to find each market's most
     active contract and decide the groups; pass two (only when a market's Yahoo bars disagree with FinzData's) stops those markets leading."""
     status = ystatus if yrows else None
     withheld = resolvelib.doubtful_newest(yrows)
     res = resolvelib.resolve(stored, yrows, status, hold=resolvelib.Hold(withheld=withheld))
-    active = _active(res)
+    heads = boardlib.headlines(res)
+    active = {sym: month for sym, (month, _) in heads.items() if month}
     from ..yahoo import markets as ymarkets
     groups = splitlib.decide(live, stored, yrows, ystatus, active, set(ymarkets.YAHOO))
     bad = groups.disagreeing()
     if bad:
         res = resolvelib.resolve(stored, yrows, status, hold=resolvelib.Hold(withheld=withheld, no_lead=bad))
-    newest = resolvelib.market_newest(res)
+        heads = boardlib.headlines(res)
+    newest = {sym: d for sym, (_, d) in heads.items()}
     cur, not_cur, top = currency(newest, live)
     return Standing(res, groups, active, newest, cur, not_cur, top, withheld)
 
@@ -423,13 +415,13 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             root_newest[sym] = d
     tried = {k: v for k, v in _read_json(fdir / "fetch_state.json").get("markets", {}).items() if isinstance(v, dict)}
     ydir = config.out_dir() / "yahoo"
-    ystatus_all = yahoo_status(ydir)
-    yrows, _ = _read_yahoo(st, ydir)
+    yrows, ystatus_all = _read_yahoo(st, ydir)
     # the market list: a top-up reads the one the last main run stored (asking for it again would cost one of the hour's calls); a main run
     # asks for it, and falls back to the stored one when FinzData will not answer (Yahoo's group is still worth publishing)
     stored_roots = [r for r in _read_json(fdir / "roots.json").get("roots", []) if isinstance(r, dict) and r.get("root")]
     client = None                         # the FinzData client of this run (its calls are counted); `can_ask` = it may be used for the markets
     can_ask = True
+    vendor_down = ""                    # the vendor's error when it would not give the market list
     raw_roots = None
     if topup:
         if not stored_roots:
@@ -452,6 +444,11 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
                     raise Skipped(f"FinzData rate limited the first call; blocked until {st['finz_blocked_until_utc']}") from e
                 st["warnings"].append(f"FinzData rate limited the market list; blocked until {st['finz_blocked_until_utc']}: no more calls to it")
                 roots, can_ask = stored_roots, False
+            except finzlib.FinzError as e:                  # the vendor is down: Yahoo's group is still worth publishing, if there is a list to work from
+                if not stored_roots:
+                    raise
+                st["warnings"].append(f"FinzData market list: {e}; no more calls to it tonight")
+                roots, can_ask, vendor_down = stored_roots, False, str(e)
             else:
                 roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
                 if not roots:
@@ -467,6 +464,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         st["warnings"].append("FinzData markets we did not hold, added: " + ",".join(new_markets))
 
     yahoo_calls = 0
+    yahoo_trouble = False                 # the daily update stopped early (an outage, a rate limit): the front refresh would meet the same
     # yahoo: the group's latest bars (main run only: Yahoo's own pace is slow and every call to it is a request to an unofficial service)
     if not topup and daily and use_backup and not dry_run:
         group = [s for s in sd.groups.yahoo if not only or s in only]
@@ -477,9 +475,9 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
                 st["warnings"].append("Yahoo daily update: " + (info.get("error") or info.get("stopped") or "failed for " + ",".join(info["failed"][:10])) +
                                       "; those markets wait for FinzData")
             yahoo_calls = info.get("calls") or 0
+            yahoo_trouble = bool(info.get("error") or info.get("stopped"))
             if yahoo_calls:
-                yrows, _ = _read_yahoo(st, ydir)
-                ystatus_all = yahoo_status(ydir)
+                yrows, ystatus_all = _read_yahoo(st, ydir)
                 sd = _standing(st, stored, yrows, ystatus_all, live)
 
     # who is asked
@@ -554,13 +552,18 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if topup and not fetched and not failed:      # the first call was refused: the block is remembered, there is nothing to publish
         st["topup_note"] = "rate limited at once" if st.get("finz_blocked_until_utc") else "nothing came back"
         return True
+    if vendor_down and not yahoo_calls:
+        raise finzlib.FinzError(f"{vendor_down}; Yahoo brought nothing either; refusing to publish")
     if not topup and not fetched and not failed and st.get("finz_blocked_until_utc") and not yahoo_calls:
         # FinzData would not be asked and Yahoo brought nothing: nothing is new, nothing to publish, and it is not a failure
         if blocked:
             raise Skipped(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
         raise Skipped(f"FinzData rate limited the {'first call' if raw_roots is None else 'first market'}; blocked until {st['finz_blocked_until_utc']}")
     if attempted and (not fetched or len(failed) > MAX_FAILED_SHARE * attempted):   # a rate limit is not suspicious (what arrived is good); errors are
-        raise finzlib.FinzError(f"only {fetched} of {attempted} markets answered usably; refusing to publish")
+        if not (yahoo_calls and not topup):
+            raise finzlib.FinzError(f"only {fetched} of {attempted} markets answered usably; refusing to publish")
+        st["warnings"].append(f"FinzData: only {fetched} of {attempted} markets answered usably; nothing of it stored, Yahoo's group published")
+        fresh_by_root, fetched = {}, 0
     fresh = [b for bars in fresh_by_root.values() for b in bars]
     merged, ms = stored, storelib.MergeStats()
     if fresh:
@@ -609,7 +612,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
 
     # Yahoo's front-month series: refreshed here, before the build (the detail documents carry the last date); never fatal
     symbols = [s for s in held if not only or s in only]
-    if front and symbols and use_backup and not dry_run and not topup:
+    if front and symbols and use_backup and not dry_run and not topup and not yahoo_trouble:
         info = front(symbols)
         st["yahoo_front"] = {k: v for k, v in info.items() if k != "warnings"}
         if info.get("error") or info.get("stopped"):

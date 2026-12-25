@@ -24,7 +24,7 @@ from ..definitions import HEADLINE_SYMBOLS
 from . import contracts, markets
 from .client import Client, RateLimited, YahooError
 from .parse import NY
-from .run import MISSING_RECHECK_DAYS, Job, _parse_stamp, yahoo_dir
+from .run import MISSING_RECHECK_DAYS, OUTAGE_BACKOFF, OUTAGE_ERRORS, Job, _parse_stamp, yahoo_dir
 from .store import Store
 
 log = logging.getLogger("mich_futures.yahoo")
@@ -115,7 +115,8 @@ def run(group: list[str], active: dict[str, str], root: Path | None = None, clie
             out["stopped"] = "another Yahoo futures run is going"
             return out
         store = Store(root)
-        job = Job(store, client or Client(pause=pause), now, REFRESH_HOURS, max_calls, since_days=DAILY_DAYS)
+        job = Job(store, client or Client(pause=pause, backoff=OUTAGE_BACKOFF), now, REFRESH_HOURS, max_calls, since_days=DAILY_DAYS)
+        job.max_errors = OUTAGE_ERRORS
         failed: set[str] = set()
         try:
             for our, sym in plan(job.cat, group, active):
@@ -138,8 +139,8 @@ def run(group: list[str], active: dict[str, str], root: Path | None = None, clie
             out["stopped"] = str(e)[:200]
         finally:
             job.flush()
-        if job.client.calls:
-            store.build_combined()
+            if job.client.calls:
+                store.build_combined()                  # also after an unexpected error: the per-symbol files are already written
         out["calls"] = job.client.calls
         out["failed"] = sorted(failed)
         out["warnings"] = job.warnings[:5]

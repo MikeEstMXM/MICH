@@ -202,11 +202,21 @@ def test_a_market_whose_yahoo_bars_disagree_gets_none_newer_than_finzdatas():
     assert "2026-11-02" in res.contracts["ES"]["2027-03"].bars
 
 
-def test_market_newest_counts_both_sources():
+def test_a_market_is_as_current_as_its_most_active_contract_whichever_source_gave_the_bar():
     f, y = both(sym="ES", days=SESSIONS[:-1])
     _, y2 = both(sym="CL", days=SESSIONS)
     res = resolvelib.resolve(stored(*f), y + y2, OK)
-    assert resolvelib.market_newest(res) == {"ES": SESSIONS[-2], "CL": SESSIONS[-1]}
+    assert boardlib.headlines(res) == {"ES": ("2027-03", SESSIONS[-2]), "CL": ("2027-03", SESSIONS[-1])}
+    # a thinner contract that got the new session does not make the market current while its most active one did not (its request failed)
+    f1, _ = both(sym="ES", days=SESSIONS[:-1])
+    f1 = [dict(b, volume=1000.0) for b in f1]
+    _, y1 = both(sym="ES", days=SESSIONS[:-1])
+    _, far = both(sym="ES", month="2027-06", code="ESM27", days=SESSIONS, base=300.0)
+    res = resolvelib.resolve(stored(*f1), y1 + far, OK)
+    assert boardlib.headlines(res)["ES"] == ("2027-03", SESSIONS[-2])
+    assert max(res.contracts["ES"]["2027-06"].bars) == SESSIONS[-1]
+    # a market with no live contract still has a date (its newest bar)
+    assert boardlib.headlines(resolvelib.resolve({}, [], None)) == {}
 
 
 # ---- volume
@@ -249,3 +259,28 @@ def test_finzdata_wins_the_volume_where_it_has_the_bar():
     fb = stored(*[bar("ES", "ESH27", "2027-03", d, 100.0 + i, volume=777.0) for i, d in enumerate(SESSIONS[:6])])
     c = resolvelib.resolve(fb, y, OK).contracts["ES"]["2027-03"]
     assert {b["volume"] for b in c.bars.values()} == {777.0} and {b["source"] for b in c.bars.values()} == {"finzdata"}
+
+
+def test_a_contract_that_stopped_earlier_with_a_partial_last_bar_holds_nothing_back():
+    f, y = both(days=SESSIONS)
+    f2, y2 = both(month="2027-01", code="ESF27", days=SESSIONS[:-4], base=300.0)       # an expiring contract that stopped trading four sessions before
+    y2[-1]["flag"] = "partial"
+    assert resolvelib.doubtful_newest(y + y2) == frozenset()
+
+
+def test_a_contracts_own_newest_yahoo_volume_is_not_used_even_when_the_market_has_newer_days():
+    f, y = both(days=SESSIONS)
+    f2, y2 = both(month="2027-01", code="ESF27", days=SESSIONS[:-4], base=300.0)
+    for r in y + y2:
+        r["volume"] = 1000.0 + hash(r["date"] + r["contract"]) % 7
+    res = resolvelib.resolve({}, y + y2, OK)
+    old = res.contracts["ES"]["2027-01"]
+    assert old.bars[max(old.bars)]["volume"] == 0.0 and old.bars[sorted(old.bars)[-2]]["volume"] > 0
+
+
+def test_a_call_order_puts_a_market_asked_today_behind_a_fresher_one_only_in_the_top_up():
+    g = split.Groups({"CL": split.Verdict(split.FINZ, "x"), "FDAX": split.Verdict(split.FINZ, "x")})
+    newest = {"CL": "2026-12-20", "FDAX": "2026-12-22"}
+    tried = {"CL": {"date": "2026-12-24"}}
+    assert split.call_order(["CL", "FDAX"], g, newest, tried) == ["CL", "FDAX"]                      # the stalest first
+    assert split.call_order(["CL", "FDAX"], g, newest, tried, skip_day="2026-12-24") == ["FDAX", "CL"]  # not when it was asked today already

@@ -36,8 +36,8 @@ def url_for(symbol: str, period1: int, period2: int) -> str:
 
 
 class Client:
-    def __init__(self, pause: float = PAUSE, opener=None, sleep=time.sleep, clock=time.monotonic):
-        self.pause = pause
+    def __init__(self, pause: float = PAUSE, opener=None, sleep=time.sleep, clock=time.monotonic, backoff: tuple[int, ...] = BACKOFF):
+        self.pause, self.backoff = pause, backoff
         self._open = opener or self._urlopen
         self._sleep, self._clock = sleep, clock
         self._last = 0.0
@@ -61,7 +61,7 @@ class Client:
         """The parsed JSON of one chart call, or None when Yahoo has no such symbol (404 or an empty `result`)."""
         url = url_for(symbol, period1, period2)
         limited = 0
-        for attempt in range(len(BACKOFF) + 1):
+        for attempt in range(len(self.backoff) + 1):
             self._wait()
             try:
                 status, body = self._open(url)
@@ -91,8 +91,8 @@ class Client:
                 limited += 1 if status == 429 else 0
                 if limited >= MAX_RATE_LIMITED:
                     raise RateLimited(f"{symbol}: Yahoo answered 429 {limited} times; stopping the run")
-                if attempt < len(BACKOFF):
-                    self._sleep(BACKOFF[attempt])
+                if attempt < len(self.backoff):
+                    self._sleep(self.backoff[attempt])
                     continue
             raise YahooError(f"{symbol}: HTTP {status}")
         raise YahooError(f"{symbol}: gave up")

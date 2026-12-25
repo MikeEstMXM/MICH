@@ -239,3 +239,50 @@ def test_no_group_no_request(env):
     fc = Fake({})
     info = daily.run([], {}, root=env, client=fc, now=MORNING)
     assert fc.asked == [] and info["calls"] == 0
+
+
+def test_candidates_skip_months_already_past_and_follow_the_pattern_of_the_year_before(env):
+    seed(env, known())
+    store = Store(env)
+    cat = store.load_catalogue()
+    for code, status in (("ESH26.CME", "gone"), ("ESM26.CME", "gone"), ("ESU26.CME", "expired"), ("ESZ26.CME", "found")):
+        cat["symbols"][code] = {"our_symbol": "ES", "kind": "contract", "status": status, "expiry_month": daily.contracts.expiry_month(code), "bars": 5,
+                                "last_date": "2026-12-01", "checked_utc": "2026-12-24T00:00:00Z"}
+    store.save_catalogue(cat)
+    for e in cat["symbols"].values():
+        if e["status"] == "missing":
+            e["checked_utc"] = "2026-01-01T00:00:00Z"
+    cat["symbols"]["ESH27.CME"]["status"] = "missing"                         # March 2027 is not held: asked for before March, never after it
+    store.save_catalogue(cat)
+    april = datetime(2027, 4, 1, 12, tzinfo=timezone.utc)
+    out = daily.candidates(cat, "ES", april)
+    # 2026 had H M U Z; 2027 holds H M U: December 2027 is expected (U27 is held, Z27 is not); March 2027 is past; 2028 follows 2027's H M U
+    assert "ESZ27.CME" in out and "ESH27.CME" not in out and "ESM28.CME" in out
+    assert all(daily.contracts.expiry_month(s) >= "2027-04" for s in out)
+    jan = datetime(2027, 1, 5, 12, tzinfo=timezone.utc)
+    assert "ESH27.CME" in daily.candidates(cat, "ES", jan) and "ESZ27.CME" in daily.candidates(cat, "ES", jan)
+
+
+def test_a_yahoo_outage_costs_a_few_minutes_not_the_night(env):
+    seed(env, known())
+    slept, now = [], [0.0]
+
+    def sleep(s):
+        slept.append(s)
+        now[0] += s
+    cl = yc.Client(pause=0, opener=lambda u: (503, b""), sleep=sleep, clock=lambda: now[0], backoff=daily.OUTAGE_BACKOFF)
+    info = daily.run(["ES", "CL", "NQ"], {"ES": "2027-03", "CL": "2027-02", "NQ": "2027-03"}, root=env, client=cl, now=MORNING, discover=False, clock=lambda: now[0])
+    assert "in a row" in info["stopped"] and sum(slept) <= daily.OUTAGE_ERRORS * sum(daily.OUTAGE_BACKOFF) and info["failed"]
+
+
+def test_the_default_client_of_the_nightly_jobs_gives_up_quickly(env, monkeypatch):
+    seen = {}
+
+    class Spy:
+        def __init__(self, pause=1.2, **kw):
+            seen.update(kw)
+            self.calls = 0
+    monkeypatch.setattr(daily, "Client", Spy)
+    seed(env, known())
+    daily.run([], {}, root=env, now=MORNING, discover=False)
+    assert seen["backoff"] == daily.OUTAGE_BACKOFF

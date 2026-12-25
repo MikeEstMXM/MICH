@@ -38,6 +38,6 @@ TimeoutStartSec=300
 
 The main run now includes about 20 minutes of Yahoo requests (651 live contracts at 1.5 to 1.7 s each, measured; plus discovery and the front series), so:
 
-* the wrapper's `timeout` (`mich-futures-run.sh`, 25 min) must go to **45 min**, and `mich-futures.service`'s `TimeoutStartSec=30min` to **50 min** (the job's own budgets: Yahoo refresh 22 min, front series 15 min, FinzData 10 min);
+* the wrapper's `timeout` (`mich-futures-run.sh`, 25 min) must go to **55 min**, and `mich-futures.service`'s `TimeoutStartSec=30min` to **60 min** (the job's own budgets add up to 47 min at worst: Yahoo refresh 22, front series 15, FinzData 10; normally about 22);
 * a top-up that fires while the main run is going exits 0 ("another futures price run is going"): nothing is lost, the hour's allowance is the one the main run spends at the end of its run;
 * nothing else changes: same commands, same status files. `futures_prices.json` gains `groups`, `yahoo_daily`, `yahoo_waiting`; the watch's `not_current_finz_only` now means "not current and only FinzData can supply it".

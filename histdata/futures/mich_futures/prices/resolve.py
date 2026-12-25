@@ -177,7 +177,3 @@ def resolve(finz: dict[Key, dict], yahoo_rows: list[dict], yahoo_status: dict[st
             sources.setdefault(sym, set()).add("yahoo")
     return Resolved(contracts, conflicts, n_conf, rejected, sorted(skipped), sources, dups)
 
-
-def market_newest(res: Resolved) -> dict[str, str]:
-    """Market -> the newest session any of its resolved contracts has a bar for, from either source: what the board will show."""
-    return {sym: max(d for c in cs.values() for d in c.bars) for sym, cs in res.contracts.items() if any(c.bars for c in cs.values())}

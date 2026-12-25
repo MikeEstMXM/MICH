@@ -67,8 +67,9 @@ class FakeYahoo:
     """The daily update as the real one would leave the Yahoo store: for every market of the group it is asked for, the newest session
     (`partial`: a frozen morning snapshot with another close; `down`: Yahoo does not answer). Records who it was asked for."""
 
-    def __init__(self, fut, mode="normal", partial=(), far_partial=()):
+    def __init__(self, fut, mode="normal", partial=(), far_partial=(), miss_active=()):
         self.fut, self.mode, self.partial, self.asked, self.calls = fut, mode, set(partial), [], 0
+        self.miss_active = set(miss_active)            # markets whose request for the most active (March) contract failed: only their June bar arrives
         self.far_partial = set(far_partial)            # markets whose good March bar comes with a June bar that is a morning snapshot
 
     def __call__(self, group, active):
@@ -77,9 +78,10 @@ class FakeYahoo:
             return {"calls": 3, "error": "RateLimited: Yahoo answered 429 3 times; stopping the run"}
         path = self.fut / "yahoo" / "contract_bars.parquet"
         rows = pq.read_table(path).to_pylist()
-        new = [yahoo_row(s, NEW, "partial" if s in self.partial else "", BOGUS_VOLUME) for s in group]
-        for r, s in zip(new, group):
-            if s in self.partial:
+        new = [yahoo_row(s, NEW, "partial" if s in self.partial else "", BOGUS_VOLUME) for s in group if s not in self.miss_active]
+        new += [june(s, NEW, volume=BOGUS_VOLUME) for s in self.miss_active & set(group)]
+        for r in new:
+            if r["our_symbol"] in self.partial:
                 r["close"] = r["open"] = r["high"] = r["low"] = r["close"] + 5.0
         for sym in self.far_partial & set(group):
             late = yahoo_row(sym, NEW, "partial", BOGUS_VOLUME)
@@ -221,6 +223,73 @@ def test_one_doubtful_bar_of_a_far_contract_holds_the_whole_market_back_not_just
     # ESH27 has a good Yahoo bar for the 23rd and ESM27's is a snapshot: the board shows ES as it was the session before, both contracts together
     assert row(fut, "ES")["date"] == "2026-12-22" and {e["date"] for e in detail(fut, "ES")["expiries"]} == {"2026-12-22"}
     assert row(fut, "NQ")["date"] == NEW and status(st)["yahoo_waiting"] == ["ES"]
+
+
+def test_a_market_whose_most_active_contract_missed_the_session_is_not_current_even_if_a_thinner_one_got_it(world):
+    fut, st = world
+    seed(world)
+    key = Key(vendor(), 0)
+    key.hourly = 4
+    code, calls, _ = go(vendor(), now=at(6, 30), key=key, daily=FakeYahoo(fut, miss_active={"ES"}))
+    key.hourly = 5
+    assert code == 0 and "ES" in status(st)["markets_not_current"]
+    assert row(fut, "ES")["date"] == "2026-12-22" and row(fut, "NQ")["date"] == NEW          # the headline row and the currency agree
+    _, calls, _ = go(vendor(), topup=True, now=at(7, 35), key=key)
+    assert [w for _, w, ok in calls if ok][:1] == ["ES"] and row(fut, "ES")["date"] == NEW      # FinzData's queue takes it, behind its own group (asked by the main run)
+
+
+def test_a_dry_run_never_asks_yahoo_and_writes_nothing(world):
+    fut, st = world
+    seed(world)
+    before = tree(fut)
+    yahoo = FakeYahoo(fut)
+    code, calls, _ = go(vendor(), burst=1000, now=at(6, 30), daily=yahoo, dry_run=True)
+    assert code == 0 and yahoo.asked == [] and tree(fut) == before
+
+
+def test_finzdata_down_with_yahoo_up_still_publishes_the_yahoo_group_and_with_both_down_the_run_fails(world):
+    from mich_futures.prices import finz
+    fut, st = world
+    seed(world)
+    files = tree(fut, "finzdata")
+
+    class Down:
+        calls, remaining = 0, None
+
+        def roots(self):
+            self.calls += 1
+            raise finz.FinzError("/v1/futures/roots: failed (HTTP 500)")
+    code = prun.run(today=date(2026, 12, 24), now=at(6, 30), make_client=Down, daily=FakeYahoo(fut), front=lambda s: {})
+    s = status(st)
+    assert code == 0 and s["state"] == "warn" and any("HTTP 500" in w for w in s["warnings"])
+    assert {m: d for m, d in newest_dates(fut).items() if m in YAHOO_GROUP} == {m: NEW for m in YAHOO_GROUP} and tree(fut, "finzdata") == files
+    both_down = prun.run(today=date(2026, 12, 25), now=at(6, 30, 25), make_client=Down, daily=lambda g, a: {"calls": 0}, front=lambda s: {})
+    assert both_down == 1 and "HTTP 500" in status(st)["errors"][0]
+
+    class Broken(Down):
+        def roots(self):
+            return [{"root": r, "name": r, "last_date": NEW} for r in LIVE]
+
+        def daily(self, root, start=None):
+            self.calls += 1
+            raise finz.FinzError("/v1/futures/daily: failed (HTTP 500)")
+    code = prun.run(today=date(2026, 12, 25), now=at(6, 30, 25), make_client=Broken, daily=FakeYahoo(fut), front=lambda s: {})
+    assert code == 0 and any("answered usably" in w and "Yahoo's group published" in w for w in status(st)["warnings"])
+
+
+def test_the_front_series_refresh_is_not_tried_when_the_daily_update_just_met_a_yahoo_outage(world):
+    fut, st = world
+    seed(world)
+    asked = []
+    front = lambda syms: asked.append(syms) or {"calls": 0}                      # noqa: E731
+    key = Key(vendor(), 10_000)
+    key.now = at(6, 30)
+    prun.run(today=date(2026, 12, 24), now=at(6, 30), make_client=lambda: KeyClient(key), daily=FakeYahoo(fut, mode="down"), front=front)
+    assert asked == []
+    key = Key(vendor(), 10_000)
+    key.now = at(7, 30)
+    prun.run(today=date(2026, 12, 24), now=at(7, 30), make_client=lambda: KeyClient(key), daily=FakeYahoo(fut), front=front)
+    assert len(asked) == 1                                                       # a night Yahoo answered refreshes its front series as before
 
 
 def test_with_yahoo_down_the_group_waits_for_finzdata_behind_its_own_group_and_the_night_does_not_fail(world):

@@ -339,7 +339,7 @@ def test_a_rate_limit_stops_the_front_refresh_without_raising_and_keeps_what_was
 
 def test_a_streak_of_failures_or_the_caps_stop_the_front_refresh_quietly(env, monkeypatch):
     out, _ = env
-    monkeypatch.setattr(yrun, "MAX_CONSECUTIVE_ERRORS", 2)
+    monkeypatch.setattr(yrun, "OUTAGE_ERRORS", 2)
 
     class Down(FakeClient):
         def chart(self, symbol, p1, p2):

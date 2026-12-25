@@ -16,6 +16,7 @@ markets not current (see `currency`) are asked, at most TOPUP_CALLS of them, a s
 merge, build and write. No Yahoo, no call at all when every market is current.
 
 Exit code 0 = outputs are current (state ok or warn), 1 = failed; a failed run leaves the last good files untouched.
+A main run that cannot ask the vendor (a standing block, a 429 on its first call) is a warn too: exit 0, `Skipped`, only a `note` goes into the status file.
 Only one run at a time (`futures_prices.lock`; a second exits 0 and says so). Re-running on the same data changes no file.
 """
 from __future__ import annotations
@@ -60,6 +61,11 @@ CURRENT_KEYS = ("markets_live", "markets_current", "markets_not_current", "not_c
 CARRY = ("last_date", "markets", "roots_fetched", "finz_blocked_until_utc")
 REFETCH_DAYS = 7           # a night asks only for the last week of a market we already hold (the newest two sessions change; a full window is 30 days)
 _VERSION_DIR = re.compile(r"^[0-9a-f]{16}$")
+
+
+class Skipped(Exception):
+    """A main run that cannot ask the vendor (a standing block, or a 429 on its first call): not a failure. Nothing is published and the
+    last status block stays; only `note` is put into it. The message is the note."""
 
 
 def _now() -> str:
@@ -277,10 +283,12 @@ def _remember_block(status_path: Path, until: str) -> None:
     write_bytes(status_path, _dump(d))
 
 
-def _merge_status(status_path: Path, keys: dict) -> None:
-    """Put these keys into the status file and touch nothing else (no change, no write)."""
+def _merge_status(status_path: Path, keys: dict, drop: tuple = ()) -> None:
+    """Put these keys into the status file, remove the `drop` keys, and touch nothing else (no change, no write)."""
     d = _read_json(status_path)
     d.update(keys)
+    for k in drop:
+        d.pop(k, None)
     write_bytes(status_path, _dump(d))
 
 
@@ -316,12 +324,20 @@ def run(today: date | None = None, dry_run: bool = False, make_client=None, back
         quiet = False
         try:
             quiet = _job(st, today, dry_run, fdir, pdir, make_client, backup, only, use_backup, budget_s, clock, now, status_path, topup, front)
+        except Skipped as e:                              # like a quiet top-up: exit 0, the last good status block and files stay
+            note = f"main run skipped: {e}; last good data kept"
+            if not dry_run:                               # not `finished_utc`: no run finished, so the watch's age check still sees the last real one
+                _merge_status(status_path, {"note": f"{_now()} {note}"})
+            line = f"MICH futures prices WARN: {note}"
+            log.info(line)
+            print(line)
+            return 0
         except Exception as e:
             st["state"] = "failed"
             st["errors"].append(f"{e.__class__.__name__}: {e}")
         if quiet:                                         # a top-up with nothing to ask or nothing new: only the currency of the markets is noted
             if not dry_run:
-                _merge_status(status_path, {k: st[k] for k in CURRENT_KEYS if k in st})
+                _merge_status(status_path, {k: st[k] for k in CURRENT_KEYS if k in st}, drop=("note",))      # a top-up that got this far ran: an old skip note is stale
             line = f"MICH futures prices top-up: {st.get('topup_note')}; calls={st.get('calls', 0)}"
             log.info(line)
             print(line)
@@ -361,8 +377,8 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
     blocked = _still_blocked(st.get("finz_blocked_until_utc"), now())
-    if blocked:
-        raise finzlib.FinzError(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
+    if blocked:                                       # a top-up never gets here (run() read the block first)
+        raise Skipped(f"FinzData blocked this key until {blocked}; not calling it (a call during a block starts a new one)")
     st["finz_blocked_until_utc"] = None
     st["mode"] = "topup" if topup else "main"
     stored = storelib.load(fdir / "contract_bars.parquet")
@@ -393,7 +409,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
             raw_roots = client.roots()
         except finzlib.FinzLimit as e:
             block(e)
-            raise
+            raise Skipped(f"FinzData rate limited the first call; blocked until {st['finz_blocked_until_utc']}") from e
         roots = [r for r in raw_roots if isinstance(r, dict) and r.get("root")]
         if not roots:
             raise finzlib.FinzError("FinzData lists no markets")
@@ -457,6 +473,8 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if topup and not fetched and not failed:      # the first call was refused: the block is remembered, there is nothing to publish
         st["topup_note"] = "rate limited at once" if st.get("finz_blocked_until_utc") else "nothing came back"
         return True
+    if not topup and not fetched and not failed and st.get("finz_blocked_until_utc"):      # the first market was refused: nothing to publish, not a failure
+        raise Skipped(f"FinzData rate limited the first market; blocked until {st['finz_blocked_until_utc']}")
     if not fetched or len(failed) > MAX_FAILED_SHARE * attempted:        # a rate limit is not suspicious (what arrived is good); errors are
         raise finzlib.FinzError(f"only {fetched} of {attempted} markets answered usably; refusing to publish")
     fresh = [b for bars in fresh_by_root.values() for b in bars]

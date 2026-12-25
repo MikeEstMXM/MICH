@@ -32,7 +32,7 @@ from mich_api.options import OptionsStore
 from mich_composer.templates import templates
 from scripts import run_options as ro
 
-from . import worker_kit
+from . import futures_kit, worker_kit
 from .api import world
 from .api.access_kit import AUD, HEADER, OWNER, TEAM, Certs, Clock, Key
 from .options_kit import fake_run
@@ -51,6 +51,8 @@ WORKER_EXAMPLES = ["composer/run-queued", "composer/run-done", "composer/run-fai
                    "composer/strategy-name-taken", "composer/strategy-already-saved", "composer/strategy-deleted", "options/meta-with-saved", "options/result-saved"]
 PLAIN_EXAMPLES = ["options/meta", "options/meta-worker-down", "options/result", "options/result-unknown-strategy", "options/meta-unavailable",
                   "errors/unauthorized", "errors/forbidden",
+                  "futures/board", "futures/board-unavailable", "futures/market", "futures/market-single", "futures/market-unknown", "futures/front",
+                  "futures/front-none", "futures/closes", "futures/closes-unavailable",
                   "composer/templates", "composer/preview-collar", "composer/preview-mix", "composer/preview-psc", "composer/preview-qqq-collar",
                   "composer/preview-no-spot", "composer/preview-refused", "composer/strategies-empty", "composer/save-unavailable",
                   "paper/state", "paper/state-trader-silent", "paper/state-out-of-sync", "paper/state-needs-reinit", "paper/state-unavailable",
@@ -163,7 +165,8 @@ def clock_and_ids():
 class Rig:
     """One app over a throwaway folder: options results, optional paper spool and composer, with the owner's token ready."""
 
-    def __init__(self, tmp: Path, *, results: bool = True, paper: bool = False, composer: Composer | None = None, extra_allowed: bool = False):
+    def __init__(self, tmp: Path, *, results: bool = True, paper: bool = False, composer: Composer | None = None, extra_allowed: bool = False,
+                 futures: Path | None = None):
         self.tmp = tmp
         self.key = _key()
         access = AccessSettings(team_domain=TEAM, aud=AUD, allowed_emails=frozenset({OWNER}))
@@ -178,7 +181,7 @@ class Rig:
             (self.paper_dir / "public" / "commands").mkdir(parents=True, exist_ok=True)
             (self.paper_dir / "inbox").mkdir(exist_ok=True)
         cfg = Settings(data_dir=data, index_dir=tmp / "no-index", cache_dir=tmp / "cache", run_rate_burst=1000, run_rate_per_min=1000,
-                       light_rate_burst=1000, light_rate_per_min=1000, options_dir=self.results, access=access, futures_dir=tmp / "no-futures",
+                       light_rate_burst=1000, light_rate_per_min=1000, options_dir=self.results, access=access, futures_dir=futures or tmp / "no-futures",
                        paper_dir=self.paper_dir, composer_dir=None, worker_url=None)
         self.client = TestClient(create_app(cfg, Verifier(access, fetch=Certs(self.key), clock=Clock()), composer=composer))
 
@@ -482,6 +485,32 @@ def _pin(example: dict, fake_ids: dict[str, str]) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# futures: the price board, a market, its front-month series, the Trend view's closes
+# ---------------------------------------------------------------------------------------------------------------------
+def futures_examples(tmp: Path) -> dict:
+    out: dict = {}
+    folder = futures_kit.build(tmp / "futures-data")
+    r = Rig(tmp / "f1", futures=folder)
+    try:
+        out["futures/board"] = r.call("GET", "/api/options/futures")
+        out["futures/market"] = r.call("GET", "/api/options/futures/ES")
+        out["futures/market-single"] = r.call("GET", "/api/options/futures/MES")
+        out["futures/market-unknown"] = r.call("GET", "/api/options/futures/NOPE")
+        out["futures/front"] = r.call("GET", "/api/options/futures/ES/front")
+        out["futures/front-none"] = r.call("GET", "/api/options/futures/MES/front")
+        out["futures/closes"] = r.call("GET", "/api/options/futures/closes")
+    finally:
+        r.close()
+    r = Rig(tmp / "f2")       # no futures folder at all: nothing to show yet
+    try:
+        out["futures/board-unavailable"] = r.call("GET", "/api/options/futures")
+        out["futures/closes-unavailable"] = r.call("GET", "/api/options/futures/closes")
+    finally:
+        r.close()
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # options and errors
 # ---------------------------------------------------------------------------------------------------------------------
 def options_examples(tmp: Path) -> dict:
@@ -516,7 +545,7 @@ def build_all(tmp: Path | None = None, *, with_worker: bool | None = None) -> di
     own = tmp is None
     tmp = Path(tempfile.mkdtemp(prefix="mich-examples-")) if own else tmp
     try:
-        out = {**options_examples(tmp), **paper_examples(tmp), **composer_plain_examples(tmp)}
+        out = {**options_examples(tmp), **futures_examples(tmp), **paper_examples(tmp), **composer_plain_examples(tmp)}
         if with_worker:
             out |= composer_worker_examples(tmp)
         return {k: canon(v) for k, v in sorted(out.items())}

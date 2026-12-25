@@ -37,7 +37,7 @@ export function LineChart({ dates, lines, dp, label, readout, trend = false }: {
     if (!w || !h || n < 2) return null;
     const vals = lines.flatMap((l) => l.v).filter((v): v is number => v != null);
     let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (hi === lo) { const p = Math.abs(hi) * 0.01 || 1; lo -= p; hi += p; }
+    if (hi - lo <= Math.abs(hi) * 1e-9) { const p = Math.abs(hi) * 0.01 || 1; lo -= p; hi += p; }     // a flat series, or one that differs by float noise only
     const pad = (hi - lo) * 0.08;
     lo -= pad; hi += pad;
     const x = (i: number) => (i / (n - 1)) * (w - R - 8) + 4;

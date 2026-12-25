@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import stat
 import threading
 from collections import OrderedDict
 from datetime import date
@@ -257,6 +258,8 @@ class FuturesStore:
                 raise OSError("symlink")
             Path(os.path.realpath(path)).relative_to(self.dir.resolve())      # ValueError when it leaves the folder
             st = path.stat()
+            if not stat.S_ISREG(st.st_mode):                                  # a pipe or a device would block the read
+                raise OSError("not a regular file")
         except (OSError, ValueError):
             self._forget(path)
             raise _unavailable() from None

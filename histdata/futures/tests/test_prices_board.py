@@ -259,6 +259,13 @@ def test_price_decimals(price, closes, want):
     assert b.price_decimals(price, closes) == want
 
 
+def test_price_decimals_counts_the_other_expiries_prices_too():
+    assert b.price_decimals(95.205, [95.2] * 20) == 3
+    assert b.price_decimals(95.205, [95.2] * 20, [95.9325, 95.91]) == 4
+    assert b.price_decimals(95.205, [95.2] * 20, [95.9325, None]) == 4
+    assert b.price_decimals(7441.5, [7441.5] * 20, [105.890625]) == 2          # still capped at 6 significant figures of the market's own price
+
+
 def test_price_decimals_looks_at_the_last_twenty_closes_only():
     old = [100.123456] + [100.5] * 25
     assert b.price_decimals(100.5, old) == 1

@@ -71,7 +71,6 @@ export function getFront(symbol: string, signal?: AbortSignal) {
 // ---------- words ----------
 export const HEADING = "Market futures";
 export const TREND_ICON = { up: "arrow-up-right", down: "arrow-down-right", flat: "arrow-right" } as const;
-export type TrendState = "up" | "flat" | "down";
 /** A lookup that only answers for the table's own keys (a group called "constructor" must not find Object's). */
 const own = <T,>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 const NOUN: Record<string, string> = { Stocks: "stocks", Bonds: "bonds", Commodities: "commodities", Others: "markets" };
@@ -203,7 +202,8 @@ function score(m: Market, q: string): number | null {
   if (m.etf && m.etf.toUpperCase().startsWith(U)) return 3;
   if (!/[\p{L}\p{N}]/u.test(q)) return null;   // "(" or "-" alone would match half the names
   if (nm.split(WORDS).some((w) => w.startsWith(L))) return 4;
-  if (nm.includes(L)) return 5;
+  const plain = (t: string) => t.split(WORDS).filter(Boolean).join(" ");
+  if (nm.includes(L) || plain(nm).includes(plain(L))) return 5;      // "10 year" finds "10-year Treasury note"
   return null;
 }
 /** Every hit, best first: exact code, exact ETF, code prefix, ETF prefix, a word of the name, the name containing it. Ties: main listings before smaller

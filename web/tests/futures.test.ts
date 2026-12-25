@@ -152,6 +152,7 @@ describe("search", () => {
     expect(order("gl")).toEqual(["GC", "SI"].filter((s) => s === "GC"));
     expect(order("s&p")).toEqual(["ES", "ESG", "MES"]);       // a word of the name; ties: main listings first, the smaller one last
     expect(order("p 50")).toEqual(["ES", "MES"]);             // the name containing it
+    expect(find(doc([mk("ZN", { name: "10-year Treasury note" })]), layout(doc([mk("ZN", { name: "10-year Treasury note" })])), "10 year").map((m) => m.symbol)).toEqual(["ZN"]);
   });
   it("name words split on spaces and ( ) , / & . -", () => {
     expect(order("mini")).toEqual(["SI"]);
@@ -338,7 +339,7 @@ const found = existsSync(join(REAL, "prices/board.json")) ? readBoard() : null;
 const real = found && "decimals" in found.markets[0] ? found : null;   // a board written by a job older than this page (no decimals) is not read: the next nightly run rewrites it
 describe.skipIf(!real)("the real data folder", () => {
   const rb = real as Board;
-  const lay = layout(rb);
+  const lay = real ? layout(rb) : (null as unknown as ReturnType<typeof layout>);      // describe bodies run even when skipped
   it("puts every market in exactly one place, and each code finds itself first in search", () => {
     const placed = [...lay.mains.map((m) => m.symbol), ...[...lay.kids.values()].flat().map((m) => m.symbol)];
     expect(rb.markets.length).toBeGreaterThan(100);

@@ -2,7 +2,7 @@
 
 The public simulator at `/`, the private `/options` section (results, paper, composer, futures), and the same-origin proxy to the API. Design comes from `~/code/MikeEstMXM/design-system`, vendored in `ds/` (commit in `ds/VERSION`), and the mock in `~/boss/projects/mich-sim/design/`; `app/sim.css` is the mock's reference CSS, ported.
 Tests: `just check web` (vitest + `tsc`, which also type-checks `tests/`: `tsconfig.tests.json`; the production build's `tsconfig.json` leaves `tests/` out so the Docker build needs nothing outside `web/`).
-The API's answers are tested against the shared examples in `../api-examples/` (`tests/api-examples.test.ts`, helpers in `tests/examples.ts`): load them there instead of hand-building an answer, and add the example first when a page needs a new one (root `CLAUDE.md`, "Adding a private feature"). `fits<Type>(json)` is the one place a cast happens, after the compile-time check. Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Futures pages v2 sections). Other notes: `components/compose/CLAUDE.md`, `components/sentiment/CLAUDE.md`.
+The API's answers are tested against the shared examples in `../api-examples/` (`tests/api-examples.test.ts`, helpers in `tests/examples.ts`): load them there instead of hand-building an answer, and add the example first when a page needs a new one (root `CLAUDE.md`, "Adding a private feature"). `fits<Type>(json)` is the one place a cast happens, after the compile-time check. Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Futures pages v2 sections). Other notes: `components/compose/CLAUDE.md`, `components/futures/CLAUDE.md`.
 
 ## Rules
 

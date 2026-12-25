@@ -13,7 +13,14 @@ export function niceStep(range: number, n: number): number {
 /** The gridlines between lo and hi on multiples of `step`. */
 export function gridlines(lo: number, hi: number, step: number): number[] {
   const out: number[] = [];
-  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) out.push(+v.toPrecision(12));
+  if (!(step > 0) || !Number.isFinite(step) || !Number.isFinite(lo) || !Number.isFinite(hi)) return out;
+  const first = Math.ceil(lo / step - 1e-9);
+  // by index, never by adding the step to a running total: a step smaller than the number's own float spacing would never advance
+  for (let i = 0; i <= 50; i++) {
+    const v = (first + i) * step;
+    if (v > hi + 1e-9) break;
+    out.push(+v.toPrecision(12));
+  }
   return out;
 }
 /** A gridline's label: as many decimals as the step needs (never more than the market's own); 10,000 and up with steps of 100 or more as 12.5k / 30k. */

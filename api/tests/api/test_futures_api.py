@@ -355,6 +355,18 @@ def test_a_symlink_in_the_folder_is_not_followed(client, H, folder, tmp_path):
     _unavailable(client.get(f"{BOARD}/ES", headers=H))
 
 
+def test_a_pipe_in_place_of_a_file_is_refused_and_does_not_block_the_next_read(client, H, folder):
+    path = folder / "sentiment.json"
+    saved = path.read_bytes()
+    path.unlink()
+    os.mkfifo(path)
+    _unavailable(client.get(CLOSES, headers=H))       # would hang here if the pipe were opened
+    assert client.get(BOARD, headers=H).status_code == 200      # and the others still answer
+    path.unlink()
+    path.write_bytes(saved)
+    assert client.get(CLOSES, headers=H).status_code == 200
+
+
 def test_a_headline_symbol_listed_twice_is_served_once(client, H, folder):
     board, _, _ = board_and_details()
     board["headline"] = board["headline"] + [board["headline"][0]]

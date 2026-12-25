@@ -14,6 +14,10 @@ import { Group, type ListContext } from "./Rows";
 import { MarketScreen, type ScreenContext, type Series, type View } from "./MarketScreen";
 
 const REFRESH_MS = 30 * 60_000; // the prices change once a night (and hourly after); a page left open asks again when it comes back to the front after this long
+/** What an opened market's history entry carries (an entry this page pushed, so "All markets" goes back instead of adding another entry,
+ *  also after the browser's own back and forward). */
+const OPENED = { futuresOpen: true };
+const isOpened = (state: unknown) => typeof state === "object" && state !== null && (state as typeof OPENED).futuresOpen === true;
 const PATH: Record<View, string> = { prices: "/options/futures", trend: "/options/futures/trend" };
 
 /** Desktop (960 px and up): the list is the left column and the open market the right one; below it they are two screens. */
@@ -63,7 +67,6 @@ export function FuturesPage({ view: first }: { view: View }) {
   const loadedAt = useRef(0);
   const seq = useRef(0);
   const listY = useRef(0);          // the list's scroll position while a market is open on a phone
-  const pushed = useRef(0);         // history entries this page added for open markets (back removes one)
   const viewNow = useRef<View>(first);            // the view shown, for the history listeners
   const shownNow = useRef<string | null>(null);   // the market open right now, as the history listeners see it
   const details = useRef(new Map<string, Detail>()), fronts = useRef(new Map<string, Front>());
@@ -114,10 +117,8 @@ export function FuturesPage({ view: first }: { view: View }) {
   const lay = useMemo(() => (board ? layout(board) : null), [board]);
   const series = useMemo(() => new Map<string, Series>((closes?.markets ?? []).map((m) => [m.symbol, m])), [closes]);
   const max = useMemo(() => lengthMax(board ? board.markets.map((m) => series.get(m.symbol)?.close.length ?? 0) : []), [board, series]);
-  const lengthsReady = useRef(false);
   useEffect(() => {          // the remembered lengths, once the closes say how long an average can be
     if (!closes) return;
-    lengthsReady.current = true;
     setLengths(initialLengths((k) => localStorage.getItem(k), max));
   }, [closes, max]);
   const onLengths = useCallback((next: (cur: Lengths) => Lengths) => {
@@ -144,15 +145,15 @@ export function FuturesPage({ view: first }: { view: View }) {
     const isOpen = document.body.dataset.view === "results";
     if (!desktop && !isOpen) listY.current = window.scrollY;
     const url = location.pathname + location.search + "#" + symbol;
-    if (!desktop && !isOpen && location.hash.slice(1) !== symbol) { history.pushState(null, "", url); pushed.current++; }
-    else if (location.hash.slice(1) !== symbol) history.replaceState(null, "", url);
+    if (!desktop && !isOpen && location.hash.slice(1) !== symbol) history.pushState(OPENED, "", url);     // the entry carries a marker: back, forward and back again still know it is ours
+    else if (location.hash.slice(1) !== symbol) history.replaceState(history.state, "", url);
     shownNow.current = symbol;
     setOpenSym(symbol);
     window.scrollTo(0, 0);
   }, [lay, desktop]);
   const back = useCallback(() => {
-    if (pushed.current > 0) { history.back(); return; }          // the popstate below closes it
-    history.replaceState(null, "", location.pathname + location.search);
+    if (isOpened(history.state)) { history.back(); return; }          // the popstate below closes it
+    history.replaceState(history.state, "", location.pathname + location.search);
     shownNow.current = null;
     setOpenSym(null);
   }, []);
@@ -160,11 +161,10 @@ export function FuturesPage({ view: first }: { view: View }) {
     if (!lay) return;
     const fromHash = () => {
       const s = known(hashSymbol());
-      if (!s && shownNow.current && pushed.current > 0) pushed.current--;     // back out of a market this page opened
       shownNow.current = s;
       setOpenSym(s);
       // going back lands on the entry the market was opened from, which may carry the other view's address: the address follows the view shown
-      if (location.pathname !== PATH[viewNow.current]) history.replaceState(null, "", PATH[viewNow.current] + location.search + location.hash);
+      if (location.pathname !== PATH[viewNow.current]) history.replaceState(history.state, "", PATH[viewNow.current] + location.search + location.hash);
     };
     fromHash();
     window.addEventListener("popstate", fromHash);
@@ -182,7 +182,7 @@ export function FuturesPage({ view: first }: { view: View }) {
   const onSwitch = useCallback((v: View) => {
     viewNow.current = v;
     setView(v);
-    history.replaceState(null, "", PATH[v] + location.hash);
+    history.replaceState(history.state, "", PATH[v] + location.hash);
   }, []);
 
   // search: on desktop the sheet is a popover under the field that opened it

@@ -185,6 +185,16 @@ describe("chart ticks and labels", () => {
     expect(gridlines(4800, 8200, 1000)).toEqual([5000, 6000, 7000, 8000]);
     expect(gridlines(0.1, 0.45, 0.1)).toEqual([0.1, 0.2, 0.3, 0.4]);
   });
+  it("a range of float noise (a constant series' average) terminates and gives a few lines at most", () => {
+    for (const c of [7.1, 0.1, 1.0845, 2.3, 0.0074, 1e15]) {
+      const avg = sma(Array(300).fill(c), 50).filter((v): v is number => v != null);
+      const lo = Math.min(...avg), hi = Math.max(...avg);
+      expect(gridlines(lo, hi, niceStep(hi - lo, 3)).length, String(c)).toBeLessThanOrEqual(51);
+    }
+    expect(gridlines(1e15, 1e15 + 0.125, 2e-15).length).toBeLessThanOrEqual(51);
+    expect(gridlines(0, 10, 0)).toEqual([]);
+    expect(gridlines(NaN, 10, 1)).toEqual([]);
+  });
   it("y labels use the decimals the step needs, never more than the market's, and k for big numbers", () => {
     expect(yLabel(3600, 1, 200)).toBe("3,600");   // k is for 10,000 and up
     expect(yLabel(12000, 1, 200)).toBe("12k");

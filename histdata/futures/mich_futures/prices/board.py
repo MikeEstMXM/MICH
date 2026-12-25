@@ -50,11 +50,12 @@ def _places(v: float) -> int:
     return max(0, -Decimal(format(v, ".10g")).as_tuple().exponent)
 
 
-def price_decimals(price: float, closes: list[float]) -> int:
-    """How many decimals the page shows for this market: the most found in the price and the contract's last 20 closes, capped at 6 significant
+def price_decimals(price: float, closes: list[float], expiry_prices: tuple[float, ...] | list[float] = ()) -> int:
+    """How many decimals the page shows for this market: the most found in the price, the contract's last 20 closes and the prices of the other live expiries
+    (a deferred SR3 trades at 95.9325 while the front one is 95.205), capped at 6 significant
     figures, but never below 2 for a price of 1 or more (28,142.25 keeps its quarter point; 105.890625 is shown as 105.891). For a price under 1
     the leading zeros do not count towards the 6 (0.0062195 keeps all seven). The page shows change, expiry prices, averages and readouts with the same."""
-    raw = max(_places(v) for v in [*closes[-20:], price] if v is not None and math.isfinite(v))
+    raw = max(_places(v) for v in [*closes[-20:], price, *expiry_prices] if v is not None and math.isfinite(v))
     p = abs(price) or 1.0
     mag = math.floor(math.log10(p))
     cap = max(2, 6 - (mag + 1)) if p >= 1 else 6 + (-mag - 1)
@@ -150,7 +151,7 @@ def most_active(live: list[Contract], newest: str) -> Contract | None:
     return sorted(live, key=lambda c: (-_activity(c)[0], -_activity(c)[1], c.expiry_month))[0]
 
 
-POSITIONING_FIELDS = ("side", "net_pct", "percentile", "change_pts", "report_date", "participant")      # what the API serves (api/mich_api/sentiment.py)
+POSITIONING_FIELDS = ("side", "net_pct", "percentile", "change_pts", "report_date", "participant")      # what the API serves (api/mich_api/futures.py)
 
 
 def _positioning(doc: dict | None) -> dict | None:
@@ -173,7 +174,7 @@ def build_market(sym: str, contracts: dict[str, Contract], headline: bool, posit
     hist_dates = sorted(top.bars)
     ident = {"symbol": sym, "name": d["name"], "group": d["group"], "subgroup": d["subgroup"], "etf": d["etf"], "main": d["main"],
              "relation": d["relation"], "headline": headline, "currency": currency, "unit": unit,
-             "decimals": price_decimals(top_row["price"], [top.bars[x]["close"] for x in hist_dates])}
+             "decimals": price_decimals(top_row["price"], [top.bars[x]["close"] for x in hist_dates], [r["price"] for r in rows])}
     item = {**ident, **{k: top_row[k] for k in ("contract", "expiry", "price", "date", "change", "change_pct", "volume", "open_interest")},
             "expiries": len(rows)}
     tail = sessions[-HISTORY_SESSIONS:]

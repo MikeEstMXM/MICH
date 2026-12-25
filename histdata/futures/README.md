@@ -129,7 +129,7 @@ about 5 calls an hour after its first ~115, far below the 1,000 a day it adverti
 | step | what | failure means |
 |---|---|---|
 | roots | `GET /v1/futures/roots`: the vendor's market list; a root whose newest bar is 10+ days old has ended | failed run |
-| fetch | `GET /v1/futures/daily?root=ES[&start=D]`: every contract of the market, one call per market, stalest market first; a market we hold is asked from 7 days before its newest bar, a new one for its whole 30 days | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (the rest keep their last bars and go first next time); under half the markets = failed run |
+| fetch | `GET /v1/futures/daily?root=ES[&start=D]`: every contract of the market, one call per market, stalest market first; a market we hold is asked from 7 days before its newest bar, a new one for its whole 30 days | one market failing is skipped; a rate limit, or 10 minutes, stops the fetching (what arrived is published, the rest keep their last bars and go first next time); nothing fetched, or more than half of the asked markets failing = failed run |
 | merge | into `finzdata/contract_bars.parquet`: bars are never deleted; `preliminary` bars (the newest two sessions) are replaced, `final` ones corrected | |
 | backup | Yahoo (`yahoo/run.py`, max 200 calls) for markets FinzData failed or is 2 sessions behind on; never fatal | warning |
 | resolve | FinzData wins; Yahoo history fills older days only where the two agree on shared days (`resolve.py`) | |

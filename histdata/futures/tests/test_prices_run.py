@@ -141,10 +141,25 @@ def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
     assert {m["symbol"]: m["date"] for m in board["markets"]}["CL"] == "2026-12-23"      # CL keeps its last bars
 
 
-def test_fewer_than_half_the_markets_is_a_failed_run_and_writes_nothing(env):
+def test_nothing_fetched_is_a_failed_run_and_writes_no_bars(env):
     fut, st = env
-    code, _ = go(client=FakeClient(vendor(), limit_after=1))
+    code, _ = go(client=FakeClient(vendor(), limit_after=0))
     assert code == 1 and "refusing to publish" in status(st)["errors"][0] and not (fut / "prices").exists() and not (fut / "finzdata" / "contract_bars.parquet").exists()
+
+
+def test_most_markets_erroring_is_a_failed_run_and_writes_no_bars(env):
+    fut, st = env
+    code, _ = go(client=FakeClient(vendor(), fail={"ES", "CL"}))                      # two of three markets error: the vendor is broken
+    assert code == 1 and "answered usably" in status(st)["errors"][0] and not (fut / "prices").exists()
+
+
+def test_a_rate_limited_night_publishes_what_arrived_even_if_it_is_little(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    code, fc = go(client=FakeClient(vendor(), limit_after=1), now=datetime(2026, 12, 25, 6, 30, tzinfo=timezone.utc))
+    s = status(st)
+    assert code == 0 and s["state"] == "warn" and s["roots_fetched"] == 1 and s["finz_blocked_until_utc"] == "2026-12-25T07:29:51Z"
+    assert [m["symbol"] for m in json.loads((fut / "prices" / "board.json").read_text())["markets"]] == ["ES"]
 
 
 def test_a_market_that_errors_is_skipped_and_the_others_go_on(env):
@@ -392,7 +407,7 @@ def test_a_rate_limit_block_is_remembered_and_the_next_run_does_not_call_during_
     from datetime import datetime, timezone
     fut, st = env
     t0 = datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc)
-    code, _ = go(client=FakeClient(vendor(), limit_after=1), now=t0)
+    code, _ = go(client=FakeClient(vendor(), limit_after=0), now=t0)
     s = status(st)
     assert code == 1 and s["finz_blocked_until_utc"] == "2026-12-24T23:00:51Z"
     fc = FakeClient(vendor())

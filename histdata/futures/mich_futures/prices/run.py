@@ -1,7 +1,8 @@
 """The nightly contract-price job: `uv run --frozen python -m mich_futures.prices` (from histdata/futures). Nothing is scheduled here.
 
   1 roots     FinzData's market list: which markets trade today (a root whose newest bar is old has ended)
-  2 fetch     one call per live market: every contract, the last 30 days (a failed market is skipped, a rate limit stops the fetching)
+  2 fetch     one call per live market: every contract, the last 30 days (a failed market is skipped, a rate limit stops the fetching;
+              what arrived is published even if it is few: the free key earns about 5 calls an hour)
   3 merge     into finzdata/contract_bars.parquet (bars are never deleted; preliminary bars are replaced, final ones corrected)
   4 backup    Yahoo, only for markets FinzData failed or is behind on, and never fatal (yahoo/run.py)
   5 resolve   FinzData wins; Yahoo fills older days where the two agree on the days they share (resolve.py)
@@ -39,7 +40,7 @@ from . import store as storelib
 log = logging.getLogger("mich_futures.prices")
 MAX_WARNINGS = 30
 LIVE_DAYS = 10             # a vendor root whose newest bar is more than this behind the newest root has ended
-MIN_FETCH_SHARE = 0.5      # fewer markets than this fetched = a failed run (nothing is written)
+MAX_FAILED_SHARE = 0.5     # more of the markets we asked failing than this share = the vendor is broken: a failed run (nothing is published)
 MAX_ERROR_STREAK = 5       # this many markets in a row failing (not a rate limit): the vendor is down, stop
 STALE_DAYS = 5
 FETCH_BUDGET_S = 600       # the fetching stops after this long (the scheduled unit has its own timeout); what is missing keeps its last bars
@@ -308,8 +309,9 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         write_bytes(fdir / "fetch_state.json", _dump({"schema": 1, "markets": tried}))
     st.update({"roots_targeted": len(targets), "roots_fetched": fetched, "calls": client.calls, "calls_remaining": client.remaining,
                "rows_fetched": sum(len(b) for b in fresh_by_root.values())})
-    if not fetched or (not only and fetched < MIN_FETCH_SHARE * len(targets)):
-        raise finzlib.FinzError(f"only {fetched} of {len(targets)} markets fetched; refusing to publish")
+    attempted = fetched + len(failed)
+    if not fetched or len(failed) > MAX_FAILED_SHARE * attempted:        # a rate limit is not suspicious (what arrived is good); errors are
+        raise finzlib.FinzError(f"only {fetched} of {attempted} markets answered usably; refusing to publish")
     fresh = [b for bars in fresh_by_root.values() for b in bars]
     fresh_newest = max(b["date"] for b in fresh)
 

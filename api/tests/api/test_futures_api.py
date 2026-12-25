@@ -243,6 +243,8 @@ def _bad_board():
     d = b(); d["markets"][0]["date"] = "2026-02-30"; yield "date not on the calendar", d
     d = b(); d["markets"][0]["expiry"] = "2027-13"; yield "month 13", d
     d = b(); d["markets"][0]["volume"] = -1; yield "negative volume", d
+    d = b(); d["markets"][0]["decimals"] = 2.5; yield "decimals not a whole number", d
+    d = b(); del d["markets"][0]["decimals"]; yield "no decimals", d
     d = b(); d["markets"][0]["name"] = ""; yield "empty name", d
     d = b(); d["markets"] = []; yield "no markets", d
     d = b(); d["headline"] = [{"symbol": "NOPE", "group": "Stocks"}]; yield "headline", d

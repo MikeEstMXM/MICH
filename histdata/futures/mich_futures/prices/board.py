@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
+from decimal import Decimal
 
 from .. import build as v1build
 from ..definitions import HEADLINE, HEADLINE_SYMBOLS, market_for
@@ -41,6 +43,22 @@ MAX_GAP_DAYS = 7                # a change is not computed across a longer gap
 THIN_MIN_CONTRACTS = 5          # a market with fewer contracts than this has no "thin" sessions: one expiring contract would look like one
 THIN_SESSION = 0.7              # share of the previous session's contracts a newest session must reach to count as complete
 ENDED_DAYS = 10                 # a market whose newest session is this far behind the newest market's has stopped trading: not on the board
+
+
+def _places(v: float) -> int:
+    """Decimal places a number is written with (float noise past 10 significant digits ignored): 7441.5 -> 1, 0.0062195 -> 7, 58.0 -> 0."""
+    return max(0, -Decimal(format(v, ".10g")).as_tuple().exponent)
+
+
+def price_decimals(price: float, closes: list[float]) -> int:
+    """How many decimals the page shows for this market: the most found in the price and the contract's last 20 closes, capped at 6 significant
+    figures, but never below 2 for a price of 1 or more (28,142.25 keeps its quarter point; 105.890625 is shown as 105.891). For a price under 1
+    the leading zeros do not count towards the 6 (0.0062195 keeps all seven). The page shows change, expiry prices, averages and readouts with the same."""
+    raw = max(_places(v) for v in [*closes[-20:], price] if v is not None and math.isfinite(v))
+    p = abs(price) or 1.0
+    mag = math.floor(math.log10(p))
+    cap = max(2, 6 - (mag + 1)) if p >= 1 else 6 + (-mag - 1)
+    return min(raw, cap)
 
 
 def _clean(x: float) -> float:
@@ -149,15 +167,16 @@ def build_market(sym: str, contracts: dict[str, Contract], headline: bool, posit
     d = market_for(sym)
     d.pop("cftc", None)
     currency, unit = unit_for(sym)
-    ident = {"symbol": sym, "name": d["name"], "group": d["group"], "subgroup": d["subgroup"], "etf": d["etf"], "main": d["main"],
-             "relation": d["relation"], "headline": headline, "currency": currency, "unit": unit}
     pos = {d: i for i, d in enumerate(sessions)}
     rows = [_row(c, pos) for c in live]
     top_row = next(r for r in rows if r["contract"] == top.code)
+    hist_dates = sorted(top.bars)
+    ident = {"symbol": sym, "name": d["name"], "group": d["group"], "subgroup": d["subgroup"], "etf": d["etf"], "main": d["main"],
+             "relation": d["relation"], "headline": headline, "currency": currency, "unit": unit,
+             "decimals": price_decimals(top_row["price"], [top.bars[x]["close"] for x in hist_dates])}
     item = {**ident, **{k: top_row[k] for k in ("contract", "expiry", "price", "date", "change", "change_pct", "volume", "open_interest")},
             "expiries": len(rows)}
     tail = sessions[-HISTORY_SESSIONS:]
-    hist_dates = sorted(top.bars)
     detail = {
         **ident, "as_of": newest, "most_active": top.code, "expiries": rows,
         "history": {"contract": top.code, "dates": hist_dates, "close": [top.bars[x]["close"] for x in hist_dates],

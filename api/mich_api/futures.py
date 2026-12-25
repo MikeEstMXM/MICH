@@ -95,6 +95,13 @@ def _opt_count(v):
     return None if v is None else _count(v)
 
 
+def _decimals(v) -> int:
+    """How many decimals the page shows this market's prices with (the job decides)."""
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 10:
+        raise ValueError("decimals")
+    return v
+
+
 def _list(v, *, limit: int) -> list:
     if not isinstance(v, list) or len(v) > limit:
         raise ValueError("list")
@@ -126,7 +133,7 @@ def _ident(m) -> dict:
         raise ValueError("symbol")
     return {"symbol": sym, "name": _str(m["name"]), "group": _str(m["group"]), "subgroup": _str(m["subgroup"]), "etf": _opt_str(m.get("etf")),
             "main": _opt_str(m.get("main")), "relation": _opt_str(m.get("relation")), "headline": m.get("headline") is True,
-            "currency": _opt_str(m.get("currency")), "unit": _opt_str(m.get("unit"))}
+            "currency": _opt_str(m.get("currency")), "unit": _opt_str(m.get("unit")), "decimals": _decimals(m["decimals"])}
 
 
 def _quote(r) -> dict:

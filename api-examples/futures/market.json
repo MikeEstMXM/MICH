@@ -15,6 +15,7 @@
         "2026-12-23"
       ]
     },
+    "decimals": 2,
     "etf": "SPY",
     "expiries": [
       {

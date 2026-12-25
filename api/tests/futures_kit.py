@@ -24,9 +24,10 @@ def sessions(n: int, end: date = date(2026, 12, 23)) -> list[str]:
     return out[::-1]
 
 
-def _ident(symbol: str, name: str, group: str, subgroup: str, *, etf=None, main=None, relation=None, headline=False, currency="USD", unit="index points") -> dict:
+def _ident(symbol: str, name: str, group: str, subgroup: str, *, etf=None, main=None, relation=None, headline=False, currency="USD", unit="index points",
+           decimals=2) -> dict:
     return {"symbol": symbol, "name": name, "group": group, "subgroup": subgroup, "etf": etf, "main": main, "relation": relation, "headline": headline,
-            "currency": currency, "unit": unit}
+            "currency": currency, "unit": unit, "decimals": decimals}
 
 
 def _row(code: str, expiry: str, price: float, prev: float, volume: int, day: str = AS_OF, oi: int | None = None) -> dict:
@@ -40,9 +41,9 @@ MARKETS = {
     "ES": (_ident("ES", "S&P 500", "Stocks", "US indexes", etf="SPY", headline=True), [("ESH27", "2027-03", 5000.25, 4980.0, 900_000), ("ESM27", "2027-06", 5030.5, 5010.25, 1_500),
                                                                                    ("ESU27", "2027-09", 5061.0, 5041.5, 90)], True, True),
     "MES": (_ident("MES", "Micro S&P 500", "Stocks", "US indexes", main="ES", relation="micro"), [("MESH27", "2027-03", 5000.25, 4980.0, 120_000)], False, False),
-    "ZN": (_ident("ZN", "10-year Treasury", "Bonds", "US Treasuries", etf="IEF", headline=True, unit="percent of face value"),
+    "ZN": (_ident("ZN", "10-year Treasury", "Bonds", "US Treasuries", etf="IEF", headline=True, unit="percent of face value", decimals=3),
            [("ZNH27", "2027-03", 110.5, 110.25, 700_000), ("ZNM27", "2027-06", 110.75, 110.5, 4_000)], False, True),
-    "GC": (_ident("GC", "Gold", "Commodities", "Metals", etf="GLD", headline=True, unit="US dollars per troy ounce"),
+    "GC": (_ident("GC", "Gold", "Commodities", "Metals", etf="GLD", headline=True, unit="US dollars per troy ounce", decimals=1),
            [("GCG27", "2027-02", 2100.5, 2110.0, 80_000), ("GCJ27", "2027-04", 2112.0, 2121.0, 9_000), ("GCM27", "2027-06", 2124.5, 2134.0, 800)], True, False),
 }
 HEADLINE = [("ES", "Stocks"), ("ZN", "Bonds"), ("GC", "Commodities")]

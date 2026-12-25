@@ -236,3 +236,30 @@ def test_open_interest_is_none_until_the_vendor_publishes_it():
     assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=0)))["open_interest"] == 0                       # final: a real zero
     assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=1234, status="preliminary")))["open_interest"] == 1234
     assert item(build(es("2027-03", "2026-12-23", 100, volume=50, oi=None)))["open_interest"] is None                  # the vendor sent none (Yahoo has none)
+
+
+# -- how many decimals the page shows (the page does not guess: the job says) -------------------------------------------------
+@pytest.mark.parametrize("price,closes,want", [
+    (7441.5, [7400.25, 7441.5], 2),                        # quarter-point ticks
+    (28142.5, [28100.5, 28142.5], 1),                      # only halves seen in the last 20 closes
+    (50484.0, [50400.0, 50484.0], 0),                      # whole-point ticks
+    (3618.6, [3600.1, 3618.6], 1),
+    (105.890625, [105.5, 105.890625], 3),                  # 105.890625 -> 105.891 (6 significant figures)
+    (101.72265625, [101.5, 101.72265625], 3),
+    (1.07415, [1.07, 1.07415], 5),
+    (0.0062195, [0.0062, 0.0062195], 7),                   # leading zeros do not count towards the 6
+    (0.0007476, [0.0007476], 7),
+    (95.205, [95.2, 95.205], 3),
+    (1.5, [1.5], 1),                                       # never padded: only decimals found are kept
+    (123456.789, [123456.789], 2),                         # 6 significant figures would leave none; a price of 1 or more keeps 2
+    (7441.5, [], 1),                                       # no history yet: the price alone
+    (0.1 + 0.2, [0.1 + 0.2], 1),                           # float noise is not a decimal place
+])
+def test_price_decimals(price, closes, want):
+    assert b.price_decimals(price, closes) == want
+
+
+def test_price_decimals_looks_at_the_last_twenty_closes_only():
+    old = [100.123456] + [100.5] * 25
+    assert b.price_decimals(100.5, old) == 1
+    assert b.price_decimals(100.5, [100.123] + [100.5] * 19) == 3

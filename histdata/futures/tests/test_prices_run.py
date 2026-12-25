@@ -439,6 +439,18 @@ def test_a_main_run_inside_a_block_warns_and_keeps_the_last_status_block_and_eve
     assert "WARN" in out and "blocked this key until 2026-12-24T09:00:00Z" in out and "FAILED" not in out
 
 
+def test_a_top_up_after_the_block_drops_the_skip_note(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    go(now=datetime(2026, 12, 24, 6, 30, tzinfo=timezone.utc))
+    prun._remember_block(st / "futures_prices.json", "2026-12-24T09:00:00Z")
+    go(now=datetime(2026, 12, 24, 8, 0, tzinfo=timezone.utc))
+    assert "note" in status(st)
+    fc = FakeClient(vendor())
+    prun.run(today=TODAY, topup=True, make_client=lambda: fc, now=datetime(2026, 12, 24, 10, 35, tzinfo=timezone.utc))
+    assert fc.calls == 0 and "note" not in status(st)                       # every market current: a quiet top-up, which clears the note
+
+
 def test_a_skipped_main_run_that_is_a_dry_run_writes_nothing(env):
     from datetime import datetime, timezone
     fut, st = env

@@ -283,10 +283,12 @@ def _remember_block(status_path: Path, until: str) -> None:
     write_bytes(status_path, _dump(d))
 
 
-def _merge_status(status_path: Path, keys: dict) -> None:
-    """Put these keys into the status file and touch nothing else (no change, no write)."""
+def _merge_status(status_path: Path, keys: dict, drop: tuple = ()) -> None:
+    """Put these keys into the status file, remove the `drop` keys, and touch nothing else (no change, no write)."""
     d = _read_json(status_path)
     d.update(keys)
+    for k in drop:
+        d.pop(k, None)
     write_bytes(status_path, _dump(d))
 
 
@@ -335,7 +337,7 @@ def run(today: date | None = None, dry_run: bool = False, make_client=None, back
             st["errors"].append(f"{e.__class__.__name__}: {e}")
         if quiet:                                         # a top-up with nothing to ask or nothing new: only the currency of the markets is noted
             if not dry_run:
-                _merge_status(status_path, {k: st[k] for k in CURRENT_KEYS if k in st})
+                _merge_status(status_path, {k: st[k] for k in CURRENT_KEYS if k in st}, drop=("note",))      # a top-up that got this far ran: an old skip note is stale
             line = f"MICH futures prices top-up: {st.get('topup_note')}; calls={st.get('calls', 0)}"
             log.info(line)
             print(line)

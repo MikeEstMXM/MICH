@@ -144,7 +144,7 @@ def test_a_rate_limit_halfway_publishes_what_arrived_and_warns(env):
 
 def test_nothing_fetched_is_a_failed_run_and_writes_no_bars(env):
     fut, st = env
-    code, _ = go(client=FakeClient(vendor(), limit_after=0))
+    code, _ = go(client=FakeClient(vendor(), fail={"ES", "CL", "NQ"}))
     assert code == 1 and "refusing to publish" in status(st)["errors"][0] and not (fut / "prices").exists() and not (fut / "finzdata" / "contract_bars.parquet").exists()
 
 
@@ -410,12 +410,53 @@ def test_a_rate_limit_block_is_remembered_and_the_next_run_does_not_call_during_
     t0 = datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc)
     code, _ = go(client=FakeClient(vendor(), limit_after=0), now=t0)
     s = status(st)
-    assert code == 1 and s["finz_blocked_until_utc"] == "2026-12-24T23:00:51Z"
+    assert code == 0 and s["finz_blocked_until_utc"] == "2026-12-24T23:00:51Z"       # refused on the first market: a warn, not a failure
     fc = FakeClient(vendor())
     code, _ = go(client=fc, now=datetime(2026, 12, 24, 22, 30, tzinfo=timezone.utc))
-    assert code == 1 and fc.calls == 0 and "blocked this key until 2026-12-24T23:00:51Z" in status(st)["errors"][0]
+    assert code == 0 and fc.calls == 0 and "blocked this key until 2026-12-24T23:00:51Z" in status(st)["note"]
     code, fc2 = go(client=FakeClient(vendor()), now=datetime(2026, 12, 24, 23, 2, tzinfo=timezone.utc))
-    assert code == 0 and status(st)["finz_blocked_until_utc"] is None
+    assert code == 0 and status(st)["finz_blocked_until_utc"] is None and "note" not in status(st)
+
+
+def test_a_main_run_inside_a_block_warns_and_keeps_the_last_status_block_and_every_file(env, capsys):
+    from datetime import datetime, timezone
+    fut, st = env
+    code, _ = go(now=datetime(2026, 12, 24, 6, 30, tzinfo=timezone.utc))                     # a good night
+    assert code == 0
+    good = status(st)
+    assert good["state"] in ("ok", "warn") and good["markets_current"] == 3 and good["newest_session"] == "2026-12-23"
+    prun._remember_block(st / "futures_prices.json", "2026-12-24T09:00:00Z")                  # a hand run earned a block afterwards
+    files = tree(fut)
+    capsys.readouterr()
+    def never():
+        raise AssertionError("a client was built during a block")
+    code = prun.run(today=TODAY, make_client=never, now=datetime(2026, 12, 24, 8, 0, tzinfo=timezone.utc))
+    s = status(st)
+    assert code == 0 and tree(fut) == files
+    assert {k: v for k, v in s.items() if k != "note"} == {**good, "finz_blocked_until_utc": "2026-12-24T09:00:00Z"}       # nothing else touched
+    assert "blocked this key until 2026-12-24T09:00:00Z" in s["note"] and s["note"].startswith("20")
+    out = capsys.readouterr().out
+    assert "WARN" in out and "blocked this key until 2026-12-24T09:00:00Z" in out and "FAILED" not in out
+
+
+def test_a_skipped_main_run_that_is_a_dry_run_writes_nothing(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    st.mkdir()
+    (st / "futures_prices.json").write_text(json.dumps({"state": "ok", "finz_blocked_until_utc": "2026-12-24T09:00:00Z"}))
+    before = (st / "futures_prices.json").read_bytes()
+    code, fc = go(dry_run=True, now=datetime(2026, 12, 24, 8, 0, tzinfo=timezone.utc))
+    assert code == 0 and fc.calls == 0 and (st / "futures_prices.json").read_bytes() == before
+
+
+def test_a_429_on_the_first_market_after_the_list_is_a_warn_too(env):
+    from datetime import datetime, timezone
+    fut, st = env
+    fc = FakeClient(vendor(), limit_after=0)
+    code, _ = go(client=fc, now=datetime(2026, 12, 24, 6, 30, tzinfo=timezone.utc))
+    s = status(st)
+    assert code == 0 and fc.asked == [] and s["finz_blocked_until_utc"] == "2026-12-24T07:29:51Z" and "first market" in s["note"]
+    assert not (fut / "prices").exists()
 
 
 def test_a_rate_limit_on_the_market_list_is_remembered_too(env):
@@ -426,7 +467,8 @@ def test_a_rate_limit_on_the_market_list_is_remembered_too(env):
             raise finz.FinzLimit("rate limited, retry after 3521s", 3521)
     fut, st = env
     code, _ = go(client=Blocked(vendor()), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
-    assert code == 1 and status(st)["finz_blocked_until_utc"] == "2026-12-24T22:59:41Z"
+    s = status(st)
+    assert code == 0 and s["finz_blocked_until_utc"] == "2026-12-24T22:59:41Z" and "first call" in s["note"]
 
 
 def test_a_market_that_keeps_failing_goes_to_the_back_and_cannot_stop_every_night(env):
@@ -482,7 +524,7 @@ def test_a_dry_run_that_earns_a_block_remembers_it(env):
     from datetime import datetime, timezone
     fut, st = env
     code, _ = go(client=FakeClient(vendor(), limit_after=0), dry_run=True, now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
-    assert code == 1 and json.loads((st / "futures_prices.json").read_text()) == {"finz_blocked_until_utc": "2026-12-24T23:00:51Z"}
+    assert code == 0 and json.loads((st / "futures_prices.json").read_text()) == {"finz_blocked_until_utc": "2026-12-24T23:00:51Z"}
 
 
 def test_an_absurd_retry_after_is_clamped_to_a_day(env):
@@ -493,7 +535,7 @@ def test_an_absurd_retry_after_is_clamped_to_a_day(env):
             raise finz.FinzLimit("rate limited", 10 ** 20)
     fut, st = env
     code, _ = go(client=Huge(vendor()), now=datetime(2026, 12, 24, 22, 1, tzinfo=timezone.utc))
-    assert code == 1 and status(st)["finz_blocked_until_utc"] == "2026-12-25T22:01:00Z"
+    assert code == 0 and status(st)["finz_blocked_until_utc"] == "2026-12-25T22:01:00Z"
 
 
 def test_a_night_where_the_vendor_changes_many_final_bars_is_refused_and_stores_nothing(env):

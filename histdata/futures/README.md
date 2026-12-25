@@ -142,7 +142,7 @@ in the status file as `finz_blocked_until_utc`, and neither mode calls during it
 | build | board + one detail document per market, serialised in memory first | failed run |
 | write | `finzdata/*`, `prices/front/<SYM>.json`, `prices/<version>/<SYM>.json`, `prices/audit.json`, then `prices/board.json` LAST (a market that lost its front series loses its file after it), then the status file | |
 
-Exit code 0 = outputs are current (ok or warn), 1 = failed (nothing written, last good files stay). One run at a time (`futures_prices.lock`). Re-running on
+Exit code 0 = outputs are current (ok or warn), 1 = failed (nothing written, last good files stay). A main run that cannot ask the vendor (a standing block, or a 429 on its first call or first market) is a **warn, not a failure**: exit 0, one `WARN ... blocked until ...` line, nothing published, and the status file keeps its last block (`state`, `markets_current`, `newest_session`, ...) with only a `note` added (the next real run drops it). One run at a time (`futures_prices.lock`). Re-running on
 the same data changes no file (the version is a hash of everything served).
 
 ### The top-up (`--topup`)

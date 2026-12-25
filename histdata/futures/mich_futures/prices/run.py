@@ -31,6 +31,7 @@ import json
 import logging
 import logging.handlers
 import math
+import os
 import re
 import shutil
 import sys
@@ -56,6 +57,10 @@ MAX_FAILED_SHARE = 0.5     # more of the markets we asked failing than this shar
 MAX_ERROR_STREAK = 5       # this many markets in a row failing (not a rate limit): the vendor is down, stop
 STALE_DAYS = 5
 FETCH_BUDGET_S = 600       # the fetching stops after this long (the scheduled unit has its own timeout); what is missing keeps its last bars
+MAIN_DEADLINE_S = 24 * 60  # a main run shapes its steps to end inside this (the wrapper's `timeout` was 25 min before the Yahoo update was added);
+DEADLINE_ENV = "MICH_FUTURES_MAIN_DEADLINE_S"       # raise it, with the timeouts, to give Yahoo's refresh its full 22 minutes (histdata/futures/docs/topup-timer.md)
+RESERVE_AFTER_DAILY_S = 360    # what the steps after Yahoo's daily update (FinzData's calls, the front series, the build) are allowed to need
+RESERVE_AFTER_FRONT_S = 90
 GAP_SESSIONS = 10          # missing sessions are looked for in the newest ten only
 KEEP_VERSIONS = 3
 FRONT_SCHEMA = 1
@@ -150,20 +155,29 @@ def session_gaps(fresh_by_root: dict[str, list[dict]]) -> dict[str, list[str]]:
     return gaps
 
 
-def yahoo_daily(group: list[str], active: dict[str, str]) -> dict:
+def main_deadline() -> float:
+    """Seconds a main run may take, from the start of the price step (the environment can raise it; nonsense falls back)."""
+    try:
+        v = float(os.environ.get(DEADLINE_ENV, MAIN_DEADLINE_S))
+    except ValueError:
+        return float(MAIN_DEADLINE_S)
+    return v if v > 0 else float(MAIN_DEADLINE_S)
+
+
+def yahoo_daily(group: list[str], active: dict[str, str], budget_s: float | None = None) -> dict:
     """The daily update of the Yahoo group (yahoo/daily.py: gentle, the live contracts' latest bars only). Never raises."""
     from ..yahoo import daily as ydaily
     try:
-        return ydaily.run(group, active)
+        return ydaily.run(group, active, **({"budget_s": min(ydaily.BUDGET_S, budget_s)} if budget_s is not None else {}))
     except Exception as e:                                   # Yahoo must never break the nightly job
         return {"calls": 0, "error": f"{e.__class__.__name__}: {e}"[:200]}
 
 
-def yahoo_front(symbols: list[str]) -> dict:
+def yahoo_front(symbols: list[str], budget_s: float | None = None) -> dict:
     """The nightly refresh of Yahoo's front-month series for these markets (yahoo/run.py refresh_front). Never raises."""
     from ..yahoo import run as yrun
     try:
-        return yrun.refresh_front(only=symbols)
+        return yrun.refresh_front(only=symbols, **({"budget_s": min(yrun.FRONT_BUDGET_S, budget_s)} if budget_s is not None else {}))
     except Exception as e:                                   # the front series are a bonus: the job goes on with the ones it holds
         return {"calls": 0, "error": f"{e.__class__.__name__}: {e}"[:200]}
 
@@ -403,6 +417,11 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
         st["finz_blocked_until_utc"] = until
         _remember_block(status_path, until)
 
+    deadline = time.monotonic() + main_deadline()
+
+    def left(reserve: float) -> float:
+        return max(30.0, deadline - time.monotonic() - reserve)         # at least half a minute: a step that gets none would only fail
+
     sentiment = _sentiment()
     held = [m["symbol"] for m in sentiment["markets"]] if sentiment else []
     blocked = _still_blocked(st.get("finz_blocked_until_utc"), now())     # a top-up never gets here with one (run() read the block first)
@@ -469,7 +488,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     if not topup and daily and use_backup and not dry_run:
         group = [s for s in sd.groups.yahoo if not only or s in only]
         if group:
-            info = daily(group, sd.active)
+            info = daily(group, sd.active, **({"budget_s": left(RESERVE_AFTER_DAILY_S)} if daily is yahoo_daily else {}))
             st["yahoo_daily"] = {k: v for k, v in info.items() if k != "warnings"}
             if info.get("error") or info.get("stopped") or info.get("failed"):
                 st["warnings"].append("Yahoo daily update: " + (info.get("error") or info.get("stopped") or "failed for " + ",".join(info["failed"][:10])) +
@@ -509,6 +528,8 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     streak = 0
     dropped_notes: list[str] = []
     t_fetch = clock()
+    if not topup:
+        budget_s = min(budget_s, left(RESERVE_AFTER_FRONT_S + 60))
     for i, root in enumerate(targets):
         if clock() - t_fetch > budget_s:
             not_fetched = targets[i:]
@@ -613,7 +634,7 @@ def _job(st: dict, today: date, dry_run: bool, fdir: Path, pdir: Path, make_clie
     # Yahoo's front-month series: refreshed here, before the build (the detail documents carry the last date); never fatal
     symbols = [s for s in held if not only or s in only]
     if front and symbols and use_backup and not dry_run and not topup and not yahoo_trouble:
-        info = front(symbols)
+        info = front(symbols, **({"budget_s": left(RESERVE_AFTER_FRONT_S)} if front is yahoo_front else {}))
         st["yahoo_front"] = {k: v for k, v in info.items() if k != "warnings"}
         if info.get("error") or info.get("stopped"):
             st["warnings"].append(f"Yahoo front series refresh stopped ({info.get('error') or info.get('stopped')}); the series held are used")

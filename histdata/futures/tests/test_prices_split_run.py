@@ -461,3 +461,56 @@ def test_a_simulated_day_of_the_split(tmp_path, monkeypatch, name, kw, end, full
         assert held <= set(asked[62:])                                             # the held-back markets come after FinzData's own, and all of them arrive
     if kw.get("yahoo_mode") == "down":
         assert len(set(asked)) == len(asked)                                       # nobody asked twice: 62 own + the first 57 of the group, 10 left
+
+
+# ---- the main run keeps itself inside its deadline, whatever the timers allow
+
+def test_the_main_run_shapes_the_yahoo_budgets_to_end_inside_its_deadline(world, monkeypatch):
+    from mich_futures.yahoo import daily as ydaily
+    from mich_futures.yahoo import run as yrun
+    seen = {}
+    monkeypatch.setattr(ydaily, "run", lambda group, active, **kw: seen.setdefault("daily", kw) and {"calls": 0})
+    monkeypatch.setattr(yrun, "refresh_front", lambda only=None, **kw: seen.setdefault("front", kw) and {"calls": 0})
+    fut, st = world
+    seed(world)
+
+    def main(now):
+        key = Key(vendor(), 10_000)
+        key.now = now
+        return prun.run(today=date(2026, 12, 24), now=now, make_client=lambda: KeyClient(key), daily=prun.yahoo_daily, front=prun.yahoo_front)
+    monkeypatch.delenv(prun.DEADLINE_ENV, raising=False)
+    assert main(at(6, 30)) == 0
+    # 24 minutes minus the six kept for what follows the Yahoo update (FinzData's calls, the front series, the build): under its own 22 minutes
+    assert 1000 < seen["daily"]["budget_s"] <= prun.MAIN_DEADLINE_S - prun.RESERVE_AFTER_DAILY_S
+    assert 600 < seen["front"]["budget_s"] <= prun.MAIN_DEADLINE_S - prun.RESERVE_AFTER_FRONT_S
+    seen.clear()
+    monkeypatch.setenv(prun.DEADLINE_ENV, "3000")                              # the timers raised: Yahoo gets its own full budgets
+    assert main(at(7, 30)) == 0
+    from mich_futures.yahoo import daily as yd
+    assert seen["daily"]["budget_s"] == yd.BUDGET_S and seen["front"]["budget_s"] == yrun.FRONT_BUDGET_S
+    seen.clear()
+    monkeypatch.setenv(prun.DEADLINE_ENV, "nonsense")                          # a bad value falls back to the default
+    assert prun.main_deadline() == prun.MAIN_DEADLINE_S
+    monkeypatch.setenv(prun.DEADLINE_ENV, "-5")
+    assert prun.main_deadline() == prun.MAIN_DEADLINE_S
+
+
+def test_a_top_up_has_no_deadline_and_no_yahoo(world, monkeypatch):
+    from mich_futures.yahoo import daily as ydaily
+    monkeypatch.setattr(ydaily, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("a top-up asked Yahoo")))
+    fut, st = world
+    seed(world)
+    key = Key(vendor(), 10_000)
+    go(vendor(), topup=True, now=at(7, 35), key=key)
+
+
+def test_a_main_run_with_little_time_left_gives_finzdata_calls_a_short_budget(world, monkeypatch):
+    fut, st = world
+    seed(world)
+    monkeypatch.setenv(prun.DEADLINE_ENV, "60")                                  # nothing left after the reserves: the half minute every step is given
+    ticks = iter(range(0, 10_000, 20))
+    key = Key(vendor(), 10_000)
+    key.now = at(6, 30)
+    prun.run(today=date(2026, 12, 24), now=at(6, 30), make_client=lambda: KeyClient(key), daily=lambda g, a: {"calls": 0}, front=lambda s: {"calls": 0},
+             clock=lambda: next(ticks))
+    assert any("time budget of 30" in w for w in status(st)["warnings"])

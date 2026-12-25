@@ -388,7 +388,14 @@ def test_the_cache_stays_small_and_still_answers_every_market(folder):
 
 
 # -- the real folder ---------------------------------------------------------------------------------------------------
-@pytest.mark.skipif(not (REAL / "prices" / "board.json").exists(), reason="no futures prices on this machine")
+def _real_board_is_current() -> bool:
+    try:
+        return "decimals" in json.loads((REAL / "prices" / "board.json").read_text())["markets"][0]
+    except (OSError, ValueError, KeyError, IndexError):
+        return False
+
+
+@pytest.mark.skipif(not _real_board_is_current(), reason="no futures prices on this machine, or written by a job older than this API (the next nightly run rewrites them)")
 def test_the_real_board_and_every_market_pass_and_keep_every_expiry():
     s = fm.FuturesStore(REAL)
     board = json.loads(s.board())

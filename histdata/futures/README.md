@@ -1,6 +1,6 @@
-# histdata/futures: the sentiment data job
+# histdata/futures: the futures data jobs
 
-Keeps `~/data/mich/futures/` current for the private **MICH Sentiment** page: daily futures bars for every symbol the vendor serves
+Keeps `~/data/mich/futures/` current for the private **MICH Futures** pages (Prices and Trend); this first part is the closes and positioning job: daily futures bars for every symbol the vendor serves
 (130 so far), weekly CFTC positioning where the CFTC reports that market, and one computed `sentiment.json`. Offline tool, like its
 siblings: it is not part of the API or the web app. The schedule is a systemd user timer on the host (`CLAUDE.md`). Plan: `~/boss/projects/mich-sentiment/plan.md`.
 
@@ -163,8 +163,8 @@ The status file carries `mode`, `markets_live`, `markets_current`, `markets_not_
 ### Outputs (`~/data/mich/futures/prices/`, `finzdata/`; status `~/data/mich/status/futures_prices.json`, log `futures/logs/futures_prices.log`)
 
 * `prices/board.json` (the opening payload, about 40 KB for 130 markets, 8 KB gzipped): `{schema, as_of, positioning_as_of, headline[], groups[], markets[], version}`; per
-  market `symbol, name, group, subgroup, etf, main, relation, headline, currency, unit, contract, expiry, price, date, change, change_pct, volume, open_interest, expiries`
-  (the most active contract; `change` is against the same contract's previous close). Order as in v1 (headline markets first).
+  market `symbol, name, group, subgroup, etf, main, relation, headline, currency, unit, decimals, contract, expiry, price, date, change, change_pct, volume, open_interest, expiries`
+  (the most active contract; `change` is against the same contract's previous close; `decimals` is how many decimals the page shows the market's prices with: the most found in the price and the contract's last 20 closes, capped at 6 significant figures but never below 2 for a price of 1 or more, `price_decimals` in `board.py`). Order as in v1 (headline markets first).
 * `prices/front/<SYM>.json` (for the API, on demand): `{schema: 1, symbol, dates[], close[]}`, Yahoo's front-month series (`ROOT=F`, not roll-adjusted): ascending dates, one close per date, no `partial`
   bar, nothing for a market whose Yahoo mapping is a `mismatch` (ESG). Written before `board.json`; compact JSON; a file is rewritten only when its bytes change.
 * `prices/<version>/<SYM>.json` (fetched when a market is opened; median 17 KB, largest 190 KB): the identity fields, `as_of`, `most_active`, `expiries[]` (every live expiry with

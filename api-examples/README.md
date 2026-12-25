@@ -5,7 +5,7 @@ The private `/api/options/*` answers are typed by hand in `web/lib` and built se
 check them against the TypeScript types and play them back through the page's clients.** A field changed on one side fails a test on that side.
 All of it is made up (prices, dates, ids, an account): never put a real close, an account detail or a private result in a file here.
 
-Not covered, on purpose: the sentiment endpoint (the futures work is replacing it), the public routes (`/api/backtest` ...), and any OpenAPI document (decided against).
+Not covered, on purpose: the public routes (`/api/backtest` ...), and any OpenAPI document (decided against).
 
 ## A file
 
@@ -22,6 +22,7 @@ Keys are sorted and short lists stay on one line; floats are rounded to 6 places
 | `options/` | `meta` (composer off), `meta-worker-down`, `meta-with-saved` (saved strategies with their runs), `meta-unavailable` (503), `result`, `result-saved`, `result-unknown-strategy` (422) |
 | `composer/` | `templates`, `preview-collar` / `-mix` / `-psc` / `-qqq-collar` / `-no-spot`, `preview-refused` (422 with facts), `run-queued` / `-done` / `-failed` / `-unknown` (404), `strategies-empty` / `-running` / `-done-and-failed`, `strategy-saved` (201), `-name-taken` / `-already-saved` (409), `-deleted`, `save-unavailable` (503) |
 | `paper/` | `state`, `state-trader-silent`, `-out-of-sync`, `-needs-reinit`, `-unavailable` (503); `start-accepted` / `-pending` / `-below-minimum` (422) / `-refused-by-trader` (422) / `-trader-silent` (503), `stop-accepted` / `-stopped` / `-unknown-book`, `reinit-accepted` / `-not-needed` (409) |
+| `futures/` | `board`, `board-unavailable` (503), `market`, `market-single` (no front series, no funds), `market-unknown` (422), `front`, `front-none` (404), `closes`, `closes-unavailable` (503) |
 | `errors/` | `unauthorized` (401), `forbidden` (403): the same for every private route |
 
 ## Who checks them

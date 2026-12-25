@@ -11,20 +11,20 @@ applies to every folder is in "Rules that hold everywhere" below, not repeated.
 
 **MICH Sim**: a public, read-only backtester over the MICH Nasdaq dataset (daily bars 2016-01-04 to the latest session,
 about 20.5k symbols, about 8.5k of them delisted), plus a private `/options` section behind Cloudflare Access: SPY and QQQ
-options strategies (pre-run results, a strategy composer, paper trading in an Alpaca paper account) and a futures
-sentiment page.
+options strategies (pre-run results, a strategy composer, paper trading in an Alpaca paper account) and the futures
+pages (a price board of real contracts, and a trend view with averages the user tunes).
 
 ## Folder map
 
 | Folder | What | Notes to read |
 |---|---|---|
 | `api/mich_engine/` | The simulator. Pure Python, standard library only, no I/O. | `api/mich_engine/CLAUDE.md`: engine rules, adding a strategy |
-| `api/mich_api/` | The HTTP layer: catalogue, DuckDB reads, validation, caps; every public and private route. | `api/mich_api/CLAUDE.md`: ticker reuse, index filter, private routes and JWT, options results, sentiment, paper bridge, composer routes, matched runs |
+| `api/mich_api/` | The HTTP layer: catalogue, DuckDB reads, validation, caps; every public and private route. | `api/mich_api/CLAUDE.md`: ticker reuse, index filter, private routes and JWT, options results, futures, paper bridge, composer routes, matched runs |
 | `api/mich_composer/` | Composer spec, validation, sentence, payoff preview. Stdlib only; used by the API **and** the worker. | `api/mich_composer/CLAUDE.md` |
 | `api/scripts/` | `run_options.py`: the host-side pre-run of the options strategies. | `api/scripts/CLAUDE.md` |
 | `worker/` | `mich-options-worker`: the citronix compiler for composed strategies, gates, symbols. | `worker/CLAUDE.md` |
 | `paper/` | `mich-paper-trader`: runs citronix strategies as books in an Alpaca paper account. | `paper/CLAUDE.md` |
-| `web/` | Next.js + Tailwind: the public site, `/options`, paper, composer and sentiment pages; the proxy to the API. | `web/CLAUDE.md`, `web/components/compose/CLAUDE.md`, `web/components/sentiment/CLAUDE.md` |
+| `web/` | Next.js + Tailwind: the public site, `/options`, paper, composer and futures pages; the proxy to the API. | `web/CLAUDE.md`, `web/components/compose/CLAUDE.md`, `web/components/futures/CLAUDE.md` |
 | `histdata/` | Offline tools that build and refresh the data: universe, bars, crosscheck, report, sp500, daily, futures. Run on the host, not containers. | `histdata/CLAUDE.md`, `histdata/sp500/CLAUDE.md`, `histdata/daily/CLAUDE.md`, `histdata/futures/CLAUDE.md` |
 | `api-examples/` | One JSON example per private API answer, checked by the API's tests, the web's tests and the trader's. | `api-examples/README.md`; "Adding a private feature" below |
 | `deploy/` | `compose.example.yaml`: the whole deployment shape. | "Deploying" below |
@@ -39,7 +39,7 @@ sentiment page.
 - **Never take "today" from the calendar.** The calendar file runs to the end of next year; bars stop at the last completed session. The last session is whatever the data says (the app: the last bar; the daily job: `~/data/mich/status/daily_update.json`).
 - **Private routes verify the Cloudflare Access JWT themselves, on every request.** Access in front of the site is not enough (other containers can reach the API). A new private route uses `mich_api/access.py` and gets a test; see `api/mich_api/CLAUDE.md`.
 - **No link from the public site to a private page, ever.** `/options*` is reached by its address only; the site is `noindex` and `Disallow: /` (`web/app/robots.ts`) until the owner decides otherwise.
-- **No warnings, disclaimers, flags or editorial text in the private UI** (options, paper, composer, sentiment), and none as fields in the private API's data (owner decision). Neutral state words only.
+- **No warnings, disclaimers, flags or editorial text in the private UI** (options, paper, composer, futures), and none as fields in the private API's data (owner decision). Neutral state words only.
 - **`/` (the public simulator) stays unchanged.** Shared components take optional props that render nothing when absent; a test pins the stats grid and headline. See `web/CLAUDE.md`.
 - **citronix is never edited.** `~/code/MikeEstMXM/citronix-f1` (fork, branch main) must stay clean. It is only read (`api/scripts/run_options.py` runs in its venv) or vendored at a pinned commit (`paper/CITRONIX_COMMIT`, `worker/CITRONIX_COMMIT`; the weekly `citronix-sync.timer` rewrites both pins uncommitted in the main checkout: commit them). A change MICH needs goes in a MICH-side mixin or subclass.
 - **Never test against the live `~/data/mich/paper`** (the real books). Use a throwaway `MICH_PAPER_DIR`.
@@ -57,7 +57,7 @@ Data lives in `~/data/mich/nasdaq/` (`MICH_DATA_DIR`), **read-only**: `bars/adju
 | `sp500/` | index membership (`MICH_INDEX_DIR` in the API, `MICH_SP500_DIR` in the build) | `histdata/sp500`, via daily | API (read-only, optional) |
 | `options-results/` | pre-run results + `manifest.json` | `api/scripts/run_options.py` | API (read-only) |
 | `options/` | raw option chains per symbol (`<SYM>/*.parquet`, QQQ) | `worker/scripts/ingest_optionsdx.py` | worker (read-only) |
-| `futures/` | `sentiment.json`, `bars.parquet`, `cftc.parquet` | `histdata/futures` | API (the folder, read-only) |
+| `futures/` | `prices/` (board, per-market documents, front-month files), `sentiment.json`, `bars.parquet`, `cftc.parquet`; beside them the jobs' own `finzdata/`, `yahoo/` | `histdata/futures` | API (the folder, read-only; only `prices/` and `sentiment.json`) |
 | `composer/` | `composer.db`: saved strategies, matched runs | the API | the API (**writable**) |
 | `paper/` | `books.db`, `public/`, `inbox/`, `cli/`, `notify/`, `archive/` | the trader (the API writes `inbox/` only) | both |
 | `status/` | `daily_update.json`, `futures_update.json` | the jobs | the watchers |

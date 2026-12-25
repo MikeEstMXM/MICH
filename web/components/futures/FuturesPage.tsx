@@ -64,6 +64,7 @@ export function FuturesPage({ view: first }: { view: View }) {
   const seq = useRef(0);
   const listY = useRef(0);          // the list's scroll position while a market is open on a phone
   const pushed = useRef(0);         // history entries this page added for open markets (back removes one)
+  const viewNow = useRef<View>(first);            // the view shown, for the history listeners
   const shownNow = useRef<string | null>(null);   // the market open right now, as the history listeners see it
   const details = useRef(new Map<string, Detail>()), fronts = useRef(new Map<string, Front>());
 
@@ -162,6 +163,8 @@ export function FuturesPage({ view: first }: { view: View }) {
       if (!s && shownNow.current && pushed.current > 0) pushed.current--;     // back out of a market this page opened
       shownNow.current = s;
       setOpenSym(s);
+      // going back lands on the entry the market was opened from, which may carry the other view's address: the address follows the view shown
+      if (location.pathname !== PATH[viewNow.current]) history.replaceState(null, "", PATH[viewNow.current] + location.search + location.hash);
     };
     fromHash();
     window.addEventListener("popstate", fromHash);
@@ -177,6 +180,7 @@ export function FuturesPage({ view: first }: { view: View }) {
   const shown = openSym ?? (desktop && board ? board.headline[0]?.symbol ?? board.markets[0]?.symbol ?? null : null);
   const hash = openSym ? `#${openSym}` : "";
   const onSwitch = useCallback((v: View) => {
+    viewNow.current = v;
     setView(v);
     history.replaceState(null, "", PATH[v] + location.hash);
   }, []);

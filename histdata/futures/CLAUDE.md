@@ -1,7 +1,7 @@
-# histdata/futures: the sentiment data job and the contract-price jobs
+# histdata/futures: the futures data jobs (closes, positioning, contract prices)
 
-Daily futures bars (MarketParquet free window; key in `~/sysop/secrets/marketparquet.env`, read inside the process only, never printed) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, served by the private `/options/sentiment` page
-(`api/mich_api/CLAUDE.md` "Sentiment", `web/components/sentiment/CLAUDE.md`). Commands, steps, outputs and the `sentiment.json` shape: `README.md`; the vendor roll step, spike bars and the identity of the 130 symbols: `docs/decisions.md`.
+Daily futures bars (MarketParquet free window; key in `~/sysop/secrets/marketparquet.env`, read inside the process only, never printed) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, read by the private Futures pages (the Trend view's closes)
+(`api/mich_api/CLAUDE.md` "Futures", `web/components/futures/CLAUDE.md`). Commands, steps, outputs and the `sentiment.json` shape: `README.md`; the vendor roll step, spike bars and the identity of the 130 symbols: `docs/decisions.md`.
 Merged to main (with the page) and **scheduled**: the systemd user timer `mich-futures.timer` runs `~/sysop/scripts/mich-futures-run.sh` at **06:30 UTC** daily from the main checkout (owned by @system-manager); `mich-futures-watch` alerts on `failed`, a `last_date` more than 4 days behind, or a status file older than 36 h.
 Status: `~/data/mich/status/futures_update.json`. Tests: `just check histdata`.
 

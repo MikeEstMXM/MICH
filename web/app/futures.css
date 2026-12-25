@@ -1,0 +1,207 @@
+/* MICH futures (/options/futures and /options/futures/trend): the additions on top of sim.css, options.css and paper.css. Tokens only.
+   Replaces sentiment.css. Reused as is: app bar + .opt-tabs, .view/.builder/.results columns and the phone's two-view switch
+   (body[data-view]), .seg, .input/.search-trigger, .sheet/.result-row, .facts/.fact, .chart (axis grid l1 l2 dot1 cursor),
+   .readout/.legend/.swatch, .state-panel, .loading-line, .text-btn, .icon-btn, sign-off. */
+
+/* ---------- Marks kept from v1 ---------- */
+.tr { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink-muted); white-space: nowrap; }
+.tr.up { color: var(--positive); }
+.tr.down { color: var(--negative); }
+.tr .w { font-family: var(--font-mono); font-size: 15px; line-height: 20px; }
+.tr.none { color: var(--ink-muted); font-family: var(--font-mono); font-size: 15px; }
+.rank { position: relative; display: inline-block; width: 88px; height: 12px; flex: none; }
+.rank::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: color-mix(in srgb, var(--ink) 30%, transparent); }
+.rank::after { content: ""; position: absolute; top: 3px; bottom: 3px; left: 0; width: 1px; background: color-mix(in srgb, var(--ink) 30%, transparent); box-shadow: 87px 0 0 color-mix(in srgb, var(--ink) 30%, transparent); }
+.rank i { position: absolute; top: 0; width: 3px; height: 12px; margin-left: -1.5px; border-radius: 1px; background: var(--ink); }
+
+/* A daily change: the sign is the cue, colour repeats it. Zero is plain ink. */
+.pos { color: var(--positive); } .neg { color: var(--negative); } .zero { color: var(--ink); } .none { color: var(--ink-muted); }
+
+/* ---------- Head of the list: date line, title, the two views, (Trend) the lengths, find ---------- */
+.fut-head { display: grid; gap: var(--space-1); }
+.fut-head .meta { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.fut-head h1 { font-family: var(--font-display); font-size: 40px; line-height: 46px; font-weight: 300; letter-spacing: -0.015em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); text-wrap: balance; margin-top: var(--space-1); }
+
+/* Prices | Trend: two links styled as MICH's segmented control (sans). The current one is filled. */
+.fut-views { margin-top: var(--space-4); }
+.fut-views a { display: grid; place-items: center; min-height: 40px; padding: 0 var(--space-2); border-radius: 3px; font-family: var(--font-sans); font-size: 15px; line-height: 20px; color: var(--ink); text-decoration: none; transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
+.fut-views a:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.fut-views a[aria-current="page"] { background: var(--accent-fill); color: var(--on-accent); }
+.fut-views.small { margin: 0; flex: none; grid-auto-columns: 76px; }
+.fut-views.small a { min-height: 32px; font-size: 14px; }
+.fut-find { margin-top: var(--space-4); }
+.fut-find .search-trigger { display: flex; }
+
+/* ---------- The lengths: two sliders with steppers, presets and the live tally ---------- */
+.lengths { margin-top: var(--space-4); display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-4); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 0 0 1px var(--border); }
+.len { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-2); }
+.len-lbl { font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.len-val { display: inline-flex; align-items: center; gap: 2px; margin-right: calc(var(--space-2) * -1); }
+.len-val output { min-width: 84px; text-align: center; font-family: var(--font-mono); font-size: 15px; line-height: 24px; color: var(--ink-muted); white-space: nowrap; }
+.len-val output b { font-weight: 400; font-size: 24px; color: var(--ink); margin-right: 2px; }
+.len-val .icon-btn[disabled] { opacity: .3; cursor: not-allowed; }
+.len-val .icon-btn[disabled]:hover { background: none; }
+/* The slider: 44 px tall to the thumb, a 4 px track. Accent up to the value, ink to the reachable limit, a faint rest past it
+   (short can't reach the long length and vice versa: the faint part shows where the other one sits). */
+.len-range { grid-column: 1 / -1; -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: transparent; cursor: pointer; touch-action: pan-y; --v: 0%; --lim: 100%; }
+.len[data-k="s"] .len-range { --track: linear-gradient(to right, var(--accent-fill) var(--v), color-mix(in srgb, var(--ink) 22%, transparent) var(--v) var(--lim), color-mix(in srgb, var(--ink) 7%, transparent) var(--lim)); }
+.len[data-k="l"] .len-range { --track: linear-gradient(to right, color-mix(in srgb, var(--ink) 7%, transparent) var(--lim), var(--accent-fill) var(--lim) var(--v), color-mix(in srgb, var(--ink) 22%, transparent) var(--v)); }
+.len-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+.len-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+.len-range::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -11px; border-radius: var(--radius-full); background: var(--surface-raised); border: 2px solid var(--accent-fill); box-shadow: 0 1px 3px color-mix(in srgb, var(--silhouette) 25%, transparent); transition: transform var(--duration-fast) var(--ease-out); }
+.len-range::-moz-range-thumb { width: 22px; height: 22px; border-radius: var(--radius-full); background: var(--surface-raised); border: 2px solid var(--accent-fill); box-shadow: 0 1px 3px color-mix(in srgb, var(--silhouette) 25%, transparent); }
+.len-range:active::-webkit-slider-thumb { transform: scale(1.12); }
+.len-range:focus-visible { outline: none; }
+.len-range:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+.len-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); flex-wrap: wrap; margin-top: var(--space-1); }
+.len-foot .presets { grid-auto-columns: auto; }
+.len-foot .presets button { padding: 0 var(--space-2); font-size: 14px; }
+.len-tally { font-family: var(--font-mono); font-size: 14px; line-height: 20px; color: var(--ink-muted); white-space: nowrap; }
+
+/* ---------- Groups ---------- */
+.sgroup { margin-top: var(--space-12); }
+.sgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding-bottom: var(--space-2); border-bottom: 1px solid var(--border); }
+.sgroup-head h2 { font-family: var(--font-display); font-size: 24px; line-height: 30px; font-weight: 400; font-optical-sizing: auto; font-variation-settings: var(--display-soft); }
+.sgroup-head .tally { font-family: var(--font-mono); font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+.more > summary { list-style: none; display: flex; align-items: center; gap: var(--space-1); min-height: var(--sim-row-h); cursor: pointer; color: var(--accent); font-size: 16px; line-height: 22px; border-bottom: 1px solid var(--border); }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary:hover { color: var(--ink); }
+.more > summary .i { transition: transform var(--duration) var(--ease-out); }
+.more[open] > summary .i { transform: rotate(180deg); }
+.more[open] > summary { color: var(--ink-muted); }
+.subhead { font-family: var(--font-sans); font-weight: 400; padding: var(--space-6) 0 var(--space-2); font-size: 14px; line-height: 20px; color: var(--ink-muted); border-bottom: 1px solid var(--border); }
+
+/* ---------- A price row: the price is the biggest thing in it ----------
+     Name                           7,441.50
+     ES · Mar 2027            +58.00  +0.78%      */
+.prow { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm px" "sub ch"; column-gap: var(--space-3); row-gap: 2px; align-items: baseline; padding: var(--space-3) 0; text-align: left; border-bottom: 1px solid var(--border); color: var(--ink); transition: background var(--duration-fast) var(--ease-out); }
+button.prow:hover, button.trow:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.prow .nm { grid-area: nm; font-size: 16px; line-height: 22px; min-width: 0; }
+.prow .px { grid-area: px; font-family: var(--font-mono); font-size: 21px; line-height: 24px; text-align: right; white-space: nowrap; letter-spacing: -0.01em; }
+.prow .sub { grid-area: sub; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink); opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.prow .ch { grid-area: ch; font-family: var(--font-mono); font-size: 14px; line-height: 18px; text-align: right; white-space: nowrap; }
+.prow .ch .pc { display: inline-block; min-width: 7ch; margin-left: var(--space-2); }
+/* The open one: the tab underline, as the picker's chosen row */
+.prow[aria-current="true"], .trow[aria-current="true"] { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.prow[aria-current="true"] .nm, .trow[aria-current="true"] .nm { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 5px; }
+
+/* ---------- A trend row ----------
+     [↗] Name                     +1.94%   −0.35%
+         ES · SPY                                   */
+.fut-page { --fut-num-w: 72px; }
+.trow, .tcols { width: 100%; display: grid; grid-template-columns: 20px minmax(0, 1fr) var(--fut-num-w) var(--fut-num-w); column-gap: var(--space-2); }
+.trow { grid-template-areas: "t nm da db" ". sub da db"; row-gap: 2px; align-items: baseline; padding: var(--space-3) 0; text-align: left; border-bottom: 1px solid var(--border); color: var(--ink); transition: background var(--duration-fast) var(--ease-out); }
+.trow .t { grid-area: t; align-self: start; padding-top: 1px; display: inline-flex; }
+.trow .nm { grid-area: nm; font-size: 16px; line-height: 22px; min-width: 0; }
+.trow .sub { grid-area: sub; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink); opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trow .n { font-family: var(--font-mono); font-size: 15px; line-height: 22px; text-align: right; white-space: nowrap; }
+.trow .da { grid-area: da; } .trow .db { grid-area: db; }
+.trow .n.none { color: var(--ink-muted); }
+.tcols { padding: var(--space-2) 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); border-bottom: 1px solid var(--border); }
+.tcols .n { text-align: right; white-space: nowrap; }
+
+/* ---------- Search results: price and change (Prices) or the trend mark (Trend) at the end ---------- */
+.fut-sheet .result-row .sym { font-size: 16px; }
+.fut-sheet .result-row .who { min-width: 0; display: grid; gap: 2px; }
+.fut-sheet .rp { display: grid; justify-items: end; gap: 2px; font-family: var(--font-mono); }
+.fut-sheet .rp .px { font-size: 16px; line-height: 20px; color: var(--ink); }
+.fut-sheet .rp .ch { font-size: 13px; line-height: 16px; }
+.fut-sheet .no-match { padding: var(--space-6) var(--space-4); }
+.fut-sheet .no-match h3 { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 400; }
+
+/* ---------- An open market (phone: its own screen; desktop: the right column) ---------- */
+.mk-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: calc(var(--space-2) * -1) 0 var(--space-4); }
+.mk-bar .back { margin-left: calc(var(--space-2) * -1); color: var(--ink); font-size: 16px; white-space: nowrap; }
+.mk-bar .back:hover { color: var(--accent); }
+.mk-head { display: grid; gap: 2px; }
+.mk-name { font-family: var(--font-display); font-size: 32px; line-height: 38px; font-weight: 300; letter-spacing: -0.005em; font-optical-sizing: auto; font-variation-settings: var(--display-soft); text-wrap: balance; }
+.mk-sub { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); }
+.mk-sub a { color: var(--accent); text-decoration: none; }
+.mk-sub a:hover { color: var(--ink); }
+.mk-price { margin-top: var(--space-4); font-family: var(--font-mono); font-size: 48px; line-height: 52px; letter-spacing: -0.02em; }
+.mk-chg { display: flex; gap: var(--space-4); font-family: var(--font-mono); font-size: 19px; line-height: 26px; }
+.mk-when { font-family: var(--font-mono); font-size: 15px; line-height: 20px; color: var(--ink-muted); margin-top: var(--space-1); }
+.mk-stats { margin-top: var(--space-4); display: flex; align-items: flex-end; gap: var(--space-6); flex-wrap: wrap; }
+.mk-stats .stat-t .tr .w { font-size: 19px; line-height: 26px; }
+.mk-stats .stat-t { padding-bottom: 4px; }
+.mk-stats .kv { display: grid; gap: 2px; }
+.mk-stats .k { font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+.mk-stats .v { font-family: var(--font-mono); font-size: 32px; line-height: 36px; letter-spacing: -0.01em; }
+.mk-stats .v.none { color: var(--ink-muted); }
+
+.mk-sec { margin-top: var(--space-8); }
+.mk-sec h3 { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 400; font-variation-settings: var(--display-soft); margin-bottom: var(--space-2); }
+.mk-chart { margin-top: var(--space-8); }
+.mk-chart .ranges { display: inline-grid; grid-auto-columns: auto; margin-bottom: var(--space-3); }
+.mk-chart .ranges button { padding: 0 var(--space-3); font-family: var(--font-mono); font-size: 14px; }
+.mk-chart .legend .span .lbl { margin-right: 0; }
+.chart.fut { height: 208px; margin-top: var(--space-3); }
+.chart.curve { height: 168px; margin-top: var(--space-2); }
+.chart .l1.thin { stroke-width: 1.5; }
+.chart .pt { fill: var(--data-1); }
+.chart .l2.ma50 { stroke-dasharray: 4 3; }
+.swatch.dash { border-top-style: dashed; }
+.mk-lengths .lengths { margin-top: var(--space-6); }
+
+/* Expiries: one button per contract; the chosen one drives the price at the top and the chart. */
+.exp-cols, .exp { display: grid; grid-template-columns: minmax(0, 1fr) 100px 76px 72px; column-gap: var(--space-2); }
+.exp-cols { padding: var(--space-2) 0; font-size: 14px; line-height: 20px; color: var(--ink-muted); border-bottom: 1px solid var(--border); }
+.exp-cols .n { text-align: right; }
+.exp-cols .span2 { grid-column: span 2; }
+.exp-cols .vol, .exp .vol { display: none; }
+.exp { width: 100%; grid-template-areas: "mo px ch pc" "cd when . ."; row-gap: 0; align-items: baseline; padding: var(--space-2) 0; text-align: left; border-bottom: 1px solid var(--border); color: var(--ink); transition: background var(--duration-fast) var(--ease-out); }
+.exp:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.exp .mo { grid-area: mo; font-size: 16px; line-height: 22px; }
+.exp .cd { grid-area: cd; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink); opacity: .78; white-space: nowrap; }
+.exp .px, .exp .ch, .exp .pc { font-family: var(--font-mono); line-height: 22px; text-align: right; white-space: nowrap; }
+.exp .px { grid-area: px; font-size: 17px; }
+.exp .ch { grid-area: ch; font-size: 14px; } .exp .pc { grid-area: pc; font-size: 14px; }
+.exp .when { grid-area: when; font-family: var(--font-mono); font-size: 13px; line-height: 18px; color: var(--ink-muted); text-align: right; white-space: nowrap; }
+.exp[aria-pressed="true"] { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.exp[aria-pressed="true"] .mo { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 5px; }
+.exp-all { margin-top: var(--space-2); margin-left: calc(var(--space-2) * -1); }
+
+.fut-market .facts { margin-top: 0; }
+.fut-market .fact dd { display: inline-flex; align-items: center; gap: var(--space-2); justify-content: flex-end; flex-wrap: wrap; }
+.fut-market .also { border-top: 1px solid var(--border); }
+.fut-market .also .prow:last-child, .fut-market .also .trow:last-child { border-bottom: 0; }
+
+/* ---------- Phone: list and market are two screens (sim.css's body[data-view] switch) ---------- */
+.fut-page .results { padding-top: var(--space-6); }
+.fut-state .results { display: none; }
+@media (max-width: 959px) {
+  .fut-page[data-view="builder"] .results { display: none; }
+  .fut-page[data-view="results"] .builder { display: none; }
+}
+
+/* ---------- Desktop: the list in the left column, the open market on the right ---------- */
+@media (min-width: 960px) {
+  .fut-page { --sim-builder-w: 432px; }
+  .fut-page .builder { display: block; }
+  .fut-page .results { display: block; padding-top: var(--space-8); }
+  .mk-bar { display: none; }
+  .fut-head h1 { font-size: 44px; line-height: 50px; }
+  .builder .sgroup-head, .builder .tcols { position: relative; }
+  .fut-page .builder { padding-bottom: var(--space-12); }
+  .mk-name { font-size: 44px; line-height: 50px; }
+  .mk-price { font-size: 60px; line-height: 64px; }
+  .chart.fut { height: 300px; }
+  .chart.curve { height: 200px; }
+  .mk-lengths { display: none; }   /* the left column's lengths drive it */
+  .fut-market .facts { display: block; border-top: 1px solid var(--border); }
+  .fut-market .facts .fact:nth-child(-n+2) { border-top: 0; }
+  .exp-cols, .exp { grid-template-columns: minmax(0, 1fr) 100px 76px 72px 84px; }
+  .exp { grid-template-areas: "mo px ch pc vol" "cd when . . ."; }
+  .exp-cols .vol, .exp .vol { display: block; text-align: right; }
+  .exp .vol { grid-area: vol; font-family: var(--font-mono); font-size: 14px; line-height: 22px; color: var(--ink-muted); }
+}
+@media (min-width: 1200px) {
+  .mk-cols { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); column-gap: var(--space-12); align-items: start; }
+  .mk-head { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-8); }
+  .mk-head .mk-name, .mk-head .mk-sub { grid-column: 1; }
+  .mk-head .mk-price { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; text-align: right; align-self: end; }
+  .mk-head .mk-chg { grid-column: 2; justify-content: flex-end; }
+  .mk-head .mk-when { grid-column: 1; grid-row: 3; align-self: end; }
+  .mk-head .mk-stats { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; align-self: end; }
+}
+@media (max-width: 359px) { .fut-page { --fut-num-w: 64px; } .prow .px { font-size: 19px; } .exp-cols, .exp { grid-template-columns: minmax(0, 1fr) 88px 68px 64px; column-gap: 6px; } }

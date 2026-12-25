@@ -215,29 +215,41 @@ describe("API proxy: the composer", () => {
   });
 });
 
-describe("API proxy: sentiment", () => {
-  it("GET options/sentiment forwards the Access token like the other private reads and passes the answer back", async () => {
-    const m = stubApi();
-    const r = await call(["options", "sentiment"], "http://x/api/options/sentiment", { "cf-access-jwt-assertion": "tok", "cf-connecting-ip": "1.2.3.4" });
-    expect(r.status).toBe(200);
-    expect(r.headers.get("cache-control")).toBe("private, no-store");
-    expect(sent(m).url).toBe("http://mich-sim-api:8000/api/options/sentiment?");
-    expect(sent(m).headers["cf-access-jwt-assertion"]).toBe("tok");
-    expect(sent(m).headers["cf-connecting-ip"]).toBe("1.2.3.4");
+describe("API proxy: futures", () => {
+  const route = (p: string[]) => call(p, "http://x/api/" + p.join("/"), { "cf-access-jwt-assertion": "tok", "cf-connecting-ip": "1.2.3.4" });
+  it("GET options/futures, /closes, /<SYM> and /<SYM>/front forward the Access token like the other private reads and pass the answer back", async () => {
+    for (const p of [["options", "futures"], ["options", "futures", "closes"], ["options", "futures", "ES"], ["options", "futures", "6E"], ["options", "futures", "ES", "front"]]) {
+      const m = stubApi();
+      const r = await route(p);
+      expect(r.status, p.join("/")).toBe(200);
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+      expect(sent(m).url).toBe(`http://mich-sim-api:8000/api/${p.join("/")}?`);
+      expect(sent(m).headers["cf-access-jwt-assertion"]).toBe("tok");
+      expect(sent(m).headers["cf-connecting-ip"]).toBe("1.2.3.4");
+    }
   });
-  it("passes the API's 401 and its 503 through", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"unauthorized"}}', { status: 401, headers: { "content-type": "application/json" } })));
-    expect((await call(["options", "sentiment"], "http://x/api/options/sentiment")).status).toBe(401);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":{"code":"sentiment_unavailable"}}', { status: 503, headers: { "content-type": "application/json", "retry-after": "30" } })));
-    const r = await call(["options", "sentiment"], "http://x/api/options/sentiment");
-    expect(r.status).toBe(503);
-    expect(r.headers.get("retry-after")).toBe("30");
+  it("passes the API's 401, 422 and 503 through", async () => {
+    for (const [status, code] of [[401, "unauthorized"], [422, "unknown_market"], [503, "futures_unavailable"]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(`{"error":{"code":"${code}"}}`, { status, headers: { "content-type": "application/json", "retry-after": "30" } })));
+      const r = await call(["options", "futures", "ES"], "http://x/api/options/futures/ES");
+      expect(r.status).toBe(status);
+      expect((await r.json()).error.code).toBe(code);
+    }
   });
-  it("opens nothing beneath it, and never POSTs or DELETEs it", async () => {
+  it("a market is a code (capitals and digits, at most 12): nothing else goes to the API", async () => {
     const m = stubApi();
-    for (const p of [["options", "sentiment", "x"], ["options", "sentiment", ".."], ["sentiment"]]) expect((await call(p, "http://x/api/" + p.join("/"))).status).toBe(404);
-    expect((await post(["options", "sentiment"], "{}")).status).toBe(404);
-    expect((await del(["options", "sentiment"])).status).toBe(404);
+    const bad = [["options", "futures", "es"], ["options", "futures", ".."], ["options", "futures", "ES.json"], ["options", "futures", "A".repeat(13)], ["options", "futures", ""],
+      ["options", "futures", "ES", "back"], ["options", "futures", "ES", "front", "x"], ["options", "futures", "ES", "closes"], ["options", "futures", "closes", "front"],
+      ["options", "futures", "..", "front"], ["options", "futures", "ES%2F..", "front"], ["options", "sentiment"], ["futures"], ["futures", "ES"]];
+    for (const p of bad) expect((await route(p)).status, p.join("/")).toBe(404);
+    expect(m).not.toHaveBeenCalled();
+  });
+  it("is read only: nothing under it is POSTed or DELETEd", async () => {
+    const m = stubApi();
+    for (const p of [["options", "futures"], ["options", "futures", "ES"], ["options", "futures", "closes"], ["options", "futures", "ES", "front"]]) {
+      expect((await post(p, "{}")).status, p.join("/")).toBe(404);
+      expect((await del(p)).status, p.join("/")).toBe(404);
+    }
     expect(m).not.toHaveBeenCalled();
   });
 });

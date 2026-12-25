@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 
 /** Same-origin proxy to the API container, so the browser only ever talks to one host (no CORS, one tunnel rule).
  *  The public routes are GET only. Forwards CF-Connecting-IP so the API can rate-limit the real visitor, and passes Retry-After back.
- *  The private options routes (GET options/{meta,result,paper,templates,strategies,sentiment} and options/run/<id>) also get Cf-Access-Jwt-Assertion
+ *  The private options routes (GET options/{meta,result,paper,templates,strategies,futures}, options/futures/{closes,<SYM>,<SYM>/front} and options/run/<id>) also get Cf-Access-Jwt-Assertion
  *  forwarded: the API checks the Cloudflare Access token itself, this proxy neither checks nor strips it. Public routes never carry it.
  *  The only POSTs are the private ones: the three paper-trading commands (options/paper/start|stop|reinit) and the composer's
  *  (options/preview, options/run, options/strategies), JSON only, same origin only, small bodies, the token forwarded. The composer
@@ -12,7 +12,8 @@ export const dynamic = "force-dynamic";
 
 const API_URL = (process.env.API_URL ?? "http://mich-sim-api:8000").replace(/\/$/, "");
 const ALLOWED = new Set(["meta", "range", "symbols", "securities", "backtest"]);
-const OPTIONS = new Set(["meta", "result", "paper", "templates", "strategies", "sentiment"]); // GET /api/options/<name>
+const OPTIONS = new Set(["meta", "result", "paper", "templates", "strategies", "futures"]); // GET /api/options/<name>
+const MARKET = /^[A-Z0-9]{1,12}$/; // GET /api/options/futures/<SYM> and /<SYM>/front (the API matches it against its own list)
 const PAPER_COMMANDS = new Set(["start", "stop", "reinit"]); // POST /api/options/paper/<name>
 const COMPOSER_POSTS = new Set(["preview", "run", "strategies"]); // POST /api/options/<name>
 const RUN_ID = /^[0-9a-f]{16}$/; // GET /api/options/run/<id>
@@ -24,7 +25,9 @@ const PASS_BACK = ["content-type", "cache-control", "retry-after"];
 export async function GET(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const { path } = await params;
   const isOptions = (path.length === 2 && path[0] === "options" && OPTIONS.has(path[1]))
-    || (path.length === 3 && path[0] === "options" && path[1] === "run" && RUN_ID.test(path[2]));
+    || (path.length === 3 && path[0] === "options" && path[1] === "run" && RUN_ID.test(path[2]))
+    || (path.length === 3 && path[0] === "options" && path[1] === "futures" && (path[2] === "closes" || MARKET.test(path[2])))
+    || (path.length === 4 && path[0] === "options" && path[1] === "futures" && MARKET.test(path[2]) && path[3] === "front");
   if (!isOptions && (path.length !== 1 || !ALLOWED.has(path[0]))) return json({ error: { code: "not_found", message: "not found" } }, 404);
   const qs = new URLSearchParams(req.nextUrl.search);
   qs.delete("r"); // web-only flag ("this link is a run")

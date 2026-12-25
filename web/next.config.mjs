@@ -4,6 +4,9 @@ export default {
   poweredByHeader: false,
   reactStrictMode: true,
   images: { unoptimized: true }, // no image optimiser endpoint: the app has no images to optimise
+  async redirects() {
+    return [{ source: "/options/sentiment", destination: "/options/futures", permanent: true }];   // the old page's address (308)
+  },
   async headers() {
     return [{
       source: "/:path*",

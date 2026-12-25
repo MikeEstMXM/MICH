@@ -11,7 +11,7 @@ Seven `uv` projects (each: `README.md`, `docs/decisions.md`, `mich_<name>/`, `te
 | `report/` | `mich_report` | the completeness report: recomputes every number from the Parquet, offline, no keys (`uv run python -m mich_report --date YYYY-MM-DD`; writes to `~/bot-work/default/` with CSVs next to it, copies in `~/data/mich/nasdaq/reports/completeness/`) |
 | `sp500/` | `mich_sp500` | S&P 500 membership as a (symbol, date) tag: `histdata/sp500/CLAUDE.md` |
 | `daily/` | `mich_daily` | the daily update that runs universe, bars and sp500 in one go: `histdata/daily/CLAUDE.md` |
-| `futures/` | `mich_futures` | the sentiment data job (futures bars + CFTC positions): `histdata/futures/CLAUDE.md` |
+| `futures/` | `mich_futures` | the futures jobs (closes + CFTC positions, and the nightly contract prices behind the Futures pages): `histdata/futures/CLAUDE.md` |
 
 ## Findings to keep in mind (from the completeness report)
 

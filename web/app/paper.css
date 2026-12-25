@@ -4,7 +4,7 @@
 /* ---------- Tabs: backtest · paper, on both pages, phone and desktop ----------
    sim.css hides .appbar-tabs from 960px (on / both panes show at once). On the options pages the tabs are pages, so they stay. */
 .opt-tabs a { min-width: 44px; text-align: center; }
-/* four words (backtest, paper, compose, sentiment) fit one row down to 320 if the row tightens on small phones */
+/* four words (backtest, paper, compose, futures) fit one row down to 320 if the row tightens on small phones */
 @media (max-width: 374px) { .appbar-tabs.opt-tabs { column-gap: var(--space-4); } }
 @media (max-width: 340px) { .appbar-tabs.opt-tabs a { font-size: 15px; } }
 @media (min-width: 960px) {

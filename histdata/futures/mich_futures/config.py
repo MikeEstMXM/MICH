@@ -25,3 +25,17 @@ def status_dir() -> Path:
 
 def env_file() -> Path:
     return Path(os.environ.get("MARKETPARQUET_ENV", Path.home() / "sysop" / "secrets" / "marketparquet.env"))
+
+
+def finz_env_file() -> Path:
+    return Path(os.environ.get("FINZDATA_ENV", Path.home() / "sysop" / "secrets" / "finzdata.env"))
+
+
+def finz_dir() -> Path:
+    """FinzData's contract bars, as received and kept (never deleted when the vendor's 30-day window moves on)."""
+    return out_dir() / "finzdata"
+
+
+def prices_dir() -> Path:
+    """What the API reads for the price board: `board.json`, written last, and one folder per version with a file per market."""
+    return out_dir() / "prices"

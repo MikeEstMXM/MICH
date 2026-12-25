@@ -1,8 +1,8 @@
 # api/mich_api: the HTTP layer
 
 FastAPI + DuckDB over the Parquet files, in front of `../mich_engine/` (which it must be the only caller of; the engine never imports from here).
-Catalogue of securities, validation, caps, JSON shaping, and every route: the public simulator, and the 14 private `/api/options/*` routes.
-Tests: `just check api` (`tests/api/test_examples.py` pins every private answer (sentiment excepted) to its example in `../api-examples/`). Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
+Catalogue of securities, validation, caps, JSON shaping, and every route: the public simulator, and the 17 private `/api/options/*` routes.
+Tests: `just check api` (`tests/api/test_examples.py` pins every private answer to its example in `../api-examples/`). Env and defaults: README "Config". How the web side reaches it: `web/CLAUDE.md` (proxy).
 
 ## Public API rules
 
@@ -40,12 +40,12 @@ and traps of the tables: `histdata/sp500/CLAUDE.md`. After a rebuild the API con
 ## Private routes (`/api/options/*`)
 
 Behind a path-scoped Cloudflare Access app **and** verified by the API on every request (`access.py`, pattern of `~/code/MikeEstMXM/courses/api`).
-All 14 answer `private, no-store`:
+All 17 answer `private, no-store`:
 
 | Route | Part | Notes |
 |---|---|---|
 | `GET meta`, `GET result?strategy=&period=` | `options.py` | pre-run results; `result?strategy=MINE_...` is a saved strategy (`composer.py`) |
-| `GET sentiment` | `sentiment.py` | |
+| `GET futures`, `GET futures/closes`, `GET futures/{SYM}`, `GET futures/{SYM}/front` | `futures.py` | the Futures pages |
 | `GET paper`, `POST paper/start`, `paper/stop`, `paper/reinit` | `paper.py` | the paper bridge |
 | `GET templates`, `POST preview`, `POST run`, `GET run/{id}`, `GET strategies`, `POST strategies`, `DELETE strategies/{id}` | `composer.py` | the composer |
 
@@ -67,12 +67,21 @@ Pre-run on the host by `../scripts/run_options.py` (see `api/scripts/CLAUDE.md`)
   A period of >= 0.95 y (2020 is 0.997, 2022 is 0.988) gets the CAGR formula and `stats.*.cagr_under_year: true`.
 - Citronix main carries a known defect (LIFE-P0-02) in two strategies, accepted by the owner until upstream merges develop; deliberately not flagged in data or UI.
 
-### Sentiment (`sentiment.py`)
+### Futures (`futures.py`)
 
-`GET /api/options/sentiment`; unknown query parameter = 422. `SentimentStore` re-reads `$MICH_FUTURES_DIR/sentiment.json` when its stat signature changes (the job renames a new file into place:
-**mount the FOLDER read-only**, a single-file mount would keep the old inode), validates and **trims** it (`shape()`: only the fields the page uses; the job's `flags`, `identity_basis`, `dataset`, `code`, `text`, `thresholds` are dropped on purpose), and serves the bytes.
-Missing, over 12 MB or malformed = 503 `sentiment_unavailable` (never a 500, never the previous file once the current one is bad). Numbers are bounded (`MAX_NUMBER`; JSON ints of 300+ digits raise OverflowError in `math.isfinite`, so `ArithmeticError` is caught).
-No warnings, flags or caveat text as API fields. The page: `web/components/sentiment/CLAUDE.md`. The job: `histdata/futures/CLAUDE.md`.
+Four reads, all `GET`, unknown query parameter = 422. `FuturesStore` serves what `histdata/futures` writes into `$MICH_FUTURES_DIR` (mount the **folder** read-only: the jobs rename new files into place, every hour, which a single-file mount would miss):
+
+| Route | File | What |
+|---|---|---|
+| `futures` | `prices/board.json` | every market with its most active contract (45 KB); names the version of the detail files |
+| `futures/{SYM}` | `prices/<version>/<SYM>.json` | one market: every live expiry, the contract's history, the curve, funds, `front: {first, last}` or null |
+| `futures/{SYM}/front` | `prices/front/<SYM>.json` | the front-month series (loaded only when asked for); 404 `no_front_series` when the market has none |
+| `futures/closes` | `sentiment.json` | the Trend view's closes: only `as_of` and each market's chart |
+
+- **A name from a request is matched against the board's own list** (422 `unknown_market`, field `symbol`; a code is capitals and digits, at most 12); the file read is built from that listed name and the board's version, never from the request. Symlinks and anything outside the folder are refused (503).
+- Each document is checked and cut to the fields the page uses (`shape_*`): `history.volume`, the job's flags, `identity_basis`, summary and wording never leave. Missing, oversized, malformed or off-shape = 503 `futures_unavailable` (`Retry-After: 30`; never a 500, never the previous file once the current one is bad). Numbers are bounded (`MAX_NUMBER`; JSON ints of 300+ digits raise OverflowError in `math.isfinite`, so `ArithmeticError` is caught). A detail document whose `version` is not the board's is 503 (the job writes details first and the board last, and keeps the last versions).
+- Files are re-read when their stat signature changes (no restart); detail and front documents are kept in a small cache (40). The board's `decimals` is how many decimals the page shows each market's prices with (the job decides).
+- No warnings, flags or caveat text as API fields. The page: `web/components/futures/CLAUDE.md`. The job: `histdata/futures/CLAUDE.md`. Tests: `tests/api/test_futures_api.py` (against `tests/futures_kit.py`, and the real folder when its board has `decimals`), examples `api-examples/futures/`.
 
 ### Paper bridge (`paper.py`)
 

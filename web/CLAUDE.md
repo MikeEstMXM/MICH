@@ -1,8 +1,8 @@
 # web: Next.js + Tailwind
 
-The public simulator at `/`, the private `/options` section (results, paper, composer, sentiment), and the same-origin proxy to the API. Design comes from `~/code/MikeEstMXM/design-system`, vendored in `ds/` (commit in `ds/VERSION`), and the mock in `~/boss/projects/mich-sim/design/`; `app/sim.css` is the mock's reference CSS, ported.
+The public simulator at `/`, the private `/options` section (results, paper, composer, futures), and the same-origin proxy to the API. Design comes from `~/code/MikeEstMXM/design-system`, vendored in `ds/` (commit in `ds/VERSION`), and the mock in `~/boss/projects/mich-sim/design/`; `app/sim.css` is the mock's reference CSS, ported.
 Tests: `just check web` (vitest + `tsc`, which also type-checks `tests/`: `tsconfig.tests.json`; the production build's `tsconfig.json` leaves `tests/` out so the Docker build needs nothing outside `web/`).
-The API's answers are tested against the shared examples in `../api-examples/` (`tests/api-examples.test.ts`, helpers in `tests/examples.ts`): load them there instead of hand-building an answer, and add the example first when a page needs a new one (root `CLAUDE.md`, "Adding a private feature"). `fits<Type>(json)` is the one place a cast happens, after the compile-time check. Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Sentiment sections). Other notes: `components/compose/CLAUDE.md`, `components/sentiment/CLAUDE.md`.
+The API's answers are tested against the shared examples in `../api-examples/` (`tests/api-examples.test.ts`, helpers in `tests/examples.ts`): load them there instead of hand-building an answer, and add the example first when a page needs a new one (root `CLAUDE.md`, "Adding a private feature"). `fits<Type>(json)` is the one place a cast happens, after the compile-time check. Why things are as they are: `docs/decisions.md` > Web (and its Options, Paper pages, Composer UI, Futures pages v2 sections). Other notes: `components/compose/CLAUDE.md`, `components/futures/CLAUDE.md`.
 
 ## Rules
 
@@ -11,7 +11,7 @@ The API's answers are tested against the shared examples in `../api-examples/` (
 - **Private pages**: no link to them from the public site; no warnings, disclaimers or editorial text; formats from `lib/format.ts`, separators via `joinMeta` (`lib/meta.ts`). A 401 or an Access redirect = "Signed out" + a Sign in button (reload); any other failure = "Can't reach MICH" (`OptionsPanels.tsx`).
 - **Cohesion style** (`docs/decisions.md` > Web): an app bar (name MICH; build/results tabs on phones), `joinMeta()` separator dots, and one `<SignOff />` **last child of `.app`**. The motto text is read from `ds/components/sign-off/motto.json` (Latin only): never type it into a template, never add a translation in any attribute or comment.
   `.sep-dot` has `font-size: 0`, so `joinMeta` must keep spaces around the span or the dot has no margin.
-- No new colours or type: use the design system's tokens and fonts (`ds/`). CSS: `app/sim.css` (public), `options.css`, `paper.css`, `compose.css`, `sentiment.css` are the design mocks' CSS ported as they are (class names final); `options/page.tsx` imports options, paper and compose CSS, the sentiment page its own.
+- No new colours or type: use the design system's tokens and fonts (`ds/`). CSS: `app/sim.css` (public), `options.css`, `paper.css`, `compose.css`, `futures.css` are the design mocks' CSS ported as they are (class names final); `options/page.tsx` imports options, paper and compose CSS, the futures pages add `futures.css`.
 - The URL is the state on `/`; names match the API's query parameters (`lib/url.ts`); `r=1` means "this link is a run" and is deleted by the proxy before the API sees it.
 - TypeScript stays on 5.x (7 breaks Next's path aliases).
 
@@ -19,7 +19,7 @@ The API's answers are tested against the shared examples in `../api-examples/` (
 
 The browser only talks to this host; the proxy forwards to `API_URL`. It is an allow-list; anything else is a 404. `tests/proxy.test.ts` pins the list, and a new private route needs the same row there and in the API (`api/mich_api/CLAUDE.md`), and its example in `api-examples/` (`tests/api-examples.test.ts` sends every example's request through the real route handlers).
 
-- **GET:** the public `meta`, `range`, `symbols`, `securities`, `backtest`; the private `options/{meta,result,paper,templates,strategies,sentiment}` and `options/run/<16 hex>`. It forwards `CF-Connecting-IP` always, and `Cf-Access-Jwt-Assertion` for the private ones only. It neither checks nor strips the token: the API checks it.
+- **GET:** the public `meta`, `range`, `symbols`, `securities`, `backtest`; the private `options/{meta,result,paper,templates,strategies,futures}`, `options/futures/{closes,<SYM>,<SYM>/front}` (a market code: capitals and digits, at most 12) and `options/run/<16 hex>`. It forwards `CF-Connecting-IP` always, and `Cf-Access-Jwt-Assertion` for the private ones only. It neither checks nor strips the token: the API checks it.
 - **POST** (private, JSON only, same origin, token forwarded): `options/paper/{start,stop,reinit}` (4 KB) and `options/{preview,run,strategies}` (16 KB). **DELETE:** `options/strategies/MINE_XXXXXXXX`. Nothing public can be POSTed or deleted.
 - The file's top comment and the API's route table are the other two places that list these: keep all three equal.
 
@@ -35,11 +35,11 @@ The browser only talks to this host; the proxy forwards to `API_URL`. It is an a
 | `symbols.ts` | the strategy's index (SPY or QQQ): bounds, chips, overlay groups | wording that names the index comes from here or from the result, never a literal "SPY" (SPY-only paper pages and built-in ids excepted) |
 | `paper.ts` | paper snapshot shapes, client, formats | below, "Paper pages" |
 | `compose.ts`, `compose-state.ts`, `compose-draft.ts`, `overlay.ts` | composer types + client + `pollRun`; which draft opens, Save vs Saved, what the preview state claims; every editing rule, the auto name, the words, `localCurve`, stored-draft parsing; overlay alignment | `components/compose/CLAUDE.md` |
-| `sentiment.ts` | types, client, `layout()`, `find()`, formats, chart averages and ticks, the page's words | `components/sentiment/CLAUDE.md` |
+| `futures.ts`, `futures-trend.ts`, `futures-chart.ts` | types and client of the futures routes, `layout()`, `find()`, formats, the words; the averages, the two lengths and what is remembered; chart ticks and labels | `components/futures/CLAUDE.md` |
 
 ## Options page (`/options`)
 
-`components/Options.tsx` (state), `OptionsPicker.tsx` (the strategy list), `OptionsResults.tsx`, `OptionsBar.tsx` (the app bar's tabs: backtest, paper, compose, sentiment; real links), `OptionsPanels.tsx` (signed-out / offline), `ResultParts.tsx`, `lib/options.ts`, `app/options.css`.
+`components/Options.tsx` (state), `OptionsPicker.tsx` (the strategy list), `OptionsResults.tsx`, `OptionsBar.tsx` (the app bar's tabs: backtest, paper, compose, futures; real links), `OptionsPanels.tsx` (signed-out / offline), `ResultParts.tsx`, `lib/options.ts`, `app/options.css`.
 The simulator's results screen with a strategy picker instead of the builder (a sheet on phones, the left column from 960 px; every strategy's CAGR and max drawdown for the period, the benchmark last as the comparison). The picker reads window-matched runs for rows of an earlier-starting index on a later-starting index's page (a dash = not done yet).
 Design spec: `~/boss/projects/mich-options/design/spec.md`.
 

@@ -12,7 +12,7 @@ worker/              mich-options-worker: runs composed options strategies throu
 paper/               mich-paper-trader: runs citronix strategies in an Alpaca paper account (private)
 web/                 Next.js + Tailwind UI to the MikeEstMXM design system (vendored in web/ds, version in web/ds/VERSION)
 deploy/              compose.example.yaml for @system-manager
-histdata/            Offline tools that build and refresh the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership, daily update, futures sentiment data)
+histdata/            Offline tools that build and refresh the dataset (universe, bars, cross-checks, completeness report, S&P 500 membership, daily update, futures prices and closes)
 archive/dashboard/   The old personal portfolio dashboard (Next.js + FastAPI), kept for reference and for the
                      mich-web / mich-api containers that still build from it
 justfile, scripts/   `just check` / `just check-full`: the one way to run every test (scripts/check.py)
@@ -157,18 +157,19 @@ Built: the spec, the compiler, the worker, the API and the screen `/options/comp
   the composer's routes (GET templates, strategies, run/<id>; POST preview, run, strategies; DELETE strategies/MINE_XXXXXXXX), JSON and same origin only. The draft (the spec, period, saved id) is kept in this browser's
   `localStorage` (`mich-compose-draft`).
 
-## Sentiment (private)
+## Futures (private)
 
-`/options/sentiment`: which way futures are trending across stocks, bonds, commodities and others, and how big funds are positioned. Private like the rest of `/options` (fourth tab in the options bar, no link from the
-public site). The data is built offline by `histdata/futures` (daily MarketParquet bars + weekly CFTC positioning -> `~/data/mich/futures/sentiment.json`); the API reads that one file and holds no vendor key.
+Two views of the same futures markets, behind the existing login like the rest of `/options` (fourth tab in the options bar, `futures`; no link from the public site; `/options/sentiment` redirects here):
 
-- **API:** `GET /api/options/sentiment` (Access JWT + allowed email like its siblings, `private, no-store`). `mich_api/sentiment.py` checks the shape of the file, keeps only the fields the page uses (no quality flags, no job wording) and serves it as JSON,
-  about 0.7 MB raw and 110 kB gzipped, nearly all of it the year of closes behind each market's chart. It re-reads the file when it changes (the job runs daily; no API restart) and answers 503 `sentiment_unavailable` when the file is missing, too big or malformed.
-  Env: `MICH_FUTURES_DIR` (default `/data/mich/futures`, mount the **folder** read-only: the job replaces the file by rename, which a single-file mount would miss).
-- **Page:** the heading "Market futures" with the date line, the lean marker and the nine markets that drive it; a search by code, ETF or name; then four groups, each with its headline markets and one "N more" that opens
-  the rest by subgroup. A market opens in place: its year with the 20- and 50-day averages, fund positioning, and its smaller listings under "Also listed". **Every symbol in the file is reachable**, and one the vendor adds later appears with no code change
-  (`web/lib/sentiment.ts` `layout()`; a test pins it against the real file when it is on the machine). Files: `web/components/sentiment/*`, `web/lib/sentiment.ts`, `web/app/sentiment.css`. Design: `~/boss/projects/mich-sentiment/design/spec.md`.
-- Tests: `just check api web` (`tests/api/test_sentiment_api.py`; web `tests/sentiment.test.ts`, `proxy.test.ts`).
+- **`/options/futures` (Prices):** every market with its most active contract (ES Mar 2027 at 7,441.50), the day's change and a search by name, code or ETF. Open a market: every live expiry with its price and change, price history of the contract (or the front-month series since 2000, loaded when asked for), prices across expiries against 20 sessions earlier, fund positioning (CFTC), and its smaller listings.
+- **`/options/futures/trend` (Trend):** price against a short and a long average (20 and 50 days at first). Two sliders with steppers set the lengths, and every market, tally and chart follows at once (computed in the browser from the closes already loaded); the choice is remembered in the browser.
+
+The data is built offline by `histdata/futures` and only read here: contract prices from FinzData (free key, nightly main run plus hourly top-ups) and Yahoo (history and front-month series), roll-adjusted closes from MarketParquet (Trend), weekly CFTC positioning. The API holds no vendor key and never calls a vendor.
+
+- **API** (Access JWT + allowed email like its siblings, `private, no-store`): `GET /api/options/futures` (the board, 45 KB), `/futures/<SYM>` (one market, fetched when it opens), `/futures/<SYM>/front` (the front-month series), `/futures/closes` (the Trend closes, 0.67 MB raw, 104 KB gzipped). `mich_api/futures.py` checks each document, keeps only the fields the page uses and matches any market named in a request against the board's own list;
+  it re-reads files when they change (no restart) and answers 503 `futures_unavailable` when one is missing, too big or malformed. Env: `MICH_FUTURES_DIR` (default `/data/mich/futures`, mount the **folder** read-only).
+- **Page:** `web/components/futures/*`, `web/lib/futures*.ts`, `web/app/futures.css`. **Every market and every live expiry is reachable**, and one the vendor adds later appears with no code change. Spec and shots: `~/boss/projects/mich-sentiment/design-v2/` and `.../build-shots-v2/`.
+- Tests: `just check api web histdata` (`tests/api/test_futures_api.py`, `web/tests/futures*.test.ts`, `proxy.test.ts`, the shared examples in `api-examples/futures/`).
 
 ## Deploy
 
@@ -189,7 +190,7 @@ tunnel for mich.g1zoolu.com at it, health checks on `/healthz`.
 | `MICH_GLOBAL_RUN_BURST` / `_PER_MIN` | api | `30` / `240` | Whole-site cap on fresh computations |
 | `MICH_LIGHT_RATE_BURST` / `_PER_MIN` | api | `60` / `240` | Per-visitor limit for search, range, meta |
 | `MICH_OPTIONS_DIR` | api | `/data/mich/options-results` | Pre-run options results (mount read-only; optional) |
-| `MICH_FUTURES_DIR` | api | `/data/mich/futures` | Folder holding `sentiment.json` from `histdata/futures` (mount read-only; optional: missing = `/api/options/sentiment` answers 503). No vendor key in the container |
+| `MICH_FUTURES_DIR` | api | `/data/mich/futures` | Folder `histdata/futures` writes (`prices/`, `sentiment.json`; mount the folder read-only; optional: missing = `/api/options/futures*` answer 503). No vendor key in the container |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ALLOWED_EMAILS` | api | unset | Cloudflare Access check for `/api/options/*`; all three or none (none = those routes answer 503) |
 | `MICH_PAPER_DIR` | api, paper trader | unset (api) / `/data/mich/paper` (trader) | Spool directory: the API mounts `inbox/` read-write and `public/` read-only; the trader mounts the whole directory |
 | `MICH_COMPOSER_DIR` | api | unset | Saved strategies (SQLite `composer.db`); writable mount, host `~/data/mich/composer/`, directory owned by uid 10001. Unset = save/run answer 503 |

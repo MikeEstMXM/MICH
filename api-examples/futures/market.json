@@ -1,0 +1,80 @@
+{
+  "request": "GET /api/options/futures/ES",
+  "status": 200,
+  "body": {
+    "as_of": "2026-12-23",
+    "currency": "USD",
+    "curve": {
+      "contracts": {
+        "ESH27": [4986.25, 4988.25, 4990.25, 4992.25, 4994.25, 4996.25, 4998.25, 5000.25],
+        "ESM27": [null, 5018.5, 5020.5, 5022.5, 5024.5, 5026.5, 5028.5, 5030.5],
+        "ESU27": [null, 5049.0, 5051.0, 5053.0, 5055.0, 5057.0, 5059.0, 5061.0]
+      },
+      "dates": [
+        "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22",
+        "2026-12-23"
+      ]
+    },
+    "decimals": 2,
+    "etf": "SPY",
+    "expiries": [
+      {
+        "change": 20.25,
+        "change_pct": 0.407,
+        "contract": "ESH27",
+        "date": "2026-12-23",
+        "expiry": "2027-03",
+        "open_interest": null,
+        "price": 5000.25,
+        "volume": 900000
+      },
+      {
+        "change": 20.25,
+        "change_pct": 0.404,
+        "contract": "ESM27",
+        "date": "2026-12-23",
+        "expiry": "2027-06",
+        "open_interest": null,
+        "price": 5030.5,
+        "volume": 1500
+      },
+      {
+        "change": 19.5,
+        "change_pct": 0.387,
+        "contract": "ESU27",
+        "date": "2026-12-23",
+        "expiry": "2027-09",
+        "open_interest": null,
+        "price": 5061.0,
+        "volume": 90
+      }
+    ],
+    "front": {"first": "2026-12-08", "last": "2026-12-23"},
+    "group": "Stocks",
+    "headline": true,
+    "history": {
+      "close": [4979.25, 4982.5, 4985.75, 4988.25, 4991.5, 4994.75, 4997.25, 5000.25],
+      "contract": "ESH27",
+      "dates": [
+        "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22",
+        "2026-12-23"
+      ]
+    },
+    "main": null,
+    "most_active": "ESH27",
+    "name": "S&P 500",
+    "positioning": {
+      "change_pts": 14.38,
+      "net_pct": 48.02,
+      "participant": "Asset Manager",
+      "percentile": 77.2,
+      "report_date": "2026-12-21",
+      "side": "long"
+    },
+    "relation": null,
+    "subgroup": "US indexes",
+    "symbol": "ES",
+    "unit": "index points",
+    "version": "0123456789abcdef"
+  }
+}

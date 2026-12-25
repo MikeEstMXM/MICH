@@ -1,0 +1,49 @@
+{
+  "request": "GET /api/options/futures/MES",
+  "status": 200,
+  "body": {
+    "as_of": "2026-12-23",
+    "currency": "USD",
+    "curve": {
+      "contracts": {"MESH27": [4986.25, 4988.25, 4990.25, 4992.25, 4994.25, 4996.25, 4998.25, 5000.25]},
+      "dates": [
+        "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22",
+        "2026-12-23"
+      ]
+    },
+    "decimals": 2,
+    "etf": null,
+    "expiries": [
+      {
+        "change": 20.25,
+        "change_pct": 0.407,
+        "contract": "MESH27",
+        "date": "2026-12-23",
+        "expiry": "2027-03",
+        "open_interest": null,
+        "price": 5000.25,
+        "volume": 120000
+      }
+    ],
+    "front": null,
+    "group": "Stocks",
+    "headline": false,
+    "history": {
+      "close": [4979.25, 4982.5, 4985.75, 4988.25, 4991.5, 4994.75, 4997.25, 5000.25],
+      "contract": "MESH27",
+      "dates": [
+        "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22",
+        "2026-12-23"
+      ]
+    },
+    "main": "ES",
+    "most_active": "MESH27",
+    "name": "Micro S&P 500",
+    "positioning": null,
+    "relation": "micro",
+    "subgroup": "US indexes",
+    "symbol": "MES",
+    "unit": "index points",
+    "version": "0123456789abcdef"
+  }
+}

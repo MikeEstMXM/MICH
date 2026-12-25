@@ -30,7 +30,7 @@ from .config import Settings
 from .errors import ApiError, bad
 from .indexes import IndexData
 from .options import OptionsStore
-from .sentiment import SentimentStore
+from .futures import FuturesStore
 from .paper import MAX_BODY, PaperBridge, parse_reinit, parse_start, parse_stop
 from .ratelimit import InFlight, RateLimiter, client_ip
 from .search import SearchIndex
@@ -79,7 +79,7 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
     in_flight = InFlight(1)
     verifier = access_verifier or (Verifier(cfg.access) if cfg.access else None)
     options = OptionsStore(cfg.options_dir)
-    sentiment = SentimentStore(cfg.futures_dir)
+    futures = FuturesStore(cfg.futures_dir)
     paper = PaperBridge(cfg.paper_dir)
 
     def spot(symbol: str) -> tuple[float, str]:
@@ -300,13 +300,28 @@ def create_app(settings: Settings | None = None, access_verifier: Verifier | Non
             return Response(comp.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
         return Response(options.result(q.get("strategy"), q.get("period")), media_type="application/json", headers=private)
 
-    @app.get("/api/options/sentiment")
-    def options_sentiment(request: Request):
+    def futures_get(request: Request, read, *args) -> Response:
         signed_in(request)
         extra = set(_single(request))
         if extra:
             raise bad("unknown_parameter", f"unknown parameter '{sorted(extra)[0]}'", sorted(extra)[0])
-        return Response(sentiment.payload(), media_type="application/json", headers=private)
+        return Response(read(*args), media_type="application/json", headers=private)
+
+    @app.get("/api/options/futures")
+    def options_futures(request: Request):
+        return futures_get(request, futures.board)
+
+    @app.get("/api/options/futures/closes")       # before {symbol}: the Trend view's closes
+    def options_futures_closes(request: Request):
+        return futures_get(request, futures.closes)
+
+    @app.get("/api/options/futures/{symbol}")
+    def options_futures_market(symbol: str, request: Request):
+        return futures_get(request, futures.detail, symbol)
+
+    @app.get("/api/options/futures/{symbol}/front")
+    def options_futures_front(symbol: str, request: Request):
+        return futures_get(request, futures.front, symbol)
 
     # -- paper trading: the API hands commands to the trader (a spool directory) and shows its snapshot. No keys here. ----
     def check_same_site(request: Request) -> None:

@@ -1,0 +1,5 @@
+{
+  "request": "GET /api/options/futures/MES/front",
+  "status": 404,
+  "body": {"error": {"code": "no_front_series", "message": "This market has no front-month series."}}
+}

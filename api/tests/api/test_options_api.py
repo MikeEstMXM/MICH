@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from mich_api.access import AccessSettings, AuthError, ConfigError, Verifier
 from mich_api.main import create_app
 from ..options_kit import PERIODS, build
-from ..sentiment_kit import build as build_sentiment
+from ..futures_kit import build as build_futures
 from .access_kit import AUD, HEADER, OWNER, TEAM, Certs, Clock, Key, key, other_key  # noqa: F401  (fixtures)
 
 STRATEGY, PERIOD = "SPY_30D_95_110_COLLAR", "2020"
@@ -46,7 +46,7 @@ def access():
 
 @pytest.fixture
 def client(settings, results, access, certs, clock):
-    cfg = dataclasses.replace(settings, options_dir=results, futures_dir=build_sentiment(results.parent / "futures").parent, access=access)
+    cfg = dataclasses.replace(settings, options_dir=results, futures_dir=build_futures(results.parent / "futures"), access=access)
     with TestClient(create_app(cfg, Verifier(access, fetch=certs, clock=clock))) as c:
         yield c
 
@@ -64,7 +64,8 @@ def get(client, path, headers=None, **params):
 
 RESULT = f"/api/options/result?strategy={STRATEGY}&period={PERIOD}"
 FROM_MANIFEST = ["/api/options/meta", RESULT]   # these two answer from the manifest
-PRIVATE = FROM_MANIFEST + ["/api/options/sentiment"]  # the whole Access matrix below runs on each (what sentiment serves: test_sentiment_api.py)
+FUTURES = ["/api/options/futures", "/api/options/futures/closes", "/api/options/futures/ES", "/api/options/futures/ES/front"]
+PRIVATE = FROM_MANIFEST + FUTURES  # the whole Access matrix below runs on each (what they serve: test_futures_api.py)
 
 
 # -- the happy path ---------------------------------------------------------------------------------------------------

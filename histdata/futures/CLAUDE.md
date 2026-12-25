@@ -3,7 +3,8 @@
 Daily futures bars (MarketParquet free window; key in `~/sysop/secrets/marketparquet.env`, read inside the process only, never printed) + CFTC weekly positions -> `~/data/mich/futures/sentiment.json`, read by the private Futures pages (the Trend view's closes)
 (`api/mich_api/CLAUDE.md` "Futures", `web/components/futures/CLAUDE.md`). Commands, steps, outputs and the `sentiment.json` shape: `README.md`; the vendor roll step, spike bars and the identity of the 130 symbols: `docs/decisions.md`.
 Merged to main (with the page) and **scheduled**: the systemd user timer `mich-futures.timer` runs `~/sysop/scripts/mich-futures-run.sh` at **06:30 UTC** daily from the main checkout (owned by @system-manager); `mich-futures-watch` alerts on `failed`, a `last_date` more than 4 days behind, or a status file older than 36 h.
-Status: `~/data/mich/status/futures_update.json`. Tests: `just check histdata`.
+**After the Futures v2 merge the timer's command must be `python -m mich_futures.nightly`** (closes + positioning, then contract prices and the front-month refresh; exit 1 if either failed), not plain `python -m mich_futures`, with a wrapper timeout of 25 min (the price job's own fetch budget is 10 min); an hourly `nightly --topup` timer is proposed in `docs/topup-timer.md`. Both are system-manager's.
+Status: `~/data/mich/status/futures_update.json` (closes) and `futures_prices.json` (prices). Tests: `just check histdata`.
 
 - The API container holds no vendor key and never calls the vendor; it only reads `sentiment.json`. The job renames a new file into place, so the API mounts the **folder** (`api/mich_api/CLAUDE.md`).
 - **All vendor symbols flow through; `definitions.py` is the one place** for names, ETF labels, main-market links and CFTC codes. An unknown symbol shows its code as its name.
